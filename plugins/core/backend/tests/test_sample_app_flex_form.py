@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 from app.core.exceptions import AppException
-from app.modules.sample_app.flex_values import normalize_flex_form
+from app.modules.mini.flex_values import normalize_flex_form
 
 
 def field(key, value_type, *, required=False, active=True):

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 import httpx
 import pytest
-from app.modules.sample_app.employee_mcp_local import LocalClient, ReimbursementInput, validate_base_url
+from app.modules.mini.employee_mcp_local import LocalClient, ReimbursementInput, validate_base_url
 
 
 def run(coro):
@@ -151,7 +151,7 @@ def test_duplicate_files_rejected_before_contacting_service(local):
 
 def test_software_claim_asks_when_no_date_and_no_period_before_network(local):
     from datetime import date
-    from app.modules.sample_app.employee_mcp_local import SoftwareClaimInput
+    from app.modules.mini.employee_mcp_local import SoftwareClaimInput
     client, file = local
     client.authenticated = AsyncMock()
     current = f"{date.today():%Y-%m}"
@@ -166,7 +166,7 @@ def test_software_claim_asks_when_no_date_and_no_period_before_network(local):
 
 def test_software_claim_transaction_month_must_match_declared_payroll_month(local):
     from datetime import date
-    from app.modules.sample_app.employee_mcp_local import SoftwareClaimInput
+    from app.modules.mini.employee_mcp_local import SoftwareClaimInput
     client, file = local
     client.authenticated = AsyncMock()
     current = f"{date.today():%Y-%m}"
@@ -181,7 +181,7 @@ def test_software_claim_transaction_month_must_match_declared_payroll_month(loca
 
 def test_software_claim_uploads_once_and_retries_without_upload(local, monkeypatch):
     from datetime import date
-    from app.modules.sample_app.employee_mcp_local import SoftwareClaimInput
+    from app.modules.mini.employee_mcp_local import SoftwareClaimInput
     client, file = local
     uploaded_requests = []
 

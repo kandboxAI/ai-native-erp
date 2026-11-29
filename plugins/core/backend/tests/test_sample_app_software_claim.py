@@ -6,10 +6,10 @@ from uuid import uuid4
 
 import pytest
 from app.core.exceptions import AppException
-from app.modules.sample_app import software_claim_service as claims
-from app.modules.sample_app.employee_mcp_protocol import TOOLS, with_link
-from app.modules.sample_app.employee_mcp_schemas import SoftwareClaimItemBody, SoftwareClaimPrepareBody
-from app.modules.sample_app.software_claim_period import (
+from app.modules.mini import software_claim_service as claims
+from app.modules.mini.employee_mcp_protocol import TOOLS, with_link
+from app.modules.mini.employee_mcp_schemas import SoftwareClaimItemBody, SoftwareClaimPrepareBody
+from app.modules.mini.software_claim_period import (
     allowed_period_months, billing_problem, resolved_billing_month, suggest_period_month,
 )
 
@@ -101,17 +101,17 @@ def test_admin_list_rejects_bad_period_before_database():
 
 
 def test_admin_software_claims_is_registered_for_scoped_reads():
-    from app.modules.sample_app import scoped_service
-    from app.modules.sample_app.api import router
+    from app.modules.mini import scoped_service
+    from app.modules.mini.api import router
     assert "software_claims" in scoped_service._ALLOWED
     assert hasattr(scoped_service, "page_software_claims")
     assert hasattr(scoped_service, "page_reimbursements")
-    assert "/api/sample_app/software-claims" in {route.path for route in router.routes}
-    assert "/api/sample_app/reimbursements" in {route.path for route in router.routes}
+    assert "/api/mini/software-claims" in {route.path for route in router.routes}
+    assert "/api/mini/reimbursements" in {route.path for route in router.routes}
 
 
 def test_admin_page_repo_returns_empty_without_orgs():
-    from app.modules.sample_app import employee_mcp_repository as employee_repo
+    from app.modules.mini import employee_mcp_repository as employee_repo
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -124,7 +124,7 @@ def test_admin_page_repo_returns_empty_without_orgs():
 
 
 def test_software_claim_list_route_is_registered_before_detail():
-    from app.modules.sample_app import employee_mcp
+    from app.modules.mini import employee_mcp
     paths = [(getattr(route, "path", None), sorted(getattr(route, "methods", []) or []))
              for route in employee_mcp.app.routes]
     assert ("/employee/software-claims", ["GET"]) in paths

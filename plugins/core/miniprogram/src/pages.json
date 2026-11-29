@@ -146,7 +146,7 @@
       }
     },
     {
-      "path": "pages/sample-app/index",
+      "path": "pages/mini/index",
       "style": {
         "navigationBarTitleText": "快盒"
       }

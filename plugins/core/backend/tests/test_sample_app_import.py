@@ -10,9 +10,9 @@ import pytest
 
 from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import AppException
-from app.modules.sample_app.api import business_user
-from app.modules.sample_app.excel_source import SourceRow, is_note, mask_account, ledger_difference
-from app.modules.sample_app.import_service import project_contract, import_workbook
+from app.modules.mini.api import business_user
+from app.modules.mini.excel_source import SourceRow, is_note, mask_account, ledger_difference
+from app.modules.mini.import_service import project_contract, import_workbook
 from app.framework.db.tenant import use_tenant_schema
 
 
@@ -42,7 +42,7 @@ def test_ledger_differences_preserve_negative_interest_and_zero():
 async def _selecting_another_org_requires_access_and_does_not_mutate_user():
     own, other = uuid4(), uuid4()
     user = AuthenticatedUser(auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test", user_id=uuid4(), org_id=own,
-                             permission_scopes={"sample_app:access": "organization"})
+                             permission_scopes={"mini:access": "organization"})
     with pytest.raises(AppException):
         await business_user(user=user, org_id=other)
     user.org_ids = [own, other]
@@ -57,11 +57,11 @@ async def _same_source_is_idempotent_without_any_business_writes():
     async def session():
         yield SimpleNamespace()
     source = SourceRow("说明", 2, {"项目": "说明"})
-    with patch("app.modules.sample_app.import_service.read_source", return_value=("abc", [source])), \
-         patch("app.modules.sample_app.import_service.get_session_context", session), \
-         patch("app.modules.sample_app.import_repository.lock_import", new_callable=AsyncMock), \
-         patch("app.modules.sample_app.import_repository.imported_rows", new_callable=AsyncMock, return_value=[SimpleNamespace(source_sha256="abc")]), \
-         patch("app.modules.sample_app.import_repository.insert", new_callable=AsyncMock) as insert:
+    with patch("app.modules.mini.import_service.read_source", return_value=("abc", [source])), \
+         patch("app.modules.mini.import_service.get_session_context", session), \
+         patch("app.modules.mini.import_repository.lock_import", new_callable=AsyncMock), \
+         patch("app.modules.mini.import_repository.imported_rows", new_callable=AsyncMock, return_value=[SimpleNamespace(source_sha256="abc")]), \
+         patch("app.modules.mini.import_repository.insert", new_callable=AsyncMock) as insert:
         with use_tenant_schema("t_test"):
             result = await import_workbook(Path("test.xlsx"), uuid4(), apply=True)
         assert result["mode"] == "already_imported"

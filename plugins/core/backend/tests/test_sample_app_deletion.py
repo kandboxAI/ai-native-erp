@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.dialects.postgresql import dialect
 from app.core.exceptions import AppException
-from app.modules.sample_app import deletion_service as service, deletion_repository as repo
+from app.modules.mini import deletion_service as service, deletion_repository as repo
 
 
 @pytest.fixture
@@ -110,7 +110,7 @@ def test_repository_reference_checks_include_employee_business():
     session = SimpleNamespace(exec=AsyncMock(return_value=SimpleNamespace(first=lambda: None)))
     asyncio.run(repo.has_references(session, service.models.SampleEmployee, uuid4()))
     queries = [str(call.args[0].compile(dialect=dialect())) for call in session.exec.await_args_list]
-    assert any("sample_app_reimbursement" in sql and "employee_id =" in sql for sql in queries)
+    assert any("mini_reimbursement" in sql and "employee_id =" in sql for sql in queries)
     assert all("deleted_at IS NULL" in sql for sql in queries)
 
 

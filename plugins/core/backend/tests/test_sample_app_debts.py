@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 from app.core.exceptions import AppException
-from app.modules.sample_app import service
+from app.modules.mini import service
 
 
 def complete(coroutine):
@@ -152,36 +152,36 @@ def test_cash_ledger_optional_period_preserves_all_history(environment, monkeypa
 def test_funds_navigation_resolves_independent_pages_and_preserves_old_link():
     from pathlib import Path
     import tomllib
-    from app.modules.sample_app.catalog import MENUS
+    from app.modules.mini.catalog import MENUS
     from app.modules.system.tenant_template import relocate_catalog_menu, resort_catalog_menu
     root = Path(__file__).resolve().parents[4]
-    plugin = root / "plugins" / "sample_app"
+    plugin = root / "plugins" / "mini"
     manifest = tomllib.loads((plugin / "plugin.toml").read_text(encoding="utf-8"))
     by_key = {menu.key: menu for menu in MENUS}
-    directory = by_key["SampleAppFunds"]
+    directory = by_key["MiniFunds"]
     assert directory.menu_type_code == "directory"
     children = [menu for menu in MENUS if menu.parent_key == directory.key]
     assert len(children) == 6
     assert len({menu.path for menu in children}) == 6
     for menu in children:
         assert menu.key in manifest["menu_keys"]
-        assert menu.permission_key == "sample_app:access"
+        assert menu.permission_key == "mini:access"
         assert (plugin / "web" / "src" / "views" / (menu.component + ".vue")).is_file()
-    social = by_key["SampleAppSocial"]
-    wages = by_key["SampleAppWages"]
+    social = by_key["MiniSocial"]
+    wages = by_key["MiniWages"]
     assert [social.sort_no, wages.sort_no, directory.sort_no] == [5, 6, 7]
-    for parent, keys in [(social, ["SampleAppSocialBasis", "SampleAppSetting", "SampleAppSocialBills"]), (wages, ["SampleAppSalary", "SampleAppAttendance", "SampleAppPayroll"])]:
+    for parent, keys in [(social, ["MiniSocialBasis", "MiniSetting", "MiniSocialBills"]), (wages, ["MiniSalary", "MiniAttendance", "MiniPayroll"])]:
         assert parent.menu_type_code == "directory" and parent.key in manifest["menu_keys"]
         assert [by_key[key].sort_no for key in keys] == [1, 2, 3]
         for key in keys:
             assert by_key[key].parent_key == parent.key
             assert by_key[key].previous_parent_keys
-    old = by_key["SampleAppCash"]
-    assert old.path == "/sample-app/cash"
-    parent = SimpleNamespace(id=uuid4(), menu_key="SampleAppRoot")
-    funds = SimpleNamespace(id=uuid4(), menu_key="SampleAppFunds", deleted_at=None)
+    old = by_key["MiniCash"]
+    assert old.path == "/mini/cash"
+    parent = SimpleNamespace(id=uuid4(), menu_key="MiniRoot")
+    funds = SimpleNamespace(id=uuid4(), menu_key="MiniFunds", deleted_at=None)
     row = SimpleNamespace(parent_id=parent.id, sort_no=7)
-    menus = {"SampleAppRoot": parent, "SampleAppFunds": funds}
+    menus = {"MiniRoot": parent, "MiniFunds": funds}
     assert relocate_catalog_menu(row, old, menus, {parent.id: parent, funds.id: funds})
     assert row.parent_id == funds.id
     assert row.sort_no == old.sort_no

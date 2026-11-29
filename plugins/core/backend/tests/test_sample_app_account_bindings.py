@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import dialect
 from app.auth.dependencies import get_current_user
 from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import AppException, register_exception_handlers
-from app.modules.sample_app import employee_mcp_service as service, employee_mcp_repository as repo
+from app.modules.mini import employee_mcp_service as service, employee_mcp_repository as repo
 
 
 def run(coro):
@@ -21,7 +21,7 @@ def run(coro):
 @pytest.fixture
 def env(monkeypatch):
     org, employee_id = uuid4(), uuid4()
-    admin = SimpleNamespace(user_id=uuid4(), permissions=["sample_app:access","user_profile:detail","user_profile:list"])
+    admin = SimpleNamespace(user_id=uuid4(), permissions=["mini:access","user_profile:detail","user_profile:list"])
     session = SimpleNamespace(commit=AsyncMock(), flush=AsyncMock(), add=Mock())
     @asynccontextmanager
     async def context():
@@ -111,21 +111,21 @@ def test_unbind_keeps_history_and_rejects_stale_employee(env):
 def test_listing_uses_scoped_employee_query(monkeypatch):
     org=uuid4()
     user=AuthenticatedUser(auth_user_id=uuid4(),tenant_id=uuid4(),tenant_no="unit",tenant_schema="t_unit",user_id=uuid4(),
-        org_id=org,org_ids=[org],permission_scopes={"sample_app:access":"organization"})
+        org_id=org,org_ids=[org],permission_scopes={"mini:access":"organization"})
     session=SimpleNamespace(exec=AsyncMock(return_value=SimpleNamespace(all=lambda:[])))
     run(repo.visible_bindings(session,user))
     statement=session.exec.await_args.args[0]
     sql=str(statement.compile(dialect=dialect()))
-    assert "sample_app_employee.org_id =" in sql and "deleted_at IS NULL" in sql
+    assert "mini_employee.org_id =" in sql and "deleted_at IS NULL" in sql
     assert org in statement.compile().params.values()
 
 
 def test_main_admin_routes_do_not_accept_employee_only_user():
-    from app.modules.sample_app.api import router
+    from app.modules.mini.api import router
     app=FastAPI()
     app.include_router(router)
     register_exception_handlers(app)
     app.dependency_overrides[get_current_user]=lambda:SimpleNamespace(permissions=[service.SELF_PERMISSION])
     client=TestClient(app)
-    assert client.get("/api/sample_app/employee-account-bindings").status_code==403
-    assert client.put("/api/sample_app/employee-account-bindings",json={"user_id":str(uuid4()),"employee_id":str(uuid4())}).status_code==403
+    assert client.get("/api/mini/employee-account-bindings").status_code==403
+    assert client.put("/api/mini/employee-account-bindings",json={"user_id":str(uuid4()),"employee_id":str(uuid4())}).status_code==403

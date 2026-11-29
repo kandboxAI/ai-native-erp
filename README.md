@@ -239,4 +239,4 @@ macOS 本地无签名包、正式签名和独立 DSH 打包的区别，见[完�
 
 ## 快盒业务插件
 
-仓库另提供可选的 [快盒插件](plugins/sample_app/README.md)，覆盖员工、工资社保、项目资金和员工自助报销。按插件 README 选择部署、审核数据库差异并开通租户。插件目录为 `plugins/sample_app/`，标识 `sample_app`，采用 MIT 许可证。
+仓库另提供可选的 [快盒插件](plugins/mini/README.md)，覆盖员工、工资社保、项目资金和员工自助报销。按插件 README 选择部署、审核数据库差异并开通租户。插件目录为 `plugins/mini/`，标识 `mini`，采用 MIT 许可证。

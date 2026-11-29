@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from app.modules.sample_app import service
-from app.modules.sample_app.payroll_calc import (
+from app.modules.mini import service
+from app.modules.mini.payroll_calc import (
     bracket_tax,
     employer_cost,
     gross_pay,
@@ -101,7 +101,7 @@ def test_payslip_update_keeps_manual_tax_amount(monkeypatch):
     monkeypatch.setattr(service.repository, "get_payslip", AsyncMock(return_value=slip))
     monkeypatch.setattr(service.repository, "payroll_by_id", AsyncMock(return_value=payroll))
     monkeypatch.setattr(service.repository, "dump_model", lambda row: {"tax_amount": float(row.tax_amount), "net_amount": float(row.net_amount)})
-    monkeypatch.setattr("app.modules.sample_app.social_repository.lock_org", lock_org)
+    monkeypatch.setattr("app.modules.mini.social_repository.lock_org", lock_org)
 
     async def run():
         return await service.update_line(org_id, None, payslip_id, {

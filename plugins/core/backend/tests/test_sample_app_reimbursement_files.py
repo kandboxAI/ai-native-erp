@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 import pytest
 from app.core.exceptions import AppException
-from app.modules.sample_app import service, reimbursement_files
+from app.modules.mini import service, reimbursement_files
 from app.modules.file.service import scene
 
 
@@ -45,9 +45,9 @@ def test_invoice_scene_rejects_office_and_limits_size():
 
 def test_reimbursement_requests_accept_50_invoices_and_reject_51():
     from pydantic import ValidationError
-    from app.modules.sample_app.api import ReimbursementBody, ReimbursementFilesBody
-    from app.modules.sample_app.employee_mcp_schemas import TicketBody
-    from app.modules.sample_app.employee_mcp_local import ReimbursementInput
+    from app.modules.mini.api import ReimbursementBody, ReimbursementFilesBody
+    from app.modules.mini.employee_mcp_schemas import TicketBody
+    from app.modules.mini.employee_mcp_local import ReimbursementInput
 
     ids = [uuid4() for _ in range(51)]
     invoice = {"file_name": "invoice.pdf", "content_type": "application/pdf",
@@ -107,10 +107,10 @@ def test_missing_subject_rejected_before_persistence(env):
 def test_file_checker_requires_plugin_and_business_permission(monkeypatch):
     query = AsyncMock(return_value=uuid4())
     monkeypatch.setattr(reimbursement_files.access_repository, "record_org", query)
-    user = SimpleNamespace(enabled_plugin_keys=[], permissions=["sample_app:access"])
+    user = SimpleNamespace(enabled_plugin_keys=[], permissions=["mini:access"])
     assert run(reimbursement_files.can_read(None, user, uuid4())) is False
     query.assert_not_awaited()
-    user.enabled_plugin_keys = ["sample_app"]
+    user.enabled_plugin_keys = ["mini"]
     assert run(reimbursement_files.can_read(None, user, uuid4())) is True
 
 

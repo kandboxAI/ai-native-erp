@@ -7,9 +7,9 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import AppException
-from app.modules.sample_app import scoped_service as scoped, access_repository as repo
-from app.modules.sample_app.api import business_user
-from app.modules.sample_app.models import SampleEmployee
+from app.modules.mini import scoped_service as scoped, access_repository as repo
+from app.modules.mini.api import business_user
+from app.modules.mini.models import SampleEmployee
 
 
 def complete(coroutine):
@@ -24,7 +24,7 @@ def complete(coroutine):
 @pytest.fixture
 def env(monkeypatch):
     own, other = uuid4(), uuid4()
-    user = AuthenticatedUser(auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test", user_id=uuid4(), org_id=own, org_ids=[own,other], permission_scopes={"sample_app:access":"organization","sample_app:history":"organization"})
+    user = AuthenticatedUser(auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test", user_id=uuid4(), org_id=own, org_ids=[own,other], permission_scopes={"mini:access":"organization","mini:history":"organization"})
     choices=[{"id":own,"org_name":"A"},{"id":other,"org_name":"B"}]
     @asynccontextmanager
     async def context(): yield SimpleNamespace()
@@ -143,7 +143,7 @@ def test_transfer_preserves_old_employee_and_requires_fresh_preview(env, monkeyp
     from datetime import date
     from decimal import Decimal
     from unittest.mock import Mock
-    from app.modules.sample_app import transfer_service as transfer
+    from app.modules.mini import transfer_service as transfer
 
     period = date(2026, 11, 1)
     employee = SampleEmployee(org_id=env.own, employee_no="E01", full_name="员工",

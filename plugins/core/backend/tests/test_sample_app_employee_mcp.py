@@ -17,15 +17,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy.dialects.postgresql import dialect
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
-from app.modules.sample_app import employee_mcp_service as service, employee_mcp_protocol as protocol
-from app.modules.sample_app import employee_mcp_repository as repo, employee_mcp_auth as auth
-from app.modules.sample_app.employee_mcp_schemas import PrepareBody, InvoiceDescription
-from app.modules.sample_app.employee_mcp_models import EmployeeUser, EmployeeExpenseRequest, EmployeeExpenseFile, EmployeeExpenseInvoice
-from app.modules.sample_app.employee_mcp_manifest import manifest_hash
+from app.modules.mini import employee_mcp_service as service, employee_mcp_protocol as protocol
+from app.modules.mini import employee_mcp_repository as repo, employee_mcp_auth as auth
+from app.modules.mini.employee_mcp_schemas import PrepareBody, InvoiceDescription
+from app.modules.mini.employee_mcp_models import EmployeeUser, EmployeeExpenseRequest, EmployeeExpenseFile, EmployeeExpenseInvoice
+from app.modules.mini.employee_mcp_manifest import manifest_hash
 
 
 def test_employee_portal_confirmation_and_interrupted_upload_retry():
-    from app.modules.sample_app.employee_mcp_portal import JAVASCRIPT
+    from app.modules.mini.employee_mcp_portal import JAVASCRIPT
     node = shutil.which("node")
     if not node:
         pytest.skip("需要 Node 执行页面脚本")
@@ -35,7 +35,7 @@ def test_employee_portal_confirmation_and_interrupted_upload_retry():
 
 
 def test_portal_connection_remains_available_when_token_is_denied():
-    from app.modules.sample_app.employee_mcp_portal import JAVASCRIPT
+    from app.modules.mini.employee_mcp_portal import JAVASCRIPT
     node = shutil.which("node")
     if not node:
         pytest.skip("需要 Node 执行页面脚本")
@@ -50,14 +50,14 @@ const context = vm.createContext({URLSearchParams, location:{search:""},
  document:{getElementById:element,querySelectorAll:()=>[]},
  navigator:{clipboard:{writeText:async text=>copied.push(text)}},
  fetch:async path=>({ok:path!=="/employee/token",json:async()=>
- path==="/employee/connection"?{mcp_url:"https://employee.example.com/mcp/sample-app/employee"}:
+ path==="/employee/connection"?{mcp_url:"https://employee.example.com/mcp/mini/employee"}:
  path==="/employee/token"?{message:"尚未绑定"}:{captcha_id:"test",image:"test"}})
 });
 vm.runInContext(SOURCE,context);
 (async()=>{
  await vm.runInContext("loadConnection()",context);
  await element("copyUrl").onclick();
- assert.equal(copied[0],"https://employee.example.com/mcp/sample-app/employee");
+ assert.equal(copied[0],"https://employee.example.com/mcp/mini/employee");
  await element("copyConfig").onclick();
  const config=JSON.parse(copied[1]).mcpServers.kuaihe_employee;
  assert.equal(config.headers.Authorization,"Bearer <短期凭证>");
@@ -80,7 +80,7 @@ def run(coro):
 @pytest.fixture
 def env(monkeypatch):
     user = SimpleNamespace(user_id=uuid4(), auth_user_id=uuid4(), tenant_id=uuid4(), tenant_schema="t_unit",
-        permissions=[service.SELF_PERMISSION], enabled_plugin_keys=["sample_app"], org_ids=[], org_id=None)
+        permissions=[service.SELF_PERMISSION], enabled_plugin_keys=["mini"], org_ids=[], org_id=None)
     person = SimpleNamespace(id=uuid4(), org_id=uuid4(), personnel_type_code="internal", full_name="本人")
     binding = SimpleNamespace(employee_id=person.id, org_id=person.org_id)
     invoice = {"file_name": "invoice.pdf", "file_size": 100, "content_type": "application/pdf", "content_md5": "a"*24}
@@ -120,7 +120,7 @@ def test_missing_subject_asks_without_db_write(env):
 
 @pytest.mark.parametrize("existing,adding,allowed", [(0, 50, True), (49, 1, True), (50, 1, False), (49, 2, False)])
 def test_invoice_tickets_count_existing_attachments(env, monkeypatch, existing, adding, allowed):
-    from app.modules.sample_app.employee_mcp_schemas import InvoiceDescription
+    from app.modules.mini.employee_mcp_schemas import InvoiceDescription
     env.row.status_code = "preparing"
     declared = [SimpleNamespace(file_name=f"invoice-{i}.pdf", file_size=100, content_type="application/pdf",
                  content_md5=str(i).zfill(24), file_id=uuid4() if i < existing else None) for i in range(50)]
@@ -141,7 +141,7 @@ def test_invoice_tickets_count_existing_attachments(env, monkeypatch, existing, 
 
 @pytest.mark.parametrize("bindings", [[], [object(), object()]])
 def test_admin_has_no_self_identity_bypass(env, bindings):
-    env.user.permissions += ["sample_app:access"]
+    env.user.permissions += ["mini:access"]
     repo.current_binding.return_value = bindings
     with pytest.raises(AppException):
         run(service.identity(env.session, env.user))
@@ -408,7 +408,7 @@ def test_submit_rechecks_original_manifest_after_human_approval(env):
 
 
 def test_review_markup_has_no_file_picker_or_upload_button():
-    from app.modules.sample_app.employee_mcp_portal import HTML
+    from app.modules.mini.employee_mcp_portal import HTML
     review = HTML.split('<section id="expense"', 1)[1].split('<section id="pairing"', 1)[0]
     assert 'type="file"' not in review and 'id="upload"' not in review and 'id="invoices"' not in review
     assert 'id="editManual"' in review and 'id="copyAiRevision"' in review
@@ -571,18 +571,18 @@ def test_mcp_token_is_not_a_normal_access_token(env, monkeypatch):
 
 
 def test_http_transport_and_confirmation_surface(env, monkeypatch):
-    from app.modules.sample_app import employee_mcp as server
+    from app.modules.mini import employee_mcp as server
     monkeypatch.setattr(server, "enforce_fixed_window_rate_limit", AsyncMock())
     monkeypatch.setattr(protocol, "dispatch", AsyncMock(return_value={"jsonrpc":"2.0","id":1,"result":{}}))
     server.app.dependency_overrides[auth.mcp_user] = lambda: env.user
     client = TestClient(server.app, base_url=server.config.public_url)
     headers = {"Accept":"application/json, text/event-stream","MCP-Protocol-Version":protocol.VERSION}
     try:
-        assert client.post("/mcp/sample-app/employee", json={"jsonrpc":"2.0","id":1,"method":"ping"},headers=headers).status_code == 200
-        assert client.post("/mcp/sample-app/employee", json={"jsonrpc":"2.0","method":"notifications/initialized"},headers=headers).status_code == 202
-        assert client.post("/mcp/sample-app/employee", json={"jsonrpc":"2.0","method":"tools/call"},headers=headers).status_code == 400
-        assert client.post("/mcp/sample-app/employee", json=[],headers=headers).status_code == 400
-        assert client.get("/mcp/sample-app/employee").status_code == 405
+        assert client.post("/mcp/mini/employee", json={"jsonrpc":"2.0","id":1,"method":"ping"},headers=headers).status_code == 200
+        assert client.post("/mcp/mini/employee", json={"jsonrpc":"2.0","method":"notifications/initialized"},headers=headers).status_code == 202
+        assert client.post("/mcp/mini/employee", json={"jsonrpc":"2.0","method":"tools/call"},headers=headers).status_code == 400
+        assert client.post("/mcp/mini/employee", json=[],headers=headers).status_code == 400
+        assert client.get("/mcp/mini/employee").status_code == 405
         assert client.get("/",headers={"Origin":"https://evil.invalid"}).status_code == 403
         assert client.get("/",headers={"Host":"evil.invalid"}).status_code == 403
         assert client.post("/employee/approve",json={"request_id":str(env.row.id)}).status_code == 401
@@ -598,7 +598,7 @@ def test_http_transport_and_confirmation_surface(env, monkeypatch):
         assert connection.status_code == 200
         assert connection.json() == {
             "name": "快盒员工报销", "transport": "Streamable HTTP",
-            "mcp_url": server.config.public_url + "/mcp/sample-app/employee",
+            "mcp_url": server.config.public_url + "/mcp/mini/employee",
             "auth_type": "Bearer", "header_name": "Authorization",
         }
         assert connection.headers["cache-control"] == "no-store"
@@ -607,7 +607,7 @@ def test_http_transport_and_confirmation_surface(env, monkeypatch):
 
 
 def test_manual_prepare_source_is_server_assigned(env, monkeypatch):
-    from app.modules.sample_app import employee_mcp as server
+    from app.modules.mini import employee_mcp as server
     prepare = AsyncMock(return_value={"request_id": str(env.row.id)})
     monkeypatch.setattr(service, "prepare", prepare)
     server.app.dependency_overrides[auth.normal_employee] = lambda: env.user
@@ -625,7 +625,7 @@ def test_manual_prepare_source_is_server_assigned(env, monkeypatch):
 
 def test_browser_session_cookie_rotates_and_logs_out(monkeypatch):
     from time import time
-    from app.modules.sample_app import employee_mcp as server
+    from app.modules.mini import employee_mcp as server
 
     expires = int(time()) + 600
     login = AsyncMock(return_value={"code": 0, "data": {"user": {"display_name": "本人"},
@@ -679,14 +679,14 @@ def test_portal_pages_own_reimbursements():
 
 
 def test_change_password_rejects_mismatched_confirmation(env, monkeypatch):
-    from app.modules.sample_app.employee_mcp_schemas import ChangePasswordBody
+    from app.modules.mini.employee_mcp_schemas import ChangePasswordBody
     body = ChangePasswordBody(current_password="old-pass-1", new_password="new-pass-12", confirm_password="other")
     with pytest.raises(AppException, match="两次输入"):
         run(service.change_password(env.user, body))
 
 
 def test_portal_markup_includes_software_history_and_password_form():
-    from app.modules.sample_app.employee_mcp_portal import HTML, JAVASCRIPT
+    from app.modules.mini.employee_mcp_portal import HTML, JAVASCRIPT
     assert 'id="softwareHistory"' in HTML
     assert 'id="passwordForm"' in HTML
     assert 'id="expensePager"' in HTML and 'id="softwarePager"' in HTML

@@ -10,9 +10,9 @@ from app.modules.user_profile.models import SysUser
 from sqlalchemy.schema import CreateTable
 from sqlalchemy.dialects import postgresql
 from app.core.exceptions import AppException
-from app.modules.sample_app import social_service as s, social_repository as r, repository as common, service
-from app.modules.sample_app.social_models import SocialBasis, SocialBill, SocialBillLine, PayrollPayment
-from app.modules.sample_app.models import SampleCashEntry
+from app.modules.mini import social_service as s, social_repository as r, repository as common, service
+from app.modules.mini.social_models import SocialBasis, SocialBill, SocialBillLine, PayrollPayment
+from app.modules.mini.models import SampleCashEntry
 
 D=Decimal
 
@@ -167,7 +167,7 @@ def test_payroll_calculation_uses_confirmed_bill_instead_of_salary_base(env,monk
     salary=NS(base_amount=D("20000"),performance_amount=D("0"),social_base=D("99000"),social_plan_id=uuid4())
     values={"ensure_defaults":None,"get_setting":setting,"list_brackets":[],"list_plans":[],"draft_extras":{},"list_attendance":[],"list_employees":[dict(id=str(env.employee),full_name="test",employment_status_code="active",hire_date="2026-01-01")],"current_salary":salary,"prior_tax":(D("0"),D("0"),D("0")),"lock_payroll":env.payroll,"replace_payslips":None}
     for key,value in values.items():monkeypatch.setattr(common,key,AsyncMock(return_value=value))
-    from app.modules.sample_app import software_claim_service
+    from app.modules.mini import software_claim_service
     monkeypatch.setattr(software_claim_service, "applied_amounts_for_period", AsyncMock(return_value={}))
     monkeypatch.setattr(common, "list_payslips", AsyncMock(return_value=[]))
     monkeypatch.setattr(software_claim_service, "mark_applied_after_payroll", AsyncMock())
@@ -178,7 +178,7 @@ def test_payroll_calculation_uses_confirmed_bill_instead_of_salary_base(env,monk
     assert line["net_amount"]==18000
 
 def test_salary_raise_inherits_old_legacy_base_without_changing_independent_basis(env,monkeypatch):
-    from app.modules.sample_app.models import SampleSalary
+    from app.modules.mini.models import SampleSalary
     old=SampleSalary(org_id=env.org,employee_id=env.employee,social_plan_id=uuid4(),social_base=D("5000"),base_amount=D("10000"),performance_amount=D("0"),valid_from=date(2026,1,1))
     monkeypatch.setattr(common,"get_employee",AsyncMock(return_value=NS(id=env.employee,personnel_type_code="internal")))
     monkeypatch.setattr(common,"latest_salary",AsyncMock(return_value=old))
