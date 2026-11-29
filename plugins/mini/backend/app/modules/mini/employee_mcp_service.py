@@ -32,14 +32,14 @@ def expense_org_for_title(rows, title: str):
 
 def authorize(user):
     if "mini" not in user.enabled_plugin_keys or SELF_PERMISSION not in user.permissions:
-        raise AppException("未开通快盒员工报销权限", status_code=403)
+        raise AppException("未开通员工报销权限", status_code=403)
 
 
 async def identity(session, user):
     authorize(user)
     bindings = await repo.current_binding(session, user.user_id, lock=True)
     if len(bindings) != 1:
-        raise AppException("请管理员在快盒管理端的“内部员工”页面维护唯一的员工账号绑定", status_code=403)
+        raise AppException("请管理员在管理端的“内部员工”页面维护唯一的员工账号绑定", status_code=403)
     binding = bindings[0]
     person = await repo.active_employee(session, binding.employee_id)
     if person is None or person.org_id != binding.org_id or person.personnel_type_code != "internal":

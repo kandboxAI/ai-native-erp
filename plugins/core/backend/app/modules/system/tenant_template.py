@@ -35,7 +35,7 @@ from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from app.framework.db.tenant import use_tenant_schema
 from app.framework.plugin import loaded_plugin_manifests
-from app.modules.dictionary.builtin_dicts import builtin_dict_specs
+from app.modules.dictionary.builtin_dicts import builtin_dict_specs, dict_item_previous_names
 from app.modules.dictionary.models import SysDict
 from app.modules.dictionary_item.models import SysDictItem
 from app.modules.masterdata.models import MdParty, MdPerson
@@ -144,6 +144,7 @@ def upgrade_public_schema() -> None:
 # ───────── 3. 租户 schema 中的基础数据 ─────────
 async def _sync_dicts(session: AsyncSession, *, retire_missing: bool = True) -> None:
     """内置字典：缺少的字典与内置项补齐；租户改过的名称不覆盖。"""
+    previous_names = dict_item_previous_names()
     existing = {item.dict_code: item for item in (await session.exec(select(SysDict))).scalars().all()}
     for spec in builtin_dict_specs():
         dict_row = existing.get(spec["dict_code"])
@@ -163,6 +164,11 @@ async def _sync_dicts(session: AsyncSession, *, retire_missing: bool = True) -> 
                 session.add(
                     SysDictItem(dict_id=dict_row.id, item_code=item_code, item_name=item_name, sort_no=sort_no, is_builtin=True)
                 )
+        names = dict(spec["items"])
+        for item in (await session.exec(select(SysDictItem).where(SysDictItem.dict_id == dict_row.id))).scalars().all():
+            previous = previous_names.get((spec["dict_code"], item.item_code), ())
+            if item.is_builtin and item.item_code in names and item.item_name in previous:
+                item.item_name = names[item.item_code]
         # 平台已去掉的内置项：停用（不删除，历史数据仍可显示标签）；租户自己加的项不动
         if not retire_missing:
             continue
@@ -280,6 +286,8 @@ async def _sync_permissions_and_menus(session: AsyncSession, *, catalog=None) ->
             row = SysPermission(permission_key=item.key, permission_name=item.name, module_code=item.module_code)
             session.add(row)
             permissions[item.key] = row
+        elif item.previous_names and permissions[item.key].permission_name in item.previous_names:
+            permissions[item.key].permission_name = item.name
     # 多个开发分支共享租户库，本地 catalog 不是完整目录。
     # 这里只补齐缺失项；权限停用由显式操作处理，不能将本地未知项自动停用。
     await session.flush()

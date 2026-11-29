@@ -16,7 +16,7 @@ from . import import_service
 from . import employee_mcp_service
 from .employee_mcp_schemas import BindingBody
 
-router = APIRouter(prefix="/api/mini", tags=["快盒"])
+router = APIRouter(prefix="/api/mini", tags=["经营"])
 _guard = [Depends(require_permissions(["mini:access"]))]
 
 

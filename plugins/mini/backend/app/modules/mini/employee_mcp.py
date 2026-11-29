@@ -26,7 +26,8 @@ from . import employee_mcp_service as service, employee_mcp_protocol as protocol
 from . import software_claim_service as software_claims
 from .employee_mcp_auth import mcp_user, normal_employee, issue_token
 from .employee_mcp_schemas import BindingBody, TicketBody, CompleteBody, RequestBody, PrepareBody, ChangePasswordBody
-from .employee_mcp_portal import HTML, JAVASCRIPT, CSS
+from .employee_mcp_portal import JAVASCRIPT, CSS
+from .employee_portal_view import render_portal_html
 from . import employee_mcp_pairing as pairing
 from . import software_claim_files as _software_claim_files  # noqa: F401  # 注册附件场景
 
@@ -55,7 +56,7 @@ config = load_plugin_settings("mini", McpSettings)
 @asynccontextmanager
 async def lifespan(_app):
     if not is_module_enabled("mini"):
-        raise RuntimeError("当前部署未加载快盒插件")
+        raise RuntimeError("当前部署未加载经营插件")
     try:
         await startup_database()
         await startup_sqlmodel_database()
@@ -67,7 +68,7 @@ async def lifespan(_app):
         await shutdown_database()
 
 
-app = FastAPI(title="快盒员工端 MCP", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="员工端 MCP", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 register_exception_handlers(app)
 app.include_router(auth_router)
 app.include_router(file_router)
@@ -98,7 +99,7 @@ async def secure_surface(request, call_next):
 
 @app.get("/", response_class=HTMLResponse)
 async def portal():
-    return HTML
+    return render_portal_html()
 
 
 @app.get("/portal.js")
@@ -167,7 +168,8 @@ async def employee_change_password(body: ChangePasswordBody, request: Request, r
 @app.get("/employee/connection")
 async def connection_info():
     """公开连接元数据，不包含凭证或任何员工数据。"""
-    return {"name": "快盒员工报销", "transport": "Streamable HTTP",
+    from app.framework.product_branding import product_branding
+    return {"name": product_branding()["title"] + "员工报销", "transport": "Streamable HTTP",
             "mcp_url": config.public_url + "/mcp/mini/employee",
             "auth_type": "Bearer", "header_name": "Authorization"}
 
@@ -293,7 +295,7 @@ async def pair_approve(body: PairingCode, user=Depends(normal_employee), credent
 @app.post("/admin/binding")
 async def binding(body: BindingBody, user=Depends(get_current_user)):
     if "mini" not in user.enabled_plugin_keys:
-        raise HTTPException(403, "快盒未开通")
+        raise HTTPException(403, "经营插件未开通")
     return await service.bind_account(user, body.user_id, body.employee_id, body.previous_user_id)
 
 

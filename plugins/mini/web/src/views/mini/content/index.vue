@@ -3,6 +3,7 @@ import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { useSampleApi } from "@plugins/mini/web/src/api/mini";
 const { getPluginStatus } = useSampleApi();
+const branding = __PRODUCT_BRANDING__;
 
 const router = useRouter();
 const loading = ref(false);
@@ -89,7 +90,7 @@ async function checkConnection() {
       : response.message || "业务暂不可用，请确认插件已启用及组织配置有效。";
   } catch {
     status.value =
-      "业务连接失败，请确认快盒已启用、组织配置有效，并重新登录后重试。";
+      "业务连接失败，请确认经营插件已启用、组织配置有效，并重新登录后重试。";
   } finally {
     loading.value = false;
   }
@@ -101,9 +102,9 @@ onMounted(checkConnection);
   <section class="sample-workbench">
     <header class="workbench-header">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">快</span>
+        <span class="brand-mark" aria-hidden="true">{{ branding.mark }}</span>
         <div>
-          <p class="eyebrow">快盒 · 业务工作台</p>
+          <p class="eyebrow">{{ branding.title }} · 业务工作台</p>
           <h1>让日常经营，井然有序</h1>
           <p class="intro">员工、薪酬、项目与资金，在这里开始处理。</p>
         </div>

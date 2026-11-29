@@ -258,3 +258,22 @@ def builtin_dict_specs() -> list[dict]:
                     specs[key]["items"].append((code, name))
                     existing.add(code)
     return list(specs.values())
+
+
+def dict_item_previous_names() -> dict[tuple[str, str], tuple[str, ...]]:
+    """代码曾下发的字典项名称。同步只替换这些旧默认值，不覆盖租户已改名称。"""
+
+    specs = {spec["dict_code"]: {code for code, _name in spec["items"]} for spec in builtin_dict_specs()}
+    found: dict[tuple[str, str], list[str]] = {}
+    for module in iter_module_attr("dictionary_specs"):
+        declared = getattr(module, "DICT_ITEM_PREVIOUS_NAMES", {})
+        if not isinstance(declared, dict):
+            raise ValueError(f"{module.__name__}: DICT_ITEM_PREVIOUS_NAMES 必须是字典")
+        for dict_code, items in declared.items():
+            if dict_code not in specs or not isinstance(items, dict):
+                raise ValueError(f"{module.__name__}: 未知字典 {dict_code}")
+            for item_code, names in items.items():
+                if item_code not in specs[dict_code] or not isinstance(names, tuple) or not names:
+                    raise ValueError(f"{module.__name__}: 未知字典项 {dict_code}.{item_code}")
+                found.setdefault((dict_code, item_code), []).extend(names)
+    return {key: tuple(names) for key, names in found.items()}

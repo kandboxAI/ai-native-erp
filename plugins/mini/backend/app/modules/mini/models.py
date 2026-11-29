@@ -1,4 +1,4 @@
-"""快盒发薪名册、考勤、薪酬、项目与资金业务表；组织引用底座。"""
+"""经营发薪名册、考勤、薪酬、项目与资金业务表；组织引用底座。"""
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any

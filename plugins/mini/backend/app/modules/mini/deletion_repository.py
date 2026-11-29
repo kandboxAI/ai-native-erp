@@ -1,4 +1,4 @@
-"""快盒删除查询：授权范围、关联检查及软删除持久化。"""
+"""经营删除查询：授权范围、关联检查及软删除持久化。"""
 from sqlmodel import SQLModel, select
 from app.auth.scope_filters import scoped_conditions
 from .models import SamplePayroll

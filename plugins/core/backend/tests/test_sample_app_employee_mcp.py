@@ -594,10 +594,16 @@ def test_http_transport_and_confirmation_surface(env, monkeypatch):
         assert client.get("/").status_code == 200
         assert client.get("/portal.js").status_code == 200
         assert client.get("/portal.css").status_code == 200
+        from app.framework.product_branding import product_branding
+        title = product_branding()["title"]
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "快盒" not in page.text
+        assert f"{title} · 员工服务" in page.text
         connection = client.get("/employee/connection")
         assert connection.status_code == 200
         assert connection.json() == {
-            "name": "快盒员工报销", "transport": "Streamable HTTP",
+            "name": title + "员工报销", "transport": "Streamable HTTP",
             "mcp_url": server.config.public_url + "/mcp/mini/employee",
             "auth_type": "Bearer", "header_name": "Authorization",
         }

@@ -44,6 +44,8 @@ class PermissionDef:
     key: str
     name: str
     module_code: str  # 字典 sys_module
+    # 只兼容代码曾下发的旧默认名称；租户自定义名称保持不变。
+    previous_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

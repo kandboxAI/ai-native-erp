@@ -9,8 +9,8 @@
   "miniapp_service_provider": "miniprogram/services.ts",
   "web_applications": [
     {
-      "title": "快盒",
-      "summary": "快盒业务入口",
+      "title": "经营",
+      "summary": "员工、薪酬、项目与资金",
       "icon": "ri:apps-2-line",
       "path": "/mini/home",
       "rootPath": "/mini",

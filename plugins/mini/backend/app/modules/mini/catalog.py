@@ -1,12 +1,12 @@
 from app.framework.catalog import MenuDef, MiniappMenuDef, PermissionDef
 
-PERMISSIONS = [PermissionDef("mini:reimbursement:self", "员工提交本人报销", "mini"), PermissionDef("mini:access", "访问快盒", "mini"), PermissionDef("mini:history", "查看快盒历史薪资与来源台账", "mini")]
+PERMISSIONS = [PermissionDef("mini:reimbursement:self", "员工提交本人报销", "mini"), PermissionDef("mini:access", "访问经营", "mini", previous_names=("访问快盒",)), PermissionDef("mini:history", "查看历史薪资与来源台账", "mini", previous_names=("查看快盒历史薪资与来源台账",))]
 MENUS = [
     MenuDef(key="MiniSocial", name="社保", menu_type_code="directory", parent_key="MiniRoot", path="/mini/social", permission_key="mini:access", icon="ri:shield-check-line", sort_no=5),
     MenuDef(key="MiniWages", name="工资", menu_type_code="directory", parent_key="MiniRoot", path="/mini/wages", permission_key="mini:access", icon="ri:money-cny-circle-line", sort_no=6),
     MenuDef(key="MiniSocialBasis", name="缴费基数", menu_type_code="menu", parent_key="MiniSocial", path="/mini/social-bases", component="mini/social-bases", permission_key="mini:access", icon="ri:shield-user-line", sort_no=1, previous_parent_keys=("MiniRoot",)),
     MenuDef(key="MiniSocialBills", name="社保与工资支付", menu_type_code="menu", parent_key="MiniSocial", path="/mini/funds/social", component="mini/social-bills", permission_key="mini:access", icon="ri:shield-check-line", sort_no=3, previous_parent_keys=("MiniFunds",)),
-    MenuDef(key="MiniRoot", name="快盒", menu_type_code="directory", path="/mini", icon="ri:apps-2-line", permission_key="mini:access", sort_no=80),
+    MenuDef(key="MiniRoot", name="经营", menu_type_code="directory", path="/mini", icon="ri:apps-2-line", permission_key="mini:access", sort_no=80, previous_names=("快盒",)),
     MenuDef(key="MiniHome", name="工作台", menu_type_code="menu", parent_key="MiniRoot", path="/mini/home", component="mini/index", permission_key="mini:access", icon="ri:dashboard-line", sort_no=1),
     MenuDef(key="MiniEmployee", name="内部员工", previous_names=("员工",), menu_type_code="menu", parent_key="MiniRoot", path="/mini/employee", component="mini/employee", permission_key="mini:access", icon="ri:user-line", sort_no=2),
     MenuDef(key="MiniOutsourced", name="外包项目人员", menu_type_code="menu", parent_key="MiniRoot", path="/mini/outsourced", component="mini/outsourced", permission_key="mini:access", icon="ri:team-line", sort_no=3, previous_sort_nos=(2,)),
@@ -24,4 +24,5 @@ MENUS = [
     MenuDef(key="MiniSetting", name="社保与计薪参数", menu_type_code="menu", parent_key="MiniSocial", path="/mini/setting", component="mini/setting", permission_key="mini:access", icon="ri:settings-3-line", sort_no=2, previous_parent_keys=("MiniRoot",)),
     MenuDef(key="MiniSource", name="历史来源台账", menu_type_code="menu", parent_key="MiniRoot", path="/mini/source", component="mini/source", permission_key="mini:history", icon="ri:file-excel-2-line", sort_no=8),
 ]
-MINIAPP_MENUS = [MiniappMenuDef(portal_code="standard", menu_key="mini_entry", menu_name="快盒", path="/pages/mini/index", group_key="applications", group_name="业务应用")]
+MINIAPP_MENUS = [MiniappMenuDef(portal_code="standard", menu_key="mini_entry", menu_name="经营", path="/pages/mini/index", group_key="applications", group_name="业务应用")]
+MINIAPP_MENU_PREVIOUS_NAMES = {"mini_entry": ("快盒",)}

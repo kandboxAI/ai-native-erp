@@ -458,7 +458,7 @@ watchFormOrganization(
       v-if="!isOutsourced && canBindAccounts"
       class="mt-2 text-sm text-gray-500"
     >
-      员工使用独立报销入口前，需要在此关联登录账号，并在角色权限中授予“员工提交本人报销”；不需要授予“访问快盒”管理权限。
+      员工使用独立报销入口前，需要在此关联登录账号，并在角色权限中授予“员工提交本人报销”；不需要授予“访问经营”管理权限。
     </p>
     <el-dialog
       v-model="transferVisible"

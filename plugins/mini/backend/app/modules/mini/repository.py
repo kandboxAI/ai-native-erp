@@ -1,4 +1,4 @@
-"""快盒业务查询与持久化；发薪员工保存在本插件名册中。"""
+"""经营业务查询与持久化；发薪员工保存在本插件名册中。"""
 from datetime import date
 from decimal import Decimal
 from uuid import UUID

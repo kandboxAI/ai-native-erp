@@ -1,4 +1,4 @@
-"""快盒财务来源台账。保留行级证据，不将汇总数冒充已入账的业务流水。"""
+"""经营财务来源台账。保留行级证据，不将汇总数冒充已入账的业务流水。"""
 from typing import Any
 from datetime import datetime
 from uuid import UUID

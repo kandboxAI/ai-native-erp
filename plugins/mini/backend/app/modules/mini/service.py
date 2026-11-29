@@ -1,4 +1,4 @@
-"""快盒考勤与薪酬。计算只读取已保存的参数和税率档。"""
+"""经营考勤与薪酬。计算只读取已保存的参数和税率档。"""
 from .reimbursement_files import BUSINESS_TYPE as REIMBURSEMENT_FILES, SCENE as INVOICE_SCENE
 from app.modules.file.service import service as file_service
 from datetime import date, timedelta

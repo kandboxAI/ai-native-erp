@@ -657,7 +657,7 @@ test("internal employee account can be replaced and unlinked by an administrator
     listEmployeeAccountBindings: async () => ({ code: 0, data: [...bindings] }),
     listEmployeeAccountOptions: async () => ({
       code: 0,
-      data: [{ id: "new-user", name: "新账号", org_name: "快盒" }],
+      data: [{ id: "new-user", name: "新账号", org_name: "示例公司" }],
     }),
     bindEmployeeAccount: async (body) => {
       writes.push(body);

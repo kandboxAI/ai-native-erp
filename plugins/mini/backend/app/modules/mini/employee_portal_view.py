@@ -1,22 +1,25 @@
 """员工自助门户结构；仅由独立员工服务提供，不进入管理端。"""
+from html import escape
+
+_TITLE = "@@PRODUCT_TITLE@@"
 HTML = r'''
 <!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>快盒 · 员工服务</title>
+    <title>@@PRODUCT_TITLE@@ · 员工服务</title>
     <link rel="stylesheet" href="/portal.css" />
   </head>
   <body>
     <header class="topbar">
       <div class="topbar-inner">
-        <a class="brand" href="/" aria-label="快盒员工服务首页"
+        <a class="brand" href="/" aria-label="@@PRODUCT_TITLE@@员工服务首页"
           ><svg viewBox="0 0 32 32" aria-hidden="true">
             <path
               d="M16 2 29 9v14l-13 7L3 23V9Z M3 9l13 7 13-7 M16 16v14 M10 6l13 7v7"
             /></svg
-          ><span>快盒<span class="brand-divider">·</span>员工服务</span></a
+          ><span>@@PRODUCT_TITLE@@<span class="brand-divider">·</span>员工服务</span></a
         >
         <nav id="navigation" hidden aria-label="主导航">
           <button id="navHome" class="nav-button active" type="button">
@@ -568,7 +571,7 @@ HTML = r'''
               </div>
               <details id="manualConnection" open>
                 <summary>手动配置连接</summary>
-                <label>服务名称<input value="快盒员工报销" readonly /></label>
+                <label>服务名称<input value="@@PRODUCT_TITLE@@员工报销" readonly /></label>
                 <div class="form-grid">
                   <label
                     >连接方式<input value="Streamable HTTP" readonly /></label
@@ -620,10 +623,18 @@ HTML = r'''
         </section>
       </div>
       <footer class="page-footer">
-        快盒员工服务<span>仅展示本人费用与软件报销信息</span>
+        @@PRODUCT_TITLE@@员工服务<span>仅展示本人费用与软件报销信息</span>
       </footer>
     </main>
     <script src="/portal.js"></script>
   </body>
 </html>
 '''
+
+
+def render_portal_html() -> str:
+    """用当前部署的产品名称填充门户标题。"""
+
+    from app.framework.product_branding import product_branding
+
+    return HTML.replace(_TITLE, escape(product_branding()["title"], quote=True))

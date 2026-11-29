@@ -1,4 +1,4 @@
-"""快盒报销附件场景；权限随所属报销单，不随人员任职公司。"""
+"""经营报销附件场景；权限随所属报销单，不随人员任职公司。"""
 from app.modules.file.service import register_file_access, register_file_scene
 from . import access_repository
 from .models import SampleReimbursement

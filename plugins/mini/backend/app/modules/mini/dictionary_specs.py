@@ -21,4 +21,5 @@ DICTIONARIES = [
     {"dict_code": "mini_software_claim_source", "dict_name": "软件报销凭证来源", "scope": "global", "items": [("wechat", "微信扣款"), ("alipay", "支付宝扣款"), ("bank_card", "信用卡交易明细"), ("invoice", "Invoice")]},
     {"dict_code": "mini_software_claim_status", "dict_name": "软件报销申请状态", "scope": "global", "items": [("preparing", "准备中"), ("ready", "待核对"), ("approved", "已确认"), ("applied", "已写入工资"), ("superseded", "已失效")]},
 ]
-DICT_ITEMS = {"sys_module": [("mini", "快盒")]}
+DICT_ITEMS = {"sys_module": [("mini", "经营")]}
+DICT_ITEM_PREVIOUS_NAMES = {"sys_module": {"mini": ("快盒",)}}

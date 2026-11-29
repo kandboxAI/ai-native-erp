@@ -1,4 +1,4 @@
-"""离线导入的持久化和受权限约束的来源台账查询。只写快盒拥有的数据。"""
+"""离线导入的持久化和受权限约束的来源台账查询。只写经营拥有的数据。"""
 from uuid import UUID
 from sqlalchemy import text
 from sqlmodel import select
