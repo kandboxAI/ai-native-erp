@@ -20,3 +20,4 @@ plugins/*/legacy/*/harness_http.generated.json
 plugins/*/legacy/*/harness_schema.generated.json
 .env.production
 plugins/core/web/.env*
+*DS_Store
