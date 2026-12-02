@@ -150,6 +150,12 @@
       "style": {
         "navigationBarTitleText": "经营"
       }
+    },
+    {
+      "path": "pages/tkt/index",
+      "style": {
+        "navigationBarTitleText": "工单"
+      }
     }
   ],
   "tabBar": {

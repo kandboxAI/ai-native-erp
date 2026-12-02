@@ -1,0 +1,10 @@
+format_version = 1
+key = "tkt"
+name = "工单智能体套件"
+version = "0.1.0"
+plugins = ["tkt", "mini"]
+
+[desktop]
+product_name = "鲲达工单智能体"
+app_id = "org.ai-native-erp.tkt"
+artifact_prefix = "tkt-erp"

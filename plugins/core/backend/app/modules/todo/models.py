@@ -28,6 +28,8 @@ class SysTodo(SQLModel, table=True):
     due_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "办理截止时间；为空表示未设置"})
     completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "整项完成时间"})
     completed_by: UUID | None = audit_user_field("整项完成人；自动关闭时为空", ondelete="RESTRICT")
+    completion_source_code: str | None = Field(default=None, max_length=32, sa_column_kwargs={"comment": "完成来源；user / business_event / ai_check / system"})
+    completion_check_run_id: UUID | None = Field(default=None, foreign_key="sys_todo_automation_run.id", index=True, ondelete="SET NULL", sa_column_kwargs={"comment": "AI 自动检查运行；仅 completion_source_code=ai_check 时填写"})
     created_at: datetime = created_at_field()
     created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
     updated_at: datetime = updated_at_field()

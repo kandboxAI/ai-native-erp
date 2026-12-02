@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "web_view_roots": [
+    "tkt"
+  ],
+  "miniapp_pages": [
+    "pages/tkt/index"
+  ],
+  "miniapp_service_provider": "miniprogram/services.ts",
+  "web_applications": [
+    {
+      "title": "通用工单",
+      "summary": "通用工单业务入口",
+      "icon": "ri:apps-2-line",
+      "path": "/tkt/tickets",
+      "rootPath": "/tkt",
+      "tone": "blue"
+    }
+  ]
+}

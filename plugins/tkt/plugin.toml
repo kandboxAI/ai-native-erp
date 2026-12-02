@@ -1,0 +1,19 @@
+source_layout = "contained"
+key = "tkt"
+name = "通用工单"
+layer = "L2"
+version = "0.1.0"
+requires = []
+module_codes = ["ticket"]
+module_names = ["tkt"]
+table_prefixes = ["tkt_"]
+routers = ["app.modules.tkt.api:router"]
+menu_keys = ["TktRoot", "TktTickets", "TktTypes", "TktAutomation"]
+miniapp_menu_keys = ["tkt_entry"]
+frontend_manifest = "frontend.json"
+migration_base = "core"
+migration_location = "alembic/versions/plugins/tkt"
+ai_providers = []
+ai_skill_keys = []
+package_files = ["web/src/api/tkt.ts"]
+configuration = { env_prefix = "TKT_", template = "config/.env.example", secret_keys = [] }

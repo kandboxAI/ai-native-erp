@@ -1,6 +1,7 @@
 {
   "format_version": 1,
   "plugins": [
-    "mini"
+    "mini",
+    "tkt"
   ]
 }

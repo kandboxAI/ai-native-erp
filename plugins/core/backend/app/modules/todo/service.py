@@ -10,8 +10,10 @@ async def publish(session, **values):
     return await repository.upsert(session, **values)
 
 
-async def finish(session, todo, *, status_code, user_id=None):
-    await repository.close(session, todo, status_code=status_code, user_id=user_id)
+async def finish(session, todo, *, status_code, user_id=None, completion_source_code=None, completion_check_run_id=None):
+    await repository.close(session, todo, status_code=status_code, user_id=user_id,
+                           completion_source_code=completion_source_code,
+                           completion_check_run_id=completion_check_run_id)
 
 
 async def mark_handled(session, todo, user_ids):

@@ -70,11 +70,16 @@ async def mine(session, user_id, query, source_queries, *, as_of=None):
     return rows, total
 
 
-async def close(session, todo, *, status_code, user_id=None):
+async def close(session, todo, *, status_code, user_id=None, completion_source_code=None, completion_check_run_id=None):
     todo.status_code = status_code
     todo.updated_at, todo.updated_by = utc_now(), user_id
     if status_code == "completed":
         todo.completed_at, todo.completed_by = utc_now(), user_id
+        todo.completion_source_code = completion_source_code or ("user" if user_id else "system")
+        todo.completion_check_run_id = completion_check_run_id
+    else:
+        todo.completion_source_code = None
+        todo.completion_check_run_id = None
     session.add(todo)
     rows = (await session.exec(select(SysTodoAssignee).where(SysTodoAssignee.todo_id == todo.id))).all()
     for row in rows:
