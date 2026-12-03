@@ -175,17 +175,20 @@ async def software_claims_for_org_month(session, org_id, period_month):
         SoftwareClaim.deleted_at.is_(None)).order_by(SoftwareClaim.created_at))).all())
 
 
-async def page_software_claims_for_orgs(session, org_ids, period_month, *, page: int, page_size: int):
-    """管理端：多组织 + 工资月分页。"""
+async def page_software_claims_for_orgs(session, org_ids, period_month, *, page: int, page_size: int, employee_id=None):
+    """管理端：多组织 + 工资月分页。传入 employee_id 时只返回该员工。"""
     from sqlalchemy import func
-    if not org_ids:
+    if not org_ids and employee_id is None:
         return 0, []
     conditions = [
-        SoftwareClaim.org_id.in_(org_ids),
         SoftwareClaim.period_month == period_month,
         SoftwareClaim.status_code.in_(["preparing", "ready", "approved", "applied"]),
         SoftwareClaim.deleted_at.is_(None),
     ]
+    if org_ids:
+        conditions.append(SoftwareClaim.org_id.in_(org_ids))
+    if employee_id is not None:
+        conditions.append(SoftwareClaim.employee_id == employee_id)
     total = (await session.exec(select(func.count()).select_from(SoftwareClaim).where(*conditions))).one()
     rows = list((await session.exec(
         select(SoftwareClaim).where(*conditions)

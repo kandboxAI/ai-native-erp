@@ -2,6 +2,7 @@
 import { computed, ref, useSlots, watch } from "vue";
 import { PureTable } from "@pureadmin/table";
 import { PureTableBar } from "@/components/RePureTableBar";
+import ReListHeading from "@/components/ReListHeading/index";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { deleteSampleRecord } from "@plugins/mini/web/src/api/mini";
@@ -56,6 +57,12 @@ const organizationFilter = computed({
   },
 });
 const slots = useSlots();
+const showFilters = computed(
+  () =>
+    props.searchable ||
+    !!slots.filters ||
+    !!(context && props.organizationFilterVisible),
+);
 const tableRef = ref();
 const keyword = ref("");
 const appliedKeyword = ref("");
@@ -238,75 +245,78 @@ watch(columnKey, () => {
 </script>
 
 <template>
-  <div class="business-table">
-    <el-form
-      v-if="
-        searchable || $slots.filters || (context && organizationFilterVisible)
-      "
-      :inline="true"
-      :model="{ keyword }"
-      class="search-form business-search"
-      @submit.prevent="search"
-    >
-      <el-form-item
-        v-if="context && organizationFilterVisible"
-        label="所属组织："
-        ><el-select
-          v-model="organizationFilter"
-          clearable
-          filterable
-          placeholder="全部授权组织"
-          style="width: 180px"
-          ><el-option
-            v-for="item in context.organizations.value"
-            :key="item.id"
-            :label="item.org_name"
-            :value="item.id" /></el-select
-      ></el-form-item>
-      <slot name="filters" />
-      <el-form-item v-if="searchable" label="关键词：">
-        <el-input
-          v-model="keyword"
-          placeholder="输入名称、编号或内容"
-          clearable
-          style="width: 220px"
-          @keyup.enter="search"
-          @clear="search"
-        />
-      </el-form-item>
-      <el-form-item v-if="searchable">
-        <el-button
-          type="primary"
-          :icon="useRenderIcon('ri/search-line')"
-          :loading="loading"
-          @click="search"
-          >搜索</el-button
-        >
-        <el-button :icon="useRenderIcon('ri/refresh-line')" @click="reset"
-          >重置</el-button
-        >
-      </el-form-item>
-    </el-form>
-    <PureTableBar
-      :key="columnKey"
-      :title="title"
-      :columns="tableColumns"
-      :table-ref="tableRef?.getTableRef()"
-      @refresh="emit('refresh')"
-      @fullscreen="fullscreen = !fullscreen"
-    >
-      <template #title>
-        <div class="business-table-heading">
-          <span class="business-table-title">{{ title }}</span
-          ><span v-if="$slots.summary" class="business-table-summary"
-            ><slot name="summary" :rows="filtered"
-          /></span>
-        </div>
+  <div class="business-table list-page">
+    <ReListHeading :title="title">
+      <template v-if="$slots.summary" #default>
+        <p class="business-table-summary">
+          <slot name="summary" :rows="filtered" />
+        </p>
       </template>
-      <template #buttons
-        ><div class="business-table-actions"><slot name="buttons" /></div
-      ></template>
-      <template #default="{ size, dynamicColumns }">
+    </ReListHeading>
+    <section class="list-query-panel">
+      <el-form
+        v-if="showFilters"
+        :inline="true"
+        :model="{ keyword }"
+        class="search-form bg-bg_color w-full pl-8 pt-3 list-filters erp-query-form"
+        @submit.prevent="search"
+      >
+        <el-form-item
+          v-if="context && organizationFilterVisible"
+          label="所属组织："
+          ><el-select
+            v-model="organizationFilter"
+            clearable
+            filterable
+            placeholder="全部授权组织"
+            class="filter-control"
+            ><el-option
+              v-for="item in context.organizations.value"
+              :key="item.id"
+              :label="item.org_name"
+              :value="item.id" /></el-select
+        ></el-form-item>
+        <slot name="filters" />
+        <el-form-item v-if="searchable" label="关键词：">
+          <el-input
+            v-model="keyword"
+            placeholder="请输入关键词"
+            clearable
+            class="filter-control"
+            @keyup.enter="search"
+            @clear="search"
+          />
+        </el-form-item>
+        <el-form-item v-if="searchable">
+          <el-button
+            data-list-query="search"
+            type="primary"
+            :icon="useRenderIcon('ri/search-line')"
+            :loading="loading"
+            @click="search"
+            >查询</el-button
+          >
+          <el-button
+            data-list-query="reset"
+            :icon="useRenderIcon('ri/refresh-line')"
+            @click="reset"
+            >重置</el-button
+          >
+        </el-form-item>
+      </el-form>
+      <PureTableBar
+        :key="columnKey"
+        :list-heading="false"
+        :title="title"
+        :columns="tableColumns"
+        :table-ref="tableRef?.getTableRef()"
+        @refresh="emit('refresh')"
+        @fullscreen="fullscreen = !fullscreen"
+      >
+        <template #buttons
+          ><div class="business-table-actions"><slot name="buttons" /></div
+        ></template>
+        <template #default="{ size, dynamicColumns }">
         <PureTable
           ref="tableRef"
           :max-height="fullscreen ? 'calc(100vh - 180px)' : 600"
@@ -358,8 +368,9 @@ watch(columnKey, () => {
             ><slot :name="name" v-bind="scope"
           /></template>
         </PureTable>
-      </template>
-    </PureTableBar>
+        </template>
+      </PureTableBar>
+    </section>
   </div>
 </template>
 
@@ -367,11 +378,6 @@ watch(columnKey, () => {
 .business-table {
   min-width: 0;
   margin-bottom: 20px;
-}
-.business-search {
-  padding: 18px 24px 0;
-  margin-bottom: 16px;
-  background: var(--el-bg-color);
 }
 .business-table-actions {
   display: flex;
@@ -418,20 +424,9 @@ watch(columnKey, () => {
 </style>
 
 <style scoped>
-.business-table-heading {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  min-width: 0;
-  padding: 12px 0;
-}
-.business-table-title {
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
 .business-table-summary {
-  font-size: 12px;
+  margin: 8px 0 0;
+  font-size: 13px;
   font-weight: 400;
   color: var(--el-text-color-secondary);
   line-height: 1.6;

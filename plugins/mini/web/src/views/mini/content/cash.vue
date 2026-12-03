@@ -11,7 +11,7 @@ import OrganizationField from "../components/OrganizationField.vue";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 import BusinessTable from "../components/BusinessTable.vue";
 import { onMounted, reactive, ref, computed, watch } from "vue";
-import { useOrganizationLifetime } from "@plugins/mini/web/src/api/miniContext";
+import { useBusinessContext, useOrganizationLifetime } from "@plugins/mini/web/src/api/miniContext";
 import { ElMessage } from "element-plus";
 import {
   useSampleApi,
@@ -43,6 +43,8 @@ const {
   listReimbursements,
   repayLoan,
 } = useSampleApi();
+const pageContext = useBusinessContext();
+const selfMode = computed(() => pageContext?.viewer.value.mode === "self");
 
 const invoiceFiles = ref<UploadUserFile[]>([]);
 const attachmentClaim = ref<ReimbursementRow | null>(null);
@@ -458,7 +460,8 @@ function openForm(kind: string) {
     amount: 0,
   });
   Object.assign(claim, {
-    employee_id: "",
+    org_id: selfMode.value ? pageContext?.viewer.value.org_id || "" : "",
+    employee_id: selfMode.value ? pageContext?.viewer.value.employee_id || "" : "",
     amount: 0,
     subject: "",
     occurred_on: today(),
@@ -641,7 +644,8 @@ async function loadClaims() {
 async function reload() {
   loading.value = true;
   try {
-    await Promise.all([loadLedger(), loadRest(), loadClaims()]);
+    if (props.page === "claims" && selfMode.value) await loadClaims();
+    else await Promise.all([loadLedger(), loadRest(), loadClaims()]);
   } catch {
     if (isCurrentOrganization())
       ElMessage.error("部分资金数据加载失败，请刷新重试");
@@ -849,6 +853,7 @@ watchFormOrganization(
 watchFormOrganization(
   () => claim.org_id,
   () => {
+    if (selfMode.value) return;
     claim.employee_id = "";
   },
   { flush: "sync" },
@@ -1339,10 +1344,11 @@ watchFormOrganization(
         :data="reimbursements"
         :loading="loading"
         :columns="tableColumns4"
-        delete-resource="reimbursements"
+        :delete-resource="selfMode ? undefined : 'reimbursements'"
         title="费用报销"
         pagination-mode="server"
         v-model:organization="claimOrg"
+        :organization-filter-visible="!selfMode"
         v-model:page="claimPage"
         v-model:page-size="claimPageSize"
         :total="claimTotal"
@@ -1375,13 +1381,13 @@ watchFormOrganization(
               value-format="YYYY-MM"
               clearable
               placeholder="全部账期"
-              style="width: 150px" /></el-form-item
+              class="filter-control" /></el-form-item
           ><el-form-item label="报销状态："
             ><el-select
               v-model="claimStatusFilter"
               clearable
               placeholder="全部状态"
-              style="width: 160px"
+              class="filter-control"
               ><el-option
                 v-for="(label, value) in reimbursementStatus"
                 :key="value"
@@ -1390,6 +1396,7 @@ watchFormOrganization(
         ></template>
         <template #buttons
           ><el-button
+            data-list-action="create"
             type="primary"
             :icon="useRenderIcon('ri/add-line')"
             @click="openForm('claim')"
@@ -1423,7 +1430,7 @@ watchFormOrganization(
             >提交</el-button
           >
           <el-button
-            v-if="row.status_code === 'submitted'"
+            v-if="!selfMode && row.status_code === 'submitted'"
             link
             type="danger"
             :disabled="saving"
@@ -1431,7 +1438,7 @@ watchFormOrganization(
             >驳回</el-button
           >
           <el-button
-            v-if="row.status_code === 'submitted'"
+            v-if="!selfMode && row.status_code === 'submitted'"
             link
             type="primary"
             :disabled="saving"
@@ -1440,7 +1447,10 @@ watchFormOrganization(
           >
         </template>
       </BusinessTable>
-      <p class="funds-note">
+      <p v-if="selfMode" class="funds-note">
+        这里只显示本人的费用报销。草稿补齐发票后可以提交，付款入账由管理员办理。
+      </p>
+      <p v-else class="funds-note">
         报销人可在其他公司任职；费用和付款归属于所选公司。草稿提交后可付款入账，实际付款时生成资金支出。
       </p>
     </div>
@@ -1618,9 +1628,14 @@ watchFormOrganization(
       </div>
       <div v-if="formDialog === 'claim'">
         <el-form label-width="115px" :disabled="saving"
-          ><OrganizationField v-model="claim.org_id" /><el-form-item
+          ><OrganizationField v-if="!selfMode" v-model="claim.org_id" /><el-form-item
             label="报销人"
-            ><el-select
+            ><el-input
+              v-if="selfMode"
+              :model-value="pageContext?.viewer.value.employee_name || '本人'"
+              disabled
+            /><el-select
+              v-else
               v-model="claim.employee_id"
               filterable
               placeholder="选择报销人，可跨任职公司"

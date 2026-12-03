@@ -315,8 +315,11 @@ async def replace_payslips(session, payroll: SamplePayroll, lines: list[dict], u
     await session.flush()
 
 
-async def list_payslips(session, payroll_id: UUID) -> list[SamplePayslip]:
-    return list((await session.exec(select(SamplePayslip).where(SamplePayslip.payroll_id == payroll_id, SamplePayslip.deleted_at.is_(None)))).all())
+async def list_payslips(session, payroll_id: UUID, employee_id: UUID | None = None) -> list[SamplePayslip]:
+    conditions = [SamplePayslip.payroll_id == payroll_id, SamplePayslip.deleted_at.is_(None)]
+    if employee_id is not None:
+        conditions.append(SamplePayslip.employee_id == employee_id)
+    return list((await session.exec(select(SamplePayslip).where(*conditions))).all())
 
 
 async def draft_extras(session, payroll_id: UUID) -> dict[UUID, SamplePayslip]:
@@ -521,20 +524,34 @@ async def list_reimbursements(session, org_id: UUID) -> list[SampleReimbursement
     return list((await session.exec(select(SampleReimbursement).where(*_alive(SampleReimbursement, org_id)).order_by(SampleReimbursement.occurred_on.desc()))).all())
 
 
+async def get_employee_reimbursement(session, employee_id: UUID, reimbursement_id: UUID) -> SampleReimbursement | None:
+    """按报销人读取未删除单据，供本人提交和补票；不按调用方传入的组织放宽。"""
+    return (await session.exec(select(SampleReimbursement).where(
+        SampleReimbursement.id == reimbursement_id,
+        SampleReimbursement.employee_id == employee_id,
+        SampleReimbursement.deleted_at.is_(None),
+    ))).first()
+
+
 async def page_reimbursements(
     session,
-    org_ids: list[UUID],
+    org_ids: list[UUID] | None,
     *,
     page: int,
     page_size: int,
     keyword: str | None = None,
     status_code: str | None = None,
     occurred_month: date | None = None,
+    employee_id: UUID | None = None,
 ):
-    """按授权组织分页查询费用报销；keyword 匹配事由。"""
-    if not org_ids:
+    """按授权组织分页查询费用报销；keyword 匹配事由。employee_id 限定本人。"""
+    if not org_ids and employee_id is None:
         return 0, []
-    conditions = [SampleReimbursement.deleted_at.is_(None), SampleReimbursement.org_id.in_(org_ids)]
+    conditions = [SampleReimbursement.deleted_at.is_(None)]
+    if org_ids:
+        conditions.append(SampleReimbursement.org_id.in_(org_ids))
+    if employee_id is not None:
+        conditions.append(SampleReimbursement.employee_id == employee_id)
     if keyword and keyword.strip():
         conditions.append(SampleReimbursement.subject.ilike(f"%{keyword.strip()}%"))
     if status_code:

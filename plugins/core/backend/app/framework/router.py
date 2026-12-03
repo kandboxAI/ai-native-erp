@@ -86,7 +86,20 @@ def _enabled_routers() -> Iterable[APIRouter]:
     yield from iter_plugin_routers()
 
 
+def _mini_mcp_router() -> APIRouter | None:
+    """员工 MCP 与配对入口：不能套 require_plugin_enabled（需专用 MCP 凭证或匿名配对）。"""
+    from app.framework.deployment import is_module_enabled
+
+    if not is_module_enabled("mini"):
+        return None
+    from app.modules.mini.employee_mcp_http import router as mini_mcp_router
+
+    return mini_mcp_router
+
 
 framework_router = APIRouter()
 for router in _enabled_routers():
     framework_router.include_router(router)
+_mcp = _mini_mcp_router()
+if _mcp is not None:
+    framework_router.include_router(_mcp)

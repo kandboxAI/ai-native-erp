@@ -1,14 +1,14 @@
 source_layout = "contained"
 key = "mini"
-name = "快盒"
+name = "经营"
 layer = "L3"
-version = "0.1.2"
+version = "0.1.3"
 requires = []
 module_codes = ["mini"]
 module_names = ["mini"]
 table_prefixes = ["mini_"]
 routers = ["app.modules.mini.api:router"]
-menu_keys = ["MiniRoot", "MiniHome", "MiniEmployee", "MiniOutsourced", "MiniAttendance", "MiniSalary", "MiniPayroll", "MiniSetting", "MiniProject", "MiniCash", "MiniFunds", "MiniCashAccounts", "MiniCashBalances", "MiniCashDebts", "MiniCashClaims", "MiniCashCosts", "MiniSource", "MiniSocialBasis", "MiniSocialBills", "MiniSocial", "MiniWages"]
+menu_keys = ["MiniRoot", "MiniAiConnect", "MiniHome", "MiniEmployee", "MiniOutsourced", "MiniAttendance", "MiniSalary", "MiniPayroll", "MiniSetting", "MiniProject", "MiniCash", "MiniFunds", "MiniCashAccounts", "MiniCashBalances", "MiniCashDebts", "MiniCashClaims", "MiniCashCosts", "MiniSource", "MiniSocialBasis", "MiniSocialBills", "MiniSocial", "MiniWages"]
 miniapp_menu_keys = ["mini_entry"]
 frontend_manifest = "frontend.json"
 migration_base = "core"

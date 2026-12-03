@@ -103,11 +103,22 @@ def test_admin_list_rejects_bad_period_before_database():
 def test_admin_software_claims_is_registered_for_scoped_reads():
     from app.modules.mini import scoped_service
     from app.modules.mini.api import router
+
+    def route_paths(routes):
+        for route in routes:
+            path = getattr(route, "path", None)
+            if path:
+                yield path
+            nested = getattr(route, "routes", None) or getattr(getattr(route, "router", None), "routes", None)
+            if nested:
+                yield from route_paths(nested)
+
+    paths = set(route_paths(router.routes))
     assert "software_claims" in scoped_service._ALLOWED
     assert hasattr(scoped_service, "page_software_claims")
     assert hasattr(scoped_service, "page_reimbursements")
-    assert "/api/mini/software-claims" in {route.path for route in router.routes}
-    assert "/api/mini/reimbursements" in {route.path for route in router.routes}
+    assert "/api/mini/software-claims" in paths
+    assert "/api/mini/reimbursements" in paths
 
 
 def test_admin_page_repo_returns_empty_without_orgs():
@@ -124,8 +135,11 @@ def test_admin_page_repo_returns_empty_without_orgs():
 
 
 def test_software_claim_list_route_is_registered_before_detail():
-    from app.modules.mini import employee_mcp
+    from app.modules.mini.employee_self_api import router
     paths = [(getattr(route, "path", None), sorted(getattr(route, "methods", []) or []))
-             for route in employee_mcp.app.routes]
+             for route in router.routes if getattr(route, "path", None)]
     assert ("/employee/software-claims", ["GET"]) in paths
-    assert ("/employee/session/change-password", ["POST"]) in paths
+    assert ("/employee/change-password", ["POST"]) in paths
+    assert paths.index(("/employee/software-claims", ["GET"])) < paths.index(
+        ("/employee/software-claims/{claim_id}", ["GET"])
+    )

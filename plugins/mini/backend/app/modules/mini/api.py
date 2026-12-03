@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from app.auth.dependencies import get_current_user, require_permissions
+from app.auth.dependencies import get_current_user, require_any_permissions, require_permissions
 from app.auth.schemas import AuthenticatedUser
 from app.auth.scope_filters import ensure_org_access, resolve_effective_data_scope
 from app.core.exceptions import AppException
@@ -15,9 +15,12 @@ from . import scoped_service as service
 from . import import_service
 from . import employee_mcp_service
 from .employee_mcp_schemas import BindingBody
+from .employee_self_api import router as employee_self_router
 
 router = APIRouter(prefix="/api/mini", tags=["经营"])
+router.include_router(employee_self_router)
 _guard = [Depends(require_permissions(["mini:access"]))]
+_self_or_admin = [Depends(require_any_permissions(["mini:access", "mini:reimbursement:self"]))]
 
 
 async def business_user(
@@ -33,6 +36,30 @@ async def business_user(
 
 def _org(user):
     return user
+
+
+async def mini_viewer(user: AuthenticatedUser = Depends(get_current_user)):
+    profile = await employee_mcp_service.describe_viewer(user)
+    profile["user"] = user
+    return profile
+
+
+def admin_scope(viewer, org_id: UUID | None):
+    if viewer["mode"] != "admin":
+        raise AppException(message="无权执行该操作", status_code=403)
+    if org_id is not None:
+        ensure_org_access(viewer["user"], org_id, "mini:access")
+    return service.BusinessScope(viewer["user"], org_id)
+
+
+def _viewer_payload(viewer) -> dict:
+    return {
+        "mode": viewer["mode"],
+        "employee_id": str(viewer["employee_id"]) if viewer["employee_id"] else None,
+        "employee_name": viewer["employee_name"],
+        "org_id": str(viewer["org_id"]) if viewer["org_id"] else None,
+        "org_name": viewer["org_name"],
+    }
 
 
 class OrganizationBody(BaseModel):
@@ -213,9 +240,16 @@ async def calculate(body: MonthBody, user: AuthenticatedUser = Depends(business_
     return success_response(await service.calculate(_org(user), user.user_id, body.period_month))
 
 
-@router.get("/payrolls", dependencies=_guard)
-async def payrolls(period_month: str, user: AuthenticatedUser = Depends(business_user)):
-    return success_response(await service.payroll_lines(_org(user), period_month))
+@router.get("/viewer", dependencies=_self_or_admin)
+async def viewer(profile=Depends(mini_viewer)):
+    return success_response(_viewer_payload(profile))
+
+
+@router.get("/payrolls", dependencies=_self_or_admin)
+async def payrolls(period_month: str, profile=Depends(mini_viewer)):
+    if profile["mode"] == "self":
+        return success_response(await service.self_payroll_lines(profile, period_month))
+    return success_response(await service.payroll_lines(admin_scope(profile, None), period_month))
 
 
 @router.put("/payslips/{payslip_id}", dependencies=_guard)
@@ -223,15 +257,19 @@ async def update_payslip(payslip_id: UUID, body: PayslipBody, user: Authenticate
     return success_response(await service.update_line(_org(user), user.user_id, payslip_id, body.model_dump()))
 
 
-@router.get("/software-claims", dependencies=_guard)
+@router.get("/software-claims", dependencies=_self_or_admin)
 async def software_claims(
     period_month: str,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    user: AuthenticatedUser = Depends(business_user),
+    org_id: UUID | None = Query(default=None),
+    profile=Depends(mini_viewer),
 ):
+    if profile["mode"] == "self":
+        return success_response(await service.self_page_software_claims(
+            profile, period_month, page=page, page_size=page_size))
     return success_response(await service.page_software_claims(
-        _org(user), period_month, page=page, page_size=page_size))
+        admin_scope(profile, org_id), period_month, page=page, page_size=page_size))
 
 
 @router.post("/payrolls/close", dependencies=_guard)
@@ -462,28 +500,39 @@ async def repayment_list(loan_id: UUID, user: AuthenticatedUser = Depends(busine
     return success_response(await service.loan_repayments(_org(user), loan_id))
 
 
-@router.get("/reimbursements", dependencies=_guard)
+@router.get("/reimbursements", dependencies=_self_or_admin)
 async def reimbursement_list(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     keyword: str | None = Query(default=None),
     status_code: str | None = Query(default=None),
     occurred_month: str | None = Query(default=None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
-    user: AuthenticatedUser = Depends(business_user),
+    org_id: UUID | None = Query(default=None),
+    profile=Depends(mini_viewer),
 ):
+    if profile["mode"] == "self":
+        return success_response(await service.self_page_reimbursements(
+            profile, page=page, page_size=page_size, keyword=keyword,
+            status_code=status_code, occurred_month=occurred_month))
     return success_response(await service.page_reimbursements(
-        _org(user), page=page, page_size=page_size, keyword=keyword,
+        admin_scope(profile, org_id), page=page, page_size=page_size, keyword=keyword,
         status_code=status_code, occurred_month=occurred_month))
 
 
-@router.post("/reimbursements", dependencies=_guard)
-async def create_reimbursement(body: ReimbursementBody, user: AuthenticatedUser = Depends(business_user)):
-    return success_response(await service.create_reimbursement(_org(user), user.user_id, body.model_dump()))
+@router.post("/reimbursements", dependencies=_self_or_admin)
+async def create_reimbursement(body: ReimbursementBody, profile=Depends(mini_viewer), org_id: UUID | None = Query(default=None)):
+    if profile["mode"] == "self":
+        return success_response(await service.create_own_reimbursement(profile, body.model_dump()))
+    return success_response(await service.create_reimbursement(admin_scope(profile, org_id), profile["user"].user_id, body.model_dump()))
 
 
-@router.post("/reimbursements/{reimbursement_id}/actions", dependencies=_guard)
-async def act_reimbursement(reimbursement_id: UUID, body: ReimbursementActionBody, user: AuthenticatedUser = Depends(business_user)):
-    return success_response(await service.reimbursement_action(_org(user), user.user_id, reimbursement_id, body.action, body.account_id))
+@router.post("/reimbursements/{reimbursement_id}/actions", dependencies=_self_or_admin)
+async def act_reimbursement(reimbursement_id: UUID, body: ReimbursementActionBody, profile=Depends(mini_viewer), org_id: UUID | None = Query(default=None)):
+    if profile["mode"] == "self":
+        if body.action != "submit":
+            raise AppException(message="无权执行该操作", status_code=403)
+        return success_response(await service.submit_own_reimbursement(profile, reimbursement_id))
+    return success_response(await service.reimbursement_action(admin_scope(profile, org_id), profile["user"].user_id, reimbursement_id, body.action, body.account_id))
 
 
 @router.get("/fixed-costs", dependencies=_guard)
@@ -573,10 +622,12 @@ class ReimbursementFilesBody(BaseModel):
     file_ids: list[UUID] = Field(min_length=1, max_length=50)
 
 
-@router.post("/reimbursements/{reimbursement_id}/attachments", dependencies=_guard)
+@router.post("/reimbursements/{reimbursement_id}/attachments", dependencies=_self_or_admin)
 async def add_reimbursement_files(reimbursement_id: UUID, body: ReimbursementFilesBody,
-                                  user=Depends(business_user)):
-    return success_response(await service.add_reimbursement_files(user, user.user_id, reimbursement_id, body.model_dump()))
+                                  profile=Depends(mini_viewer), org_id: UUID | None = Query(default=None)):
+    if profile["mode"] == "self":
+        return success_response(await service.add_own_reimbursement_files(profile, reimbursement_id, body.model_dump()))
+    return success_response(await service.add_reimbursement_files(admin_scope(profile, org_id), profile["user"].user_id, reimbursement_id, body.model_dump()))
 
 
 @router.get("/employee-account-bindings", dependencies=_guard)

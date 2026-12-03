@@ -1,27 +1,57 @@
 <script setup lang="ts">
-import { onMounted, provide } from "vue";
+import { onMounted, provide, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { createSampleApi } from "@plugins/mini/web/src/api/mini";
+import { createSampleApi, getMiniViewer } from "@plugins/mini/web/src/api/mini";
 import {
   businessContextKey,
   createBusinessContext,
 } from "@plugins/mini/web/src/api/miniContext";
 const context = createBusinessContext();
+const ready = ref(false);
 provide(businessContextKey, context);
 onMounted(async () => {
+  let loaded = false;
   try {
-    const response = await createSampleApi().listOrganizations();
-    if (response.code !== 0) throw new Error(response.message);
-    context.organizations.value = response.data;
-    if (response.data.length === 1)
-      context.operationOrg.value = response.data[0].id;
-  } catch {
-    ElMessage.error("组织选项加载失败，请检查权限后刷新页面");
+    const viewer = await getMiniViewer();
+    if (viewer.code !== 0) throw new Error(viewer.message);
+    context.viewer.value = viewer.data;
+    loaded = true;
+    if (viewer.data.mode === "self") {
+      if (viewer.data.org_id) {
+        context.organizations.value = [
+          { id: viewer.data.org_id, org_name: viewer.data.org_name || "" },
+        ];
+        context.operationOrg.value = viewer.data.org_id;
+      }
+      return;
+    }
+    try {
+      const response = await createSampleApi().listOrganizations();
+      if (response.code !== 0) throw new Error(response.message);
+      context.organizations.value = response.data;
+      if (response.data.length === 1)
+        context.operationOrg.value = response.data[0].id;
+    } catch (error) {
+      ElMessage.error(
+        error instanceof Error ? error.message : "组织选项加载失败，请检查权限后刷新页面",
+      );
+    }
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : "页面身份加载失败，请刷新重试",
+    );
+  } finally {
+    ready.value = loaded;
   }
 });
 </script>
 <template>
-  <section class="sample-business-page"><slot /></section>
+  <section
+    v-if="ready"
+    class="sample-business-page list-page list-presentation-container"
+  >
+    <slot />
+  </section>
 </template>
 <style>
 .sample-business-page {

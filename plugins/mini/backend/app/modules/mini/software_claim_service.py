@@ -408,15 +408,15 @@ async def admin_list(org_id: UUID, period_month: str) -> list[dict]:
     return result["items"]
 
 
-async def admin_page(org_ids: list[UUID], period_month: str, *, page: int, page_size: int, org_map: dict | None = None) -> dict:
-    """管理端软件报销分页。"""
+async def admin_page(org_ids: list[UUID], period_month: str, *, page: int, page_size: int, org_map: dict | None = None, employee_id: UUID | None = None) -> dict:
+    """管理端软件报销分页。employee_id 限定本人，忽略调用方扩大组织范围。"""
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(period_month or "")):
         raise AppException("工资月份格式应为 YYYY-MM", status_code=422)
     period = period_start(period_month)
     org_map = org_map or {}
     async with get_session_context() as session:
         total, rows = await employee_repo.page_software_claims_for_orgs(
-            session, org_ids, period, page=page, page_size=page_size)
+            session, org_ids, period, page=page, page_size=page_size, employee_id=employee_id)
         if not rows:
             return {"items": [], "total": total, "page": page, "page_size": page_size}
         names = await repository.names_by_employee(session, [row.employee_id for row in rows])

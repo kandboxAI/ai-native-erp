@@ -343,13 +343,13 @@ async def software_claims(org_id: UUID, month: str) -> list[dict]:
     return await software_claim_service.admin_list(org_id, month)
 
 
-async def payroll_lines(org_id: UUID, month: str) -> dict:
+async def payroll_lines(org_id: UUID, month: str, employee_id: UUID | None = None) -> dict:
     period = _month(month)
     async with get_session_context() as session:
         payroll = await repository.get_payroll(session, org_id, period)
         if payroll is None:
             return {"status_code": "", "lines": []}
-        slips = await repository.list_payslips(session, payroll.id)
+        slips = await repository.list_payslips(session, payroll.id, employee_id)
         people = await repository.names_by_employee(session, [row.employee_id for row in slips])
         banks = await repository.bank_masks(session, [row.employee_id for row in slips])
         return {"payroll_id": str(payroll.id), "status_code": payroll.status_code, "lines": [_line(row, people, banks) for row in slips]}

@@ -3,14 +3,18 @@ import { useBusinessContext } from "@plugins/mini/web/src/api/miniContext";
 import BusinessTable from "../components/BusinessTable.vue";
 import { onMounted, ref, computed, unref, watch } from "vue";
 import { useOrganizationLifetime } from "@plugins/mini/web/src/api/miniContext";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage, ElMessageBox, type UploadUserFile } from "element-plus";
 import { getFileUrl, type FileItem } from "@/api/systemFile";
+import { useRenderIcon } from "@/components/ReIcon/src/hooks";
+import { contentMd5 } from "@/utils/md5";
 import {
   useSampleApi,
   deleteSampleRecord,
+  selfEmployeeApi,
   type PayrollBatch,
   type PayslipRow,
   type ProjectRow,
+  type SelfInvoiceFile,
   type SoftwareClaimRow,
 } from "@plugins/mini/web/src/api/mini";
 const {
@@ -59,13 +63,163 @@ function openClaimDetail(row: SoftwareClaimRow) {
   claimDetail.value = row;
   claimDetailVisible.value = true;
 }
+async function confirmSoftwareClaim() {
+  if (!claimDetail.value || confirmingClaim.value) return;
+  confirmingClaim.value = true;
+  try {
+    await selfEmployeeApi.approveSoftwareClaim(claimDetail.value.id);
+    ElMessage.success("已确认，待工资核算写入");
+    claimDetailVisible.value = false;
+    await loadClaims();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "确认失败");
+  } finally {
+    confirmingClaim.value = false;
+  }
+}
 async function openClaimFile(file: FileItem) {
   const result = await getFileUrl(file.id);
   if (result.code === 0)
     window.open(result.data.url, "_blank", "noopener,noreferrer");
 }
 
+type SoftwareDraftItem = {
+  occurred_on: string;
+  billing_month: string;
+  amount: number;
+  merchant_name: string;
+  source_code: string;
+  note: string;
+};
+
+const softwareCreateVisible = ref(false);
+const softwareSaving = ref(false);
+const softwareEvidenceFiles = ref<UploadUserFile[]>([]);
+
+function emptySoftwareItem(): SoftwareDraftItem {
+  return {
+    occurred_on: new Date().toISOString().slice(0, 10),
+    billing_month: "",
+    amount: 0,
+    merchant_name: "",
+    source_code: "wechat",
+    note: "",
+  };
+}
+
+const softwareDraft = ref({
+  period_month: new Date().toISOString().slice(0, 7),
+  items: [emptySoftwareItem()] as SoftwareDraftItem[],
+});
+
+function openSoftwareCreate() {
+  softwareDraft.value = {
+    period_month: month.value,
+    items: [emptySoftwareItem()],
+  };
+  softwareEvidenceFiles.value = [];
+  softwareCreateVisible.value = true;
+}
+
+function addSoftwareItem() {
+  softwareDraft.value.items.push(emptySoftwareItem());
+}
+
+async function buildSoftwareFileDescriptions(
+  files: UploadUserFile[],
+): Promise<SelfInvoiceFile[]> {
+  const allowed = [
+    "application/pdf",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+  ];
+  const max = 20 * 1024 * 1024;
+  const descriptions: SelfInvoiceFile[] = [];
+  for (const file of files) {
+    if (!file.raw) continue;
+    if (!allowed.includes(file.raw.type) || file.raw.size > max) {
+      throw new Error(`文件「${file.name}」须为 PDF/JPG/PNG/WebP，且不超过 20MB`);
+    }
+    const bytes = new Uint8Array(await file.raw.arrayBuffer());
+    descriptions.push({
+      file_name: file.name,
+      content_type: file.raw.type,
+      file_size: file.raw.size,
+      content_md5: contentMd5(bytes),
+    });
+  }
+  if (!descriptions.length) {
+    throw new Error("请至少上传一份扣款截图或 invoice");
+  }
+  return descriptions;
+}
+
+async function submitSoftwareCreate() {
+  if (softwareSaving.value) return;
+  const items = softwareDraft.value.items.filter(
+    (row) => row.merchant_name.trim() && Number(row.amount) > 0,
+  );
+  if (!items.length) {
+    ElMessage.warning("请填写至少一条消费明细");
+    return;
+  }
+  softwareSaving.value = true;
+  try {
+    const fileDescs = await buildSoftwareFileDescriptions(
+      softwareEvidenceFiles.value,
+    );
+    const request_key = crypto.randomUUID().replace(/-/g, "");
+    const prepared = await selfEmployeeApi.prepareSoftwareClaim({
+      request_key,
+      period_month: softwareDraft.value.period_month,
+      items: items.map((row) => ({
+        occurred_on: row.occurred_on || null,
+        billing_month: row.billing_month || null,
+        amount: String(row.amount),
+        merchant_name: row.merchant_name.trim(),
+        source_code: row.source_code,
+        note: row.note?.trim() || null,
+      })),
+      files: fileDescs,
+    });
+    if (prepared.status === "needs_input") {
+      throw new Error(prepared.question || "信息不完整，请补充后重试");
+    }
+    const claimId = prepared.request_id || prepared.claim_id;
+    if (!claimId) throw new Error("创建失败，请重试");
+    const { tickets } = await selfEmployeeApi.uploadSoftwareTickets(
+      claimId,
+      fileDescs,
+    );
+    for (let i = 0; i < tickets.length; i++) {
+      const ticket = tickets[i];
+      const raw = softwareEvidenceFiles.value[i]?.raw;
+      if (!raw) continue;
+      const bytes = new Uint8Array(await raw.arrayBuffer());
+      const response = await fetch(ticket.upload.url, {
+        method: ticket.upload.method,
+        headers: ticket.upload.headers,
+        body: bytes,
+      });
+      if (!response.ok) throw new Error("凭证上传失败，请重试");
+      await selfEmployeeApi.completeSoftwareUpload(claimId, ticket.id);
+    }
+    ElMessage.success("已提交，请在列表中打开明细并确认");
+    softwareCreateVisible.value = false;
+    month.value = softwareDraft.value.period_month;
+    claimPage.value = 1;
+    await loadClaims();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "提交失败");
+  } finally {
+    softwareSaving.value = false;
+  }
+}
+
 const context = useBusinessContext()!;
+const selfMode = computed(() => context.viewer.value.mode === "self");
+const confirmingClaim = ref(false);
 const month = ref(new Date().toISOString().slice(0, 7));
 async function loadClaims() {
   const requestedMonth = month.value;
@@ -144,8 +298,10 @@ async function load() {
     rows.value = response.data.lines;
     batches.value = response.data.batches || [];
     loadedMonth.value = requestedMonth;
-    const projectResponse = await listProjects();
-    if (projectResponse.code === 0) projects.value = projectResponse.data;
+    if (!selfMode.value) {
+      const projectResponse = await listProjects();
+      if (projectResponse.code === 0) projects.value = projectResponse.data;
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "工资册加载失败");
   } finally {
@@ -259,7 +415,8 @@ async function download() {
 }
 
 onMounted(load);
-const claimColumns = computed<TableColumnList>(() => [
+const claimColumns = computed<TableColumnList>(() => {
+  const columns: TableColumnList = [
   { prop: "employee_no", label: "编号", width: "120", fixed: true },
   { prop: "full_name", label: "姓名", width: "100", fixed: true },
   { prop: "period_month", label: "工资月", width: "100" },
@@ -269,7 +426,15 @@ const claimColumns = computed<TableColumnList>(() => [
   { label: "状态", width: "140", slot: "claimStatus" },
   { label: "凭证", width: "110", slot: "claimFiles" },
   { label: "操作", width: "110", fixed: "right", slot: "claimActions" },
-]);
+  ];
+  if (selfMode.value) {
+    return columns.filter(
+      (column) =>
+        column.prop !== "employee_no" && column.prop !== "full_name",
+    );
+  }
+  return columns;
+});
 const tableColumns0 = computed<TableColumnList>(() => [
   {
     prop: "payroll_status_code",
@@ -374,6 +539,7 @@ const tableColumns0 = computed<TableColumnList>(() => [
     <BusinessTable
       v-if="view === 'payroll'"
       v-model:organization="context.operationOrg.value"
+      :organization-filter-visible="!selfMode"
       :loading="loading"
       :data="rows"
       :columns="tableColumns0"
@@ -396,31 +562,33 @@ const tableColumns0 = computed<TableColumnList>(() => [
               ? "已封账"
               : "草稿"
         }}</el-tag>
-        <el-button
-          type="primary"
-          :disabled="!context.operationOrg.value || status === 'closed'"
-          @click="calculate"
-          >核算</el-button
-        >
-        <el-button :disabled="!context.operationOrg.value" @click="closeMonth"
-          >封账</el-button
-        >
-        <el-button
-          v-if="draftBatch"
-          type="danger"
-          plain
-          :loading="deletingDraft"
-          @click="deleteDraft"
-          >删除草稿工资册</el-button
-        >
-        <el-button @click="download">导出</el-button></template
+        <template v-if="!selfMode">
+          <el-button
+            type="primary"
+            :disabled="!context.operationOrg.value || status === 'closed'"
+            @click="calculate"
+            >核算</el-button
+          >
+          <el-button :disabled="!context.operationOrg.value" @click="closeMonth"
+            >封账</el-button
+          >
+          <el-button
+            v-if="draftBatch"
+            type="danger"
+            plain
+            :loading="deletingDraft"
+            @click="deleteDraft"
+            >删除草稿工资册</el-button
+          >
+          <el-button @click="download">导出</el-button>
+        </template></template
       >
       <template #cell0_2="{ row }"
         ><el-select
           v-model="row.project_id"
           clearable
           filterable
-          :disabled="row.payroll_status_code === 'closed'"
+          :disabled="selfMode || row.payroll_status_code === 'closed'"
           @change="
             (id) => {
               row.task_name =
@@ -441,7 +609,7 @@ const tableColumns0 = computed<TableColumnList>(() => [
           v-model="row[key]"
           :min="0"
           :precision="2"
-          :disabled="row.payroll_status_code === 'closed'"
+          :disabled="selfMode || row.payroll_status_code === 'closed'"
           controls-position="right"
       /></template>
       <template #cell0_6_tax_amount="{ row }"
@@ -449,11 +617,12 @@ const tableColumns0 = computed<TableColumnList>(() => [
           v-model="row.tax_amount"
           :min="0"
           :precision="2"
-          :disabled="row.payroll_status_code === 'closed'"
+          :disabled="selfMode || row.payroll_status_code === 'closed'"
           controls-position="right"
       /></template>
       <template #cell0_13="{ row }"
         ><el-button
+          v-if="!selfMode"
           link
           type="primary"
           :disabled="row.payroll_status_code === 'closed'"
@@ -465,6 +634,7 @@ const tableColumns0 = computed<TableColumnList>(() => [
     <BusinessTable
       v-else
       v-model:organization="context.operationOrg.value"
+      :organization-filter-visible="!selfMode"
       v-model:page="claimPage"
       v-model:page-size="claimPageSize"
       :loading="loading"
@@ -489,9 +659,18 @@ const tableColumns0 = computed<TableColumnList>(() => [
               }
             " /></el-form-item
       ></template>
-      <template #summary
+      <template v-if="!selfMode" #summary
         >{{ month }} · 共 {{ claimSummary.count }} 人提交，本页计入工资
         {{ claimSummary.pageApplied }} 元</template
+      >
+      <template v-if="selfMode" #buttons
+        ><el-button
+          data-list-action="create"
+          type="primary"
+          :icon="useRenderIcon('ri/add-line')"
+          @click="openSoftwareCreate"
+          >新建软件报销</el-button
+        ></template
       >
       <template #claimStatus="{ row }">{{
         claimStatusLabels[row.status_code] || row.status_code
@@ -558,6 +737,111 @@ const tableColumns0 = computed<TableColumnList>(() => [
               : "暂无凭证原件。"
           }}
         </p>
+        <div
+          v-if="selfMode && claimDetail.status_code === 'ready'"
+          class="mt-4"
+          style="text-align: right"
+        >
+          <el-button
+            type="primary"
+            :loading="confirmingClaim"
+            @click="confirmSoftwareClaim"
+            >确认</el-button
+          >
+        </div>
+      </template>
+    </el-dialog>
+    <el-dialog
+      v-model="softwareCreateVisible"
+      title="新建软件报销"
+      width="760px"
+      destroy-on-close
+    >
+      <el-form label-width="108px" :disabled="softwareSaving">
+        <el-form-item label="工资月份" required>
+          <el-date-picker
+            v-model="softwareDraft.period_month"
+            type="month"
+            value-format="YYYY-MM"
+            :clearable="false"
+          />
+        </el-form-item>
+        <el-form-item label="消费明细" required>
+          <el-table :data="softwareDraft.items" size="small" border>
+            <el-table-column label="扣款/交易日" width="148">
+              <template #default="{ row }">
+                <el-date-picker
+                  v-model="row.occurred_on"
+                  type="date"
+                  value-format="YYYY-MM-DD"
+                  style="width: 100%"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="商户" min-width="120">
+              <template #default="{ row }">
+                <el-input v-model="row.merchant_name" placeholder="按凭证原文" />
+              </template>
+            </el-table-column>
+            <el-table-column label="金额" width="110">
+              <template #default="{ row }">
+                <el-input-number
+                  v-model="row.amount"
+                  :min="0.01"
+                  :precision="2"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="来源" width="118">
+              <template #default="{ row }">
+                <el-select v-model="row.source_code" style="width: 100%">
+                  <el-option
+                    v-for="(label, value) in claimSourceLabels"
+                    :key="value"
+                    :label="label"
+                    :value="value"
+                  />
+                </el-select>
+              </template>
+            </el-table-column>
+            <el-table-column label="说明" min-width="100">
+              <template #default="{ row }">
+                <el-input v-model="row.note" placeholder="可选" />
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-button class="mt-2" @click="addSoftwareItem">添加一行</el-button>
+        </el-form-item>
+        <el-form-item label="凭证原件" required>
+          <el-upload
+            v-model:file-list="softwareEvidenceFiles"
+            :auto-upload="false"
+            :limit="20"
+            accept=".pdf,.jpg,.jpeg,.png,.webp"
+            multiple
+          >
+            <el-button>选择文件</el-button>
+            <template #tip>
+              <div>
+                微信/支付宝扣款截图或 invoice；PDF/JPG/PNG/WebP，单份 20MB，最多 20
+                份。提交后请在明细中确认。
+              </div>
+            </template>
+          </el-upload>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="softwareSaving" @click="softwareCreateVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          :loading="softwareSaving"
+          @click="submitSoftwareCreate"
+          >提交</el-button
+        >
       </template>
     </el-dialog>
   </section>

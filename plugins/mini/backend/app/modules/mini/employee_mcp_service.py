@@ -2,7 +2,7 @@
 from datetime import timedelta
 from uuid import UUID
 from sqlalchemy.exc import IntegrityError
-from app.auth.scope_filters import ensure_org_access
+from app.auth.scope_filters import ensure_org_access, resolve_effective_data_scope
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
@@ -48,6 +48,24 @@ async def identity(session, user):
     if await repo.own_org_name(session, binding.org_id) is None:
         raise AppException("本人关联的企业已停用或不存在", status_code=403)
     return person
+
+
+async def describe_viewer(user) -> dict:
+    """管理员看授权组织全部数据；仅本人报销权限时解析唯一员工绑定。"""
+    if ("mini:access" in user.permissions and "mini" in user.enabled_plugin_keys
+            and resolve_effective_data_scope(user, "mini:access") in {"all", "organization", "department"}):
+        return {"mode": "admin", "employee_id": None, "employee_name": "", "org_id": None, "org_name": ""}
+    if SELF_PERMISSION not in user.permissions or "mini" not in user.enabled_plugin_keys:
+        raise AppException("无权查看经营数据", status_code=403)
+    async with get_session_context() as session:
+        person = await identity(session, user)
+        return {
+            "mode": "self",
+            "employee_id": person.id,
+            "employee_name": await repo.display_name(session, person),
+            "org_id": person.org_id,
+            "org_name": await repo.own_org_name(session, person.org_id) or "",
+        }
 
 
 def authorize_binding_admin(admin):

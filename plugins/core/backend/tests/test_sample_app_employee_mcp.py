@@ -570,94 +570,88 @@ def test_mcp_token_is_not_a_normal_access_token(env, monkeypatch):
         tokens.verify_access_token(issued["access_token"])
 
 
+def _mount_employee_apps(public_url: str):
+    """测试用：挂载同进程 MCP 与员工自助路由。"""
+    from fastapi import FastAPI
+    from app.modules.mini import employee_mcp_http as mcp_http
+    from app.modules.mini import employee_self_api as self_api
+    from app.modules.mini.employee_mcp_config import config
+
+    config.public_url = public_url.rstrip("/")
+    app = FastAPI()
+    app.include_router(mcp_http.router)
+    app.include_router(self_api.router, prefix="/api/mini")
+    return app, mcp_http, self_api
+
+
 def test_http_transport_and_confirmation_surface(env, monkeypatch):
-    from app.modules.mini import employee_mcp as server
-    monkeypatch.setattr(server, "enforce_fixed_window_rate_limit", AsyncMock())
-    monkeypatch.setattr(protocol, "dispatch", AsyncMock(return_value={"jsonrpc":"2.0","id":1,"result":{}}))
-    server.app.dependency_overrides[auth.mcp_user] = lambda: env.user
-    client = TestClient(server.app, base_url=server.config.public_url)
-    headers = {"Accept":"application/json, text/event-stream","MCP-Protocol-Version":protocol.VERSION}
+    from app.modules.mini import employee_mcp_http as mcp_http
+    public_url = "https://k.kuaihe.tech"
+    app, mcp_mod, self_mod = _mount_employee_apps(public_url)
+    monkeypatch.setattr(mcp_http, "enforce_fixed_window_rate_limit", AsyncMock())
+    monkeypatch.setattr(protocol, "dispatch", AsyncMock(return_value={"jsonrpc": "2.0", "id": 1, "result": {}}))
+    monkeypatch.setattr(
+        mcp_http.pairing,
+        "start",
+        AsyncMock(return_value={"device_code": "device", "browser_code": "browser-code-123456789012", "expires_in": 300}),
+    )
+    app.dependency_overrides[auth.mcp_user] = lambda: env.user
+    client = TestClient(app, base_url=public_url)
+    headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": protocol.VERSION}
     try:
-        assert client.post("/mcp/mini/employee", json={"jsonrpc":"2.0","id":1,"method":"ping"},headers=headers).status_code == 200
-        assert client.post("/mcp/mini/employee", json={"jsonrpc":"2.0","method":"notifications/initialized"},headers=headers).status_code == 202
-        assert client.post("/mcp/mini/employee", json={"jsonrpc":"2.0","method":"tools/call"},headers=headers).status_code == 400
-        assert client.post("/mcp/mini/employee", json=[],headers=headers).status_code == 400
+        assert client.post("/mcp/mini/employee", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=headers).status_code == 200
+        assert client.post("/mcp/mini/employee", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=headers).status_code == 202
+        assert client.post("/mcp/mini/employee", json={"jsonrpc": "2.0", "method": "tools/call"}, headers=headers).status_code == 400
+        assert client.post("/mcp/mini/employee", json=[], headers=headers).status_code == 400
         assert client.get("/mcp/mini/employee").status_code == 405
-        assert client.get("/",headers={"Origin":"https://evil.invalid"}).status_code == 403
-        assert client.get("/",headers={"Host":"evil.invalid"}).status_code == 403
-        assert client.post("/employee/approve",json={"request_id":str(env.row.id)}).status_code == 401
-        assert client.get("/employee/requests").status_code == 401
-        assert client.get("/employee/reimbursements/"+str(env.row.id)).status_code == 401
-        assert client.post("/employee/prepare",json={}).status_code == 401
-        assert client.post("/employee/submit",json={"request_id":str(env.row.id)}).status_code == 401
-        assert client.post("/employee/revise",json={"request_id":str(env.row.id)}).status_code == 401
-        assert client.get("/").status_code == 200
-        assert client.get("/portal.js").status_code == 200
-        assert client.get("/portal.css").status_code == 200
+        blocked = client.post("/pair/start", headers={"Origin": "https://evil.invalid"})
+        assert blocked.status_code in {403, 422}
+        assert client.post("/api/mini/employee/approve", json={"request_id": str(env.row.id)}).status_code == 401
+        assert client.get("/api/mini/employee/requests").status_code == 401
+        assert client.get("/api/mini/employee/reimbursements/" + str(env.row.id)).status_code == 401
+        assert client.post("/api/mini/employee/prepare", json={}).status_code == 401
+        assert client.post("/api/mini/employee/submit", json={"request_id": str(env.row.id)}).status_code == 401
+        assert client.post("/api/mini/employee/revise", json={"request_id": str(env.row.id)}).status_code == 401
         from app.framework.product_branding import product_branding
         title = product_branding()["title"]
-        page = client.get("/")
-        assert page.status_code == 200
-        assert "快盒" not in page.text
-        assert f"{title} · 员工服务" in page.text
-        connection = client.get("/employee/connection")
+        connection = client.get("/api/mini/employee/connection")
         assert connection.status_code == 200
-        assert connection.json() == {
-            "name": title + "员工报销", "transport": "Streamable HTTP",
-            "mcp_url": server.config.public_url + "/mcp/mini/employee",
-            "auth_type": "Bearer", "header_name": "Authorization",
+        payload = connection.json()["data"]
+        assert payload == {
+            "name": title + "员工报销",
+            "transport": "Streamable HTTP",
+            "mcp_url": public_url + "/mcp/mini/employee",
+            "auth_type": "Bearer",
+            "header_name": "Authorization",
         }
-        assert connection.headers["cache-control"] == "no-store"
+        pair = client.post("/pair/start", headers={"Origin": public_url})
+        assert pair.status_code == 200
+        assert pair.json()["verification_url"].startswith(public_url + "/mini/self/ai?browser_code=")
     finally:
-        server.app.dependency_overrides.clear()
+        app.dependency_overrides.clear()
 
 
 def test_manual_prepare_source_is_server_assigned(env, monkeypatch):
-    from app.modules.mini import employee_mcp as server
+    public_url = "https://k.kuaihe.tech"
+    app, _mcp_mod, self_mod = _mount_employee_apps(public_url)
     prepare = AsyncMock(return_value={"request_id": str(env.row.id)})
     monkeypatch.setattr(service, "prepare", prepare)
-    server.app.dependency_overrides[auth.normal_employee] = lambda: env.user
+    app.dependency_overrides[auth.normal_employee] = lambda: env.user
     try:
-        client = TestClient(server.app, base_url=server.config.public_url)
+        client = TestClient(app, base_url=public_url)
         body = {"request_key": "manual-prepare", "subject": "事由", "amount": "10.00",
                 "occurred_on": "2026-10-26", "files": [env.invoice]}
-        assert client.post("/employee/prepare", json=body).status_code == 200
+        assert client.post("/api/mini/employee/prepare", json=body).status_code == 200
         assert prepare.await_args.kwargs == {"source": "manual"}
-        assert client.post("/employee/prepare", json={**body, "source_code": "mcp"}).status_code == 422
+        assert client.post("/api/mini/employee/prepare", json={**body, "source_code": "mcp"}).status_code == 422
         assert prepare.await_count == 1
     finally:
-        server.app.dependency_overrides.clear()
+        app.dependency_overrides.clear()
 
 
-def test_browser_session_cookie_rotates_and_logs_out(monkeypatch):
-    from time import time
+def test_standalone_employee_mcp_process_is_retired():
     from app.modules.mini import employee_mcp as server
-
-    expires = int(time()) + 600
-    login = AsyncMock(return_value={"code": 0, "data": {"user": {"display_name": "本人"},
-        "session": {"access_token": "first-access", "refresh_token": "first-refresh", "session_expires_at": expires}}})
-    renew = AsyncMock(return_value={"code": 0, "data": {"access_token": "second-access",
-        "refresh_token": "second-refresh", "session_expires_at": expires}})
-    user_id = uuid4()
-    revoke = AsyncMock()
-    monkeypatch.setattr(server, "auth_login", login)
-    monkeypatch.setattr(server, "auth_refresh", renew)
-    monkeypatch.setattr(server, "verify_refresh_token", AsyncMock(return_value=SimpleNamespace(user_id=user_id)))
-    monkeypatch.setattr(server, "revoke_refresh_token", revoke)
-    client = TestClient(server.app, base_url=server.config.public_url)
-    assert client.post("/employee/session/refresh", json={}).status_code == 401
-    result = client.post("/employee/session/login", json={"login_name": "tester", "password": "test-password",
-        "captcha_id": "captcha", "captcha_code": "abcd"})
-    assert result.status_code == 200 and "refresh_token" not in result.json()["data"]["session"]
-    cookie = result.headers["set-cookie"]
-    assert "HttpOnly" in cookie and "Path=/employee/session" in cookie and "SameSite=strict" in cookie
-    result = client.post("/employee/session/refresh", json={})
-    assert result.status_code == 200 and "refresh_token" not in result.json()["data"]
-    assert renew.await_args.args[0].refresh_token == "first-refresh"
-    assert client.cookies[server.SESSION_COOKIE] == "second-refresh"
-    assert client.post("/employee/session/logout", json={}).status_code == 200
-    revoke.assert_awaited_once_with("second-refresh", user_id)
-    assert client.post("/employee/session/refresh", json={}).status_code == 401
+    assert server.main() == 2
 
 
 def test_portal_lists_own_software_claims():
@@ -691,11 +685,14 @@ def test_change_password_rejects_mismatched_confirmation(env, monkeypatch):
         run(service.change_password(env.user, body))
 
 
-def test_portal_markup_includes_software_history_and_password_form():
-    from app.modules.mini.employee_mcp_portal import HTML, JAVASCRIPT
-    assert 'id="softwareHistory"' in HTML
-    assert 'id="passwordForm"' in HTML
-    assert 'id="expensePager"' in HTML and 'id="softwarePager"' in HTML
-    assert "/employee/software-claims" in JAVASCRIPT
-    assert "page_size=" in JAVASCRIPT
-    assert "/employee/session/change-password" in JAVASCRIPT
+def test_self_api_registers_software_and_password_routes():
+    from app.modules.mini.employee_self_api import router
+    from app.modules.mini.catalog import MENUS
+
+    paths = {getattr(route, "path", None) for route in router.routes}
+    assert "/employee/software-claims" in paths
+    assert "/employee/change-password" in paths
+    assert "/employee/connection" in paths
+    keys = {item.key for item in MENUS}
+    assert "MiniAiConnect" in keys
+    assert not keys.intersection({"MiniSelfRoot", "MiniSelfHome", "MiniSelfExpense", "MiniSelfSoftware", "MiniSelfAi"})

@@ -1,5 +1,6 @@
 """HTTP应用层的多组织编排：授权查询范围与单组织业务事务分开。"""
 from dataclasses import dataclass
+from types import SimpleNamespace
 from uuid import UUID
 import csv
 import io
@@ -209,6 +210,116 @@ async def page_software_claims(scope, period_month: str, *, page: int = 1, page_
     org_map = {org["id"]: org for org in choices}
     from . import software_claim_service as claims
     return await claims.admin_page(list(org_map), period_month, page=page, page_size=page_size, org_map=org_map)
+
+
+def _occurred_month(occurred_month: str | None):
+    from datetime import date as date_cls
+    if not occurred_month:
+        return None
+    try:
+        year, mon = occurred_month.split("-")
+        return date_cls(int(year), int(mon), 1)
+    except (TypeError, ValueError):
+        raise AppException(message="发生账期格式应为 YYYY-MM", status_code=422)
+
+
+async def _reimbursement_page(session, org_ids, rows_args):
+    from . import repository
+    from .reimbursement_files import BUSINESS_TYPE as REIMBURSEMENT_FILES
+    from app.modules.file.service import service as file_service
+    total, rows = await repository.page_reimbursements(session, org_ids, **rows_args)
+    people = await repository.financial_person_names(session, [row.employee_id for row in rows])
+    attachments = await file_service.items_for_business(session, REIMBURSEMENT_FILES, [row.id for row in rows])
+    return total, rows, people, attachments
+
+
+def _bound_viewer(viewer):
+    """接口传入的是字典；测试里也可能是带属性的对象。"""
+    if isinstance(viewer, dict):
+        return SimpleNamespace(
+            employee_id=viewer["employee_id"],
+            org_id=viewer["org_id"],
+            org_name=viewer.get("org_name") or "",
+            user=viewer.get("user"),
+        )
+    return viewer
+
+
+async def self_page_reimbursements(viewer, *, page: int = 1, page_size: int = 20, keyword: str | None = None, status_code: str | None = None, occurred_month: str | None = None):
+    """本人费用报销。忽略调用方组织筛选，只按绑定员工过滤。"""
+    viewer = _bound_viewer(viewer)
+    page, page_size = _page_args(page, page_size)
+    async with get_session_context() as session:
+        from . import repository
+        total, rows, people, attachments = await _reimbursement_page(session, None, {
+            "page": page, "page_size": page_size, "keyword": keyword, "status_code": status_code,
+            "occurred_month": _occurred_month(occurred_month), "employee_id": viewer.employee_id,
+        })
+        items = []
+        for row in rows:
+            org = {"id": row.org_id, "org_name": viewer.org_name if row.org_id == viewer.org_id else ""}
+            items.append(tagged({
+                **repository.dump_model(row),
+                **people.get(row.employee_id, {}),
+                "attachments": attachments.get(row.id, []),
+            }, org))
+        return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+async def create_own_reimbursement(viewer, payload: dict):
+    """新建报销单固定为本人及绑定组织，忽略客户端传入的员工和组织。"""
+    viewer = _bound_viewer(viewer)
+    body = {key: value for key, value in payload.items() if key != "org_id"}
+    body["employee_id"] = viewer.employee_id
+    return await business.create_reimbursement(
+        viewer.org_id, viewer.user.user_id, body, claimant_org_id=viewer.org_id, actor=viewer.user)
+
+
+async def _own_reimbursement_row(viewer, reimbursement_id):
+    viewer = _bound_viewer(viewer)
+    async with get_session_context() as session:
+        from . import repository
+        return await repository.get_employee_reimbursement(session, viewer.employee_id, reimbursement_id)
+
+
+async def submit_own_reimbursement(viewer, reimbursement_id):
+    row = await _own_reimbursement_row(viewer, reimbursement_id)
+    if row is None:
+        raise AppException(message="报销单不存在", status_code=404)
+    return await business.reimbursement_action(row.org_id, viewer.user.user_id, reimbursement_id, "submit", None)
+
+
+async def add_own_reimbursement_files(viewer, reimbursement_id, payload: dict):
+    row = await _own_reimbursement_row(viewer, reimbursement_id)
+    if row is None:
+        raise AppException(message="报销单不存在", status_code=404)
+    return await business.add_reimbursement_files(
+        row.org_id, viewer.user.user_id, reimbursement_id, payload, actor=viewer.user)
+
+
+async def self_payroll_lines(viewer, month: str):
+    """本人工资行。组织工资册状态保留，以便员工知道当月是否已封账。"""
+    viewer = _bound_viewer(viewer)
+    result = await business.payroll_lines(viewer.org_id, month, employee_id=viewer.employee_id)
+    lines = [row for row in result.get("lines", []) if str(row.get("employee_id")) == str(viewer.employee_id)]
+    org = {"id": viewer.org_id, "org_name": viewer.org_name}
+    batches = []
+    if result.get("payroll_id"):
+        batches.append({
+            "id": result["payroll_id"], "org_id": str(viewer.org_id),
+            "org_name": viewer.org_name, "status_code": result.get("status_code") or "",
+        })
+    return {"status_code": result.get("status_code") or "", "batches": batches, "lines": tagged(lines, org)}
+
+
+async def self_page_software_claims(viewer, period_month: str, *, page: int = 1, page_size: int = 20):
+    viewer = _bound_viewer(viewer)
+    page, page_size = _page_args(page, page_size)
+    from . import software_claim_service as claims
+    org = {"id": viewer.org_id, "org_name": viewer.org_name}
+    return await claims.admin_page(
+        [], period_month, page=page, page_size=page_size,
+        org_map={viewer.org_id: org}, employee_id=viewer.employee_id)
 
 
 _ALLOWED = READ_LISTS | set(RECORDS) | set(REFERENCES) | {"generate_social_bill", "pay_payroll", "create_loan", "create_reimbursement", "read_setting", "write_setting", "save_cash_account", "import_cash_entries", "save_attendance", "calculate", "close_payroll", "cash_ledger", "payroll_lines", "export_csv", "software_claims"}

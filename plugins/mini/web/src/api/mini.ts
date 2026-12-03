@@ -1,6 +1,6 @@
 import type { FileItem } from "@/api/systemFile";
 import { http } from "@/utils/http";
-import { useBusinessContext } from "./miniContext";
+import { useBusinessContext, type MiniViewer } from "./miniContext";
 export type OrganizationRow = { org_id?: string; org_name?: string };
 export type PayrollBatch = {
   id: string;
@@ -812,6 +812,10 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     chargeFixedCost,
   };
 }
+export function getMiniViewer() {
+  return http.request<Envelope<MiniViewer>>("get", "/api/mini/viewer");
+}
+
 export function useSampleApi() {
   const context = useBusinessContext();
   return createSampleApi(() => context?.operationOrg.value || "");
@@ -845,3 +849,167 @@ export const deleteSampleRecord = (resource: string, id: string) =>
     "delete",
     `/api/mini/records/${resource}/${id}`,
   );
+
+/** 员工自助（本人报销）：不走经营组织上下文。 */
+export type SelfInvoiceFile = {
+  file_name: string;
+  content_type: string;
+  file_size: number;
+  content_md5: string;
+};
+
+export type SelfAttachment = {
+  id: string;
+  file_name: string;
+  file_size: number;
+  content_type?: string;
+  content_md5?: string;
+};
+
+export type SelfExpenseRecord = {
+  request_id?: string | null;
+  reimbursement_id?: string | null;
+  subject: string;
+  amount: string | number;
+  occurred_on: string;
+  status: string;
+  request_status?: string;
+  source?: string;
+  approved?: boolean;
+  expires_at?: string;
+  employee_name?: string;
+  org_name?: string;
+  attachments?: SelfAttachment[];
+};
+
+export type SelfExpenseList = {
+  items: SelfExpenseRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+  employee_name: string;
+  org_name: string;
+};
+
+export type SelfSoftwareClaim = {
+  claim_id?: string;
+  id?: string;
+  period_month: string;
+  status: string;
+  claimed_amount: string | number;
+  applied_amount: string | number;
+  expires_at?: string;
+  employee_name?: string;
+  org_name?: string;
+  items?: SoftwareClaimItem[];
+  attachments?: SelfAttachment[];
+};
+
+export type SelfSoftwareList = {
+  items: SelfSoftwareClaim[];
+  total: number;
+  page: number;
+  page_size: number;
+};
+
+export type SelfConnectionInfo = {
+  name: string;
+  transport: string;
+  mcp_url: string;
+  auth_type: string;
+  header_name: string;
+};
+
+export type SelfMcpToken = {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  expires_at: number;
+  mcp_url: string;
+};
+
+const selfGet = <T>(url: string, params?: object) =>
+  http.request<Envelope<T>>("get", url, { params }).then((r) => r.data);
+
+const selfSend = <T>(method: "post" | "put", url: string, data?: object) =>
+  http.request<Envelope<T>>(method, url, { data }).then((r) => r.data);
+
+export const selfEmployeeApi = {
+  connection: () => selfGet<SelfConnectionInfo>("/api/mini/employee/connection"),
+  issueToken: () => selfSend<SelfMcpToken>("post", "/api/mini/employee/token", {}),
+  listRequests: (page = 1, page_size = 20) =>
+    selfGet<SelfExpenseList>("/api/mini/employee/requests", { page, page_size }),
+  getRequest: (id: string) =>
+    selfGet<SelfExpenseRecord>(`/api/mini/employee/requests/${id}`),
+  getReimbursement: (id: string) =>
+    selfGet<SelfExpenseRecord>(`/api/mini/employee/reimbursements/${id}`),
+  prepare: (data: {
+    request_key: string;
+    subject: string;
+    amount: string | number;
+    occurred_on: string;
+    files: SelfInvoiceFile[];
+    previous_request_id?: string | null;
+  }) => selfSend<SelfExpenseRecord & { question?: string }>("post", "/api/mini/employee/prepare", data),
+  revise: (request_id: string) =>
+    selfSend("post", "/api/mini/employee/revise", { request_id }),
+  uploadTickets: (request_id: string, files: SelfInvoiceFile[]) =>
+    selfSend<{ tickets: { id: string; upload: { method: string; url: string; headers: Record<string, string> } }[] }>(
+      "post",
+      "/api/mini/employee/upload-tickets",
+      { request_id, files },
+    ),
+  completeUpload: (request_id: string, file_id: string) =>
+    selfSend("post", "/api/mini/employee/complete-upload", { request_id, file_id }),
+  approve: (request_id: string) =>
+    selfSend("post", "/api/mini/employee/approve", { request_id }),
+  submit: (request_id: string) =>
+    selfSend("post", "/api/mini/employee/submit", { request_id }),
+  listSoftwareClaims: (page = 1, page_size = 20) =>
+    selfGet<SelfSoftwareList>("/api/mini/employee/software-claims", { page, page_size }),
+  getSoftwareClaim: (id: string) =>
+    selfGet<SelfSoftwareClaim>(`/api/mini/employee/software-claims/${id}`),
+  approveSoftwareClaim: (request_id: string) =>
+    selfSend("post", "/api/mini/employee/software-claims/approve", { request_id }),
+  prepareSoftwareClaim: (data: {
+    request_key: string;
+    period_month: string;
+    items: Array<{
+      occurred_on?: string | null;
+      billing_month?: string | null;
+      amount: string | number;
+      merchant_name: string;
+      source_code: string;
+      note?: string | null;
+    }>;
+    files: SelfInvoiceFile[];
+  }) =>
+    selfSend<{ request_id?: string; claim_id?: string; status: string; question?: string }>(
+      "post",
+      "/api/mini/employee/software-claims/prepare",
+      data,
+    ),
+  uploadSoftwareTickets: (request_id: string, files: SelfInvoiceFile[]) =>
+    selfSend<{
+      tickets: Array<{
+        id: string;
+        upload: { method: string; url: string; headers: Record<string, string> };
+      }>;
+    }>("post", "/api/mini/employee/software-claims/upload-tickets", {
+      request_id,
+      files,
+    }),
+  completeSoftwareUpload: (request_id: string, file_id: string) =>
+    selfSend<{ status: string }>(
+      "post",
+      "/api/mini/employee/software-claims/complete-upload",
+      { request_id, file_id },
+    ),
+  changePassword: (data: {
+    current_password: string;
+    new_password: string;
+    confirm_password: string;
+  }) => selfSend<{ message?: string }>("post", "/api/mini/employee/change-password", data),
+  pair: (browser_code: string) =>
+    selfSend<{ authorized: boolean }>("post", "/api/mini/employee/pair", { browser_code }),
+};
