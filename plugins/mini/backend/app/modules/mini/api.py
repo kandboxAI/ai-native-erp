@@ -14,6 +14,7 @@ from app.core.response import success_response
 from . import scoped_service as service
 from . import import_service
 from . import employee_mcp_service
+from .viewer_context import MiniViewerProfile, coerce_mini_viewer
 from .employee_mcp_schemas import BindingBody
 from .employee_self_api import router as employee_self_router
 
@@ -38,10 +39,9 @@ def _org(user):
     return user
 
 
-async def mini_viewer(user: AuthenticatedUser = Depends(get_current_user)):
+async def mini_viewer(user: AuthenticatedUser = Depends(get_current_user)) -> MiniViewerProfile:
     profile = await employee_mcp_service.describe_viewer(user)
-    profile["user"] = user
-    return profile
+    return coerce_mini_viewer({**profile, "user": user})
 
 
 def admin_scope(viewer, org_id: UUID | None):

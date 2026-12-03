@@ -1,6 +1,5 @@
 """HTTP应用层的多组织编排：授权查询范围与单组织业务事务分开。"""
 from dataclasses import dataclass
-from types import SimpleNamespace
 from uuid import UUID
 import csv
 import io
@@ -11,6 +10,7 @@ from app.framework.db.session import get_session_context
 from . import access_repository as repo
 from . import service as business
 from . import models
+from .viewer_context import MiniViewerProfile, coerce_mini_viewer, require_self_actor
 
 @dataclass(frozen=True)
 class BusinessScope:
@@ -233,21 +233,13 @@ async def _reimbursement_page(session, org_ids, rows_args):
     return total, rows, people, attachments
 
 
-def _bound_viewer(viewer):
-    """接口传入的是字典；测试里也可能是带属性的对象。"""
-    if isinstance(viewer, dict):
-        return SimpleNamespace(
-            employee_id=viewer["employee_id"],
-            org_id=viewer["org_id"],
-            org_name=viewer.get("org_name") or "",
-            user=viewer.get("user"),
-        )
-    return viewer
+def _self_viewer(viewer: MiniViewerProfile | dict) -> MiniViewerProfile:
+    return coerce_mini_viewer(viewer)
 
 
 async def self_page_reimbursements(viewer, *, page: int = 1, page_size: int = 20, keyword: str | None = None, status_code: str | None = None, occurred_month: str | None = None):
     """本人费用报销。忽略调用方组织筛选，只按绑定员工过滤。"""
-    viewer = _bound_viewer(viewer)
+    viewer = _self_viewer(viewer)
     page, page_size = _page_args(page, page_size)
     async with get_session_context() as session:
         from . import repository
@@ -268,38 +260,42 @@ async def self_page_reimbursements(viewer, *, page: int = 1, page_size: int = 20
 
 async def create_own_reimbursement(viewer, payload: dict):
     """新建报销单固定为本人及绑定组织，忽略客户端传入的员工和组织。"""
-    viewer = _bound_viewer(viewer)
+    viewer = _self_viewer(viewer)
+    actor = require_self_actor(viewer)
     body = {key: value for key, value in payload.items() if key != "org_id"}
     body["employee_id"] = viewer.employee_id
     return await business.create_reimbursement(
-        viewer.org_id, viewer.user.user_id, body, claimant_org_id=viewer.org_id, actor=viewer.user)
+        viewer.org_id, actor.user_id, body, claimant_org_id=viewer.org_id, actor=actor)
 
 
-async def _own_reimbursement_row(viewer, reimbursement_id):
-    viewer = _bound_viewer(viewer)
+async def _own_reimbursement_row(viewer: MiniViewerProfile, reimbursement_id):
     async with get_session_context() as session:
         from . import repository
         return await repository.get_employee_reimbursement(session, viewer.employee_id, reimbursement_id)
 
 
 async def submit_own_reimbursement(viewer, reimbursement_id):
+    viewer = _self_viewer(viewer)
+    actor = require_self_actor(viewer)
     row = await _own_reimbursement_row(viewer, reimbursement_id)
     if row is None:
         raise AppException(message="报销单不存在", status_code=404)
-    return await business.reimbursement_action(row.org_id, viewer.user.user_id, reimbursement_id, "submit", None)
+    return await business.reimbursement_action(row.org_id, actor.user_id, reimbursement_id, "submit", None)
 
 
 async def add_own_reimbursement_files(viewer, reimbursement_id, payload: dict):
+    viewer = _self_viewer(viewer)
+    actor = require_self_actor(viewer)
     row = await _own_reimbursement_row(viewer, reimbursement_id)
     if row is None:
         raise AppException(message="报销单不存在", status_code=404)
     return await business.add_reimbursement_files(
-        row.org_id, viewer.user.user_id, reimbursement_id, payload, actor=viewer.user)
+        row.org_id, actor.user_id, reimbursement_id, payload, actor=actor)
 
 
 async def self_payroll_lines(viewer, month: str):
     """本人工资行。组织工资册状态保留，以便员工知道当月是否已封账。"""
-    viewer = _bound_viewer(viewer)
+    viewer = _self_viewer(viewer)
     result = await business.payroll_lines(viewer.org_id, month, employee_id=viewer.employee_id)
     lines = [row for row in result.get("lines", []) if str(row.get("employee_id")) == str(viewer.employee_id)]
     org = {"id": viewer.org_id, "org_name": viewer.org_name}
@@ -313,7 +309,7 @@ async def self_payroll_lines(viewer, month: str):
 
 
 async def self_page_software_claims(viewer, period_month: str, *, page: int = 1, page_size: int = 20):
-    viewer = _bound_viewer(viewer)
+    viewer = _self_viewer(viewer)
     page, page_size = _page_args(page, page_size)
     from . import software_claim_service as claims
     org = {"id": viewer.org_id, "org_name": viewer.org_name}
