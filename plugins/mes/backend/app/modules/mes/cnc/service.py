@@ -87,7 +87,8 @@ class CncService:
     async def process_options(self,identifier,user):
         async with get_session_context() as session:
             part=await repo.part(session,identifier,user,LIST)
-            return [dict(row) for row in await matching_catalog(session,part.org_id,user,LIST)]
+            processes = await matching_catalog(session, part.org_id, user, LIST)
+            return [dict(row, process_type_code=archive_category(row["process_name"])) for row in processes]
 
     async def part_data(self, session, part, *, detail=True):
         job = await repo.jobs(session, part.id)

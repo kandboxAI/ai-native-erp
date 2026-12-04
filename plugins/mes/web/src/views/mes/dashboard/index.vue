@@ -204,7 +204,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <el-card shadow="never" class="filter-panel">
-      <el-form inline @submit.prevent="search">
+      <el-form inline class="erp-query-form" @submit.prevent="search">
         <el-form-item label="搜索"
           ><el-input
             v-model="filters.keyword"

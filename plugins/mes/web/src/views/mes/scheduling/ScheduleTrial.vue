@@ -141,6 +141,9 @@ type RuleDraft = Omit<
 > & {
   work_order_no: string;
   operation_name: string;
+  process_no: string | null;
+  remaining_only: boolean;
+  has_remaining_batch: boolean;
   standard_minutes_per_unit: number | null;
   kind_key: TrialOperationRule["kind_key"] | "";
   setup_minutes: number | undefined;
@@ -245,6 +248,7 @@ watch(resultKeyword, () => {
   resultPage.value = 1;
 });
 async function load() {
+  if (loading.value) return;
   clearNotice();
   issuesVisible.value = false;
   if (!startAt.value || !endAt.value) {
@@ -252,42 +256,60 @@ async function load() {
     return;
   }
   loading.value = true;
+  const oldRules = new Map(rules.value.map(row => [row.operation_id, row]));
+  const oldOrders = new Map(orders.value.map(row => [row.id, row]));
+  const oldShipping = shipping.value;
+  const oldTimingConfirmed = timingConfirmed.value;
   prepared.value = undefined;
   invalidate();
   try {
-    scope.value = {
+    const requestedScope = {
       org_id: props.orgId,
       work_order_ids: props.workOrderIds,
       start_at: startAt.value.toISOString(),
       end_at: endAt.value.toISOString()
     };
-    prepared.value = await prepareScheduleTrial(scope.value);
+    const data = await prepareScheduleTrial(requestedScope);
+    if (disposed || startAt.value?.toISOString() !== requestedScope.start_at || endAt.value?.toISOString() !== requestedScope.end_at) return;
+    scope.value = requestedScope;
+    prepared.value = data;
     if (prepared.value.issues.length)
       reportIssues(prepared.value.issues, "请先处理工单资料");
+    const processNumbers = new Map(prepared.value.processes.map(p => [p.id, p.process_no]));
     rules.value = prepared.value.orders.flatMap(order =>
       order.operations.map((op): RuleDraft => {
+        const kind = op.execution_kind_code || "";
+        const old = oldRules.get(op.id);
         const saved = prepared.value?.settings?.find(
-          row => row.operation_id === op.id
+          row => row.operation_id === op.id && row.execution_kind_code === kind
         );
-        const kind = op.execution_kind_code || saved?.execution_kind_code || "";
-        return {
+        const machine = kind === "machine";
+        const identity = {
           operation_id: op.id,
           version_no: op.version_no,
           operation_name: op.operation_name,
+          process_no: processNumbers.get(op.process_id || "") ?? null,
           work_order_no: order.work_order_no,
           standard_minutes_per_unit: op.standard_minutes_per_unit,
+          remaining_only: order.schedule_mode_code === "remaining",
+          has_remaining_batch: Number(order.quantity) > 1,
+        };
+        if (old && old.kind_key === kind && old.version_no === op.version_no) {
+          return { ...old, ...identity, is_timing_confirmed: oldTimingConfirmed };
+        }
+        return {
+          ...identity,
           kind_key: kind,
           setup_minutes:
-            saved?.setup_minutes ?? (kind === "external" ? 0 : undefined),
+            kind === "external" ? 0 : saved?.setup_minutes,
           load_minutes:
-            saved?.load_minutes ?? (kind && kind !== "machine" ? 0 : undefined),
+            machine ? saved?.load_minutes : kind ? 0 : undefined,
           unload_minutes:
-            saved?.unload_minutes ??
-            (kind && kind !== "machine" ? 0 : undefined),
-          supervision_key: saved?.can_supervise_two_machines
+            machine ? saved?.unload_minutes : kind ? 0 : undefined,
+          supervision_key: machine && saved?.can_supervise_two_machines
             ? "two_machines"
             : "exclusive",
-          is_lunch_auto_allowed: saved?.can_run_during_lunch || false,
+          is_lunch_auto_allowed: machine && !!saved?.can_run_during_lunch,
           is_timing_confirmed:
             !!saved?.is_timing_confirmed &&
             saved.source_version_no_snapshot === op.version_no,
@@ -298,21 +320,21 @@ async function load() {
                 minutes_per_piece: Number(saved.inspection_minutes_per_piece)
               }
             : null,
-          external_first_return_at: saved?.external_first_return_at || null,
+          external_first_return_at: (old?.kind_key === "external" && kind === "external" ? old.external_first_return_at : saved?.external_first_return_at) ?? null,
           external_remaining_return_at:
-            saved?.external_remaining_return_at || null
+            (old?.kind_key === "external" && kind === "external" ? old.external_remaining_return_at : saved?.external_remaining_return_at) ?? null
         };
       })
     );
     orders.value = prepared.value.orders.map(order => ({
       id: order.id,
-      ready_at: new Date(startAt.value),
+      ready_at: oldOrders.get(order.id)?.ready_at ?? new Date(requestedScope.start_at),
       confirmed: false
     }));
     shipping.value = Object.fromEntries(
       prepared.value.orders.map(order => [
         order.id,
-        {
+        oldShipping[order.id] ?? {
           delivery_mode_key: "whole_project",
           shipping_preparation_minutes: undefined,
           shipping_windows: []
@@ -325,7 +347,7 @@ async function load() {
     const inspections = prepared.value.inspection_settings || [];
     const first = inspections[0];
     if (
-      first &&
+      !inspection.mode_key && first &&
       inspections.length === prepared.value.orders.length &&
       inspections.every(
         row =>
@@ -366,6 +388,7 @@ function kindChanged(operationId: string) {
   timingConfirmed.value = false;
 }
 async function solve() {
+  if (loading.value) return;
   clearNotice();
   if (!prepared.value || !scope.value) return;
   if (prepared.value.issues.length) {
@@ -415,6 +438,20 @@ async function solve() {
     )
   ) {
     reportError("请补齐独立工序检验的工艺和实际单件耗时");
+    return;
+  }
+  const missingExternal = rules.value.find(row => row.kind_key === "external" && (
+    !row.inspection || (!row.remaining_only && !row.external_first_return_at) ||
+    (row.has_remaining_batch && !row.external_remaining_return_at)
+  ));
+  if (missingExternal) {
+    reportError(`${missingExternal.work_order_no} / ${missingExternal.operation_name}：请补齐预计回厂时间及回厂检验`);
+    return;
+  }
+  const reversedReturns = rules.value.find(row => row.kind_key === "external" && row.external_first_return_at &&
+    row.external_remaining_return_at && Date.parse(row.external_remaining_return_at) <= Date.parse(row.external_first_return_at));
+  if (reversedReturns) {
+    reportError(`${reversedReturns.work_order_no} / ${reversedReturns.operation_name}：剩余批量预计回厂须晚于首件预计回厂`);
     return;
   }
   const body: TrialSolve = {
@@ -470,16 +507,17 @@ async function solve() {
       ? props.compute(body)
       : solveScheduleTrial(body));
     resultPage.value = 1;
-    if (result.value.plan_id) {
+    const success = ["OPTIMAL", "FEASIBLE"].includes(result.value.status_code);
+    if (success && result.value.plan_id) {
       const title = `方案 ${result.value.plan_no} 已保存`;
-      if (result.value.issues.length)
-        reportIssues(result.value.issues, `${title}，请核对排程结果`);
-      else if (!disposed)
+      if (!disposed)
         notice = actionMessage(title, "success");
-      if (props.formal && !disposed && ["OPTIMAL", "FEASIBLE"].includes(result.value.status_code))
+      if (props.formal && !disposed)
         emit("saved", result.value.plan_id);
     } else if (result.value.issues.length) {
-      reportIssues(result.value.issues, "请核对排程结果");
+      reportIssues(result.value.issues, "排程未通过，请核对问题后重试");
+    } else if (!success) {
+      reportError(statuses[result.value.status_code] ?? "排程未生成可用方案，请核对条件后重试");
     }
   } catch (e) {
     reportError(getHttpErrorMessage(e, "自动试排失败"));
@@ -491,7 +529,7 @@ async function solve() {
 
 <template>
   <div v-loading="loading" class="mes-page schedule-trial">
-    <div class="page-heading">
+    <div class="erp-page-heading">
       <div>
         <h2>{{ formal ? "自动生产排程" : "自动生产试排" }}</h2>
         <p class="muted">
@@ -624,11 +662,12 @@ async function solve() {
               label="单件标准工时"
               width="130"
             />
+            <el-table-column prop="process_no" label="工艺编号" min-width="125" />
             <el-table-column label="执行方式" width="155"
               ><template #default="{ row }"
                 ><el-select
                   v-model="row.kind_key"
-                  placeholder="明确选择"
+                  placeholder="待工艺档案确认"
                   disabled
                   @change="kindChanged(row.operation_id)"
                   ><el-option label="机器加工" value="machine" /><el-option
@@ -645,6 +684,7 @@ async function solve() {
               ><template #default="{ row }"
                 ><el-input-number
                   v-model="row.setup_minutes"
+                  :disabled="row.kind_key === 'external'"
                   :min="0"
                   :max="1440"
                   :precision="0"
@@ -797,11 +837,13 @@ async function solve() {
       >
       <el-alert
         v-if="
-          result.status_code === 'INFEASIBLE' ||
-          result.status_code === 'UNKNOWN'
+          !result.issues.length &&
+          (result.status_code === 'INFEASIBLE' || result.status_code === 'UNKNOWN')
         "
         type="warning"
-        title="请核对窗口、逐件连续加工时长和资源能力；系统没有放松约束或截断数量。"
+        :title="result.status_code === 'INFEASIBLE'
+          ? '当前窗口内没有满足全部约束的安排，请核对工序先后、委外回厂和资源时段。'
+          : '在计算时限内未找到可用安排，可缩小工单范围后重试。'"
         :closable="false"
       />
       <template v-if="result.completions.length">
@@ -917,13 +959,13 @@ async function solve() {
       <el-form v-if="editingRule" label-position="top">
         <p>{{ editingRule.operation_name }}</p>
         <template v-if="editingRule.kind_key === 'external'">
-          <el-form-item label="首件预计回厂"
+          <el-form-item v-if="!editingRule.remaining_only" label="首件预计回厂"
             ><el-date-picker
               v-model="editingRule.external_first_return_at"
               type="datetime"
               value-format="YYYY-MM-DDTHH:mm:ssZ"
           /></el-form-item>
-          <el-form-item label="剩余批量预计回厂（数量大于1时必填）"
+          <el-form-item v-if="editingRule.has_remaining_batch" label="剩余批量预计回厂"
             ><el-date-picker
               v-model="editingRule.external_remaining_return_at"
               type="datetime"
@@ -931,6 +973,9 @@ async function solve() {
           /></el-form-item>
           <p class="muted">
             委外等待不占用本厂人机；首件及剩余批量回厂后分别检验。
+          </p>
+          <p v-if="scope" class="muted">
+            本次排程窗口为 {{ displayTime(scope.start_at) }} 至 {{ displayTime(scope.end_at) }}，请为回厂检验及后续生产留出时间。
           </p>
         </template>
         <el-checkbox
@@ -1008,7 +1053,7 @@ async function solve() {
             is-range
             value-format="HH:mm"
             format="HH:mm"
-          /><el-button @click="generateShippingWindows"
+          /><el-button type="primary" plain @click="generateShippingWindows"
             >生成时段</el-button
           ></el-form-item
         >
@@ -1042,7 +1087,7 @@ async function solve() {
           ></el-table
         >
         <div class="erp-form-actions">
-          <el-button @click="copyShippingToProject"
+          <el-button type="primary" plain @click="copyShippingToProject"
             >应用到本项目所选货品</el-button
           ><el-button type="primary" @click="shippingOrder = ''"
             >确定</el-button

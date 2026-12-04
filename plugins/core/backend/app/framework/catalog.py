@@ -180,6 +180,13 @@ def retired_menu_keys() -> frozenset[str]:
 
 
 @lru_cache(maxsize=1)
+def hidden_navigation_directories() -> frozenset[str]:
+    """插件声明暂时从导航树隐藏的目录，保留目录、授权及原有路由。"""
+    return frozenset(key for module in iter_module_attr("catalog")
+                     for key in getattr(module, "HIDDEN_NAVIGATION_DIRECTORIES", ()))
+
+
+@lru_cache(maxsize=1)
 def embedded_menu_owners() -> dict[str, str]:
     """业务目录声明的合并入口；只影响导航展示，不改菜单授权和存储。"""
     return {item.key: owner for item in collect_catalog().menus
@@ -188,11 +195,21 @@ def embedded_menu_owners() -> dict[str, str]:
 
 
 @lru_cache(maxsize=1)
-def single_tag_menu_paths() -> dict[str, str]:
-    """代码声明共用一个页签的页面，兼容已开通租户的菜单记录。"""
-    return {item.key: item.path for item in collect_catalog().menus
-            if item.menu_type_code == "menu" and item.path
-            and item.flex_form.get("route", {}).get("meta", {}).get("dynamicLevel") == 1}
+def menu_navigation_meta() -> dict[str, tuple[str, dict]]:
+    """将代码声明的页签与页面复用配置投影到已开通租户。"""
+    result = {}
+    for item in collect_catalog().menus:
+        if item.menu_type_code != "menu" or not item.path:
+            continue
+        meta = item.flex_form.get("route", {}).get("meta", {})
+        navigation = {}
+        if meta.get("dynamicLevel") == 1:
+            navigation["dynamicLevel"] = 1
+        if meta.get("reuseOnQueryChange") is True:
+            navigation["reuseOnQueryChange"] = True
+        if navigation:
+            result[item.key] = (item.path, navigation)
+    return result
 
 
 @lru_cache(maxsize=1)

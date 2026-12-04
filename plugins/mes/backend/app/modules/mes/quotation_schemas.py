@@ -68,6 +68,7 @@ class EngineeringTier(StrictBody):
 
 class EngineeringLine(StrictBody):
     id: UUID
+    historical_route_line_id: UUID | None = None
     quoted_material: str = Field(default="", max_length=128)
     weight_kg: Weight | None = None
     unit_price: Money | None = None

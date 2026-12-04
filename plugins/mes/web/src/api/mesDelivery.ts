@@ -21,6 +21,8 @@ export type DeliveryLine = {
   adjustment_reason?: string;
 };
 export type DeliveryDocument = {
+  created_at?: string;
+  updated_at?: string;
   id: string;
   org_id: string;
   shipment_no?: string;

@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { ElMessageBox, ElMessage } from "element-plus";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { request, type QuoteLine } from "./api";
+import { canReuseHistoricalRoute } from "./lines";
 const props = defineProps<{
   currency: string;
   customerId: string;
@@ -82,12 +83,14 @@ async function apply(row: History) {
   } catch {
     return;
   }
+  if (line.quoted_material.trim().toLowerCase() !== row.quoted_material.trim().toLowerCase())
+    line.adopted_cnc_quote_id = undefined;
   line.quoted_material = row.quoted_material;
   line.weight_kg = row.weight_kg === null ? null : Number(row.weight_kg);
   line.unit_price = Number(row.unit_price);
   line.engineering_note =
     `${line.engineering_note || ""}\n参考报价 ${row.quote_no} R${row.revision}；图号 ${row.drawing_no} / ${row.drawing_revision}；历史数量 ${row.quantity}，单价 ${row.unit_price} ${row.currency}。`.trim();
-  line.adopted_cnc_quote_id = undefined;
+  if (!canReuseHistoricalRoute(line)) line.historical_route_line_id = undefined;
   visible.value = false;
   ElMessage.success("已带入参考信息，请核对后保存本次工程报价");
 }

@@ -26,12 +26,14 @@ export function validateBranding(value, source, { requireTitle = false } = {}) {
       if (typeof item !== "string" || !item.trim()) fail();
     } else if (brandAssetFields.includes(key)) {
       if (!isBrandAsset(item)) fail();
+    } else if (key === "sidebar_logo_style") {
+      if (!["standard", "wordmark"].includes(item)) fail();
     } else if (key === "login") {
       if (!object(item)) fail();
       for (const [field, content] of Object.entries(item)) {
         if (loginTextFields.includes(field)) {
           if (typeof content !== "string" || !content.trim()) fail();
-        } else if (field === "background") {
+        } else if (field === "background" || field === "logo") {
           if (!isBrandAsset(content)) fail();
         } else if (field === "help_lines") {
           if (!Array.isArray(content) || content.some(line => typeof line !== "string" || !line.trim())) fail();

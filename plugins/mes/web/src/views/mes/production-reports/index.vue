@@ -9,10 +9,10 @@
               汇总手机小程序、Web 和设备终端提交的生产报工事实。
             </div>
           </div>
-          <el-button @click="load">刷新</el-button>
+          <el-button type="primary" plain @click="load">刷新</el-button>
         </div></template
       >
-      <el-form :inline="true" @submit.prevent
+      <el-form inline class="erp-query-form" @submit.prevent
         ><el-form-item label="关键字"
           ><el-input
             v-model="filters.keyword"
@@ -89,6 +89,7 @@
             formatMesDate(row.reported_at)
           }}</template></el-table-column
         >
+        <RecordTimeColumns hide-updated />
         <el-table-column label="操作" min-width="165" fixed="right"
           ><template #default="{ row }"
             ><el-button
@@ -135,6 +136,7 @@
 </template>
 
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { onMounted, reactive, ref } from "vue";
 import { getMesReports, type MesReport } from "@plugins/mes/web/src/api/mes";

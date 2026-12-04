@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import type { MesTask } from "@plugins/mes/web/src/api/mes";
 import { formatMesDate, mesDispatchPersonLabel, mesStatusType } from "../shared";
 import {
@@ -153,6 +154,7 @@ defineEmits<{
         </button></template
       >
     </el-table-column>
+    <RecordTimeColumns />
     <el-table-column
       v-if="editable && actions"
       label="操作"

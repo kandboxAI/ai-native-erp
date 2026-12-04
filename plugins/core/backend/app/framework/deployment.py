@@ -87,13 +87,12 @@ def _configured_profile() -> DeploymentProfile:
     return load_deployment_profile()
 
 # L1 目录、权限、文件、工作流和 Harness 基础模块在所有部署组合中都存在。
-CORE_MODULES: Final = frozenset(
-    json.loads((Path(__file__).with_name("core_manifest.json")).read_text(encoding="utf-8"))["module_names"]
-)
+_CORE_MANIFEST = json.loads(Path(__file__).with_name("core_manifest.json").read_text(encoding="utf-8"))
+CORE_MODULES: Final = frozenset(_CORE_MANIFEST["module_names"])
 
 @lru_cache(maxsize=1)
 def _menu_owners() -> dict[str, str]:
-    """从所有清单读取稳定菜单标识；未加载插件的历史菜单也能被识别。"""
+    """识别已安装插件及旧库中所属能力包已卸载的历史菜单。"""
 
     owners: dict[str, str] = {}
     for manifest in builtin_plugin_manifests():
@@ -101,7 +100,7 @@ def _menu_owners() -> dict[str, str]:
             previous = owners.setdefault(menu_key, manifest.key)
             if previous != manifest.key:
                 raise ValueError(f"菜单 {menu_key} 同时属于能力包 {previous} 和 {manifest.key}")
-    return owners
+    return {**_CORE_MANIFEST.get("legacy_menu_owners", {}), **owners}
 
 
 @lru_cache(maxsize=1)

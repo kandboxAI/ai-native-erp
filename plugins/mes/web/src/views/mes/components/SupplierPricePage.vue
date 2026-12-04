@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ActionButton from "@/components/ActionButton/index.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { onMounted, reactive, ref } from "vue";
 import dayjs from "dayjs";
@@ -121,15 +122,15 @@ onMounted(load);
       <template #header
         ><div class="price-header">
           <h2>采购价格表</h2>
-          <el-button
+          <ActionButton
             v-if="hasPerms('inventory_supplier_price:manage')"
-            type="primary"
+            intent="create"
             @click="edit()"
-            >新增采购价</el-button
+            >新增采购价</ActionButton
           >
         </div></template
       >
-      <el-form inline @submit.prevent="search"
+      <el-form inline class="erp-query-form" @submit.prevent="search"
         ><el-form-item
           ><el-input
             v-model="keyword"

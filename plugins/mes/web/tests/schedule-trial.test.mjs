@@ -262,6 +262,56 @@ test("canonical manual process initializes disabled machine fields to zero witho
   }
 });
 
+test("uses corrected cutting and deburring archives and discards previous machine timings", async () => {
+  const f = fixture();
+  const prepare = globalThis.__trial.prepare;
+  globalThis.__trial.prepare = async body => {
+    const value = await prepare(body);
+    const cutting = value.orders[0].operations[0];
+    const deburring = value.orders[1].operations[0];
+    Object.assign(cutting, { operation_name: "下料", process_id: "cutting", execution_kind_code: "external" });
+    Object.assign(deburring, { operation_name: "去毛刺", process_id: "fitting", execution_kind_code: "manual" });
+    value.processes.push({ id: "fitting", process_no: "FITTER" });
+    value.settings = [cutting, deburring].map(op => ({
+      operation_id: op.id,
+      execution_kind_code: "machine",
+      source_version_no_snapshot: op.version_no,
+      setup_minutes: 10,
+      load_minutes: 1,
+      unload_minutes: 2,
+      can_supervise_two_machines: true,
+      can_run_during_lunch: true,
+      is_timing_confirmed: true
+    }));
+    return value;
+  };
+  try {
+    await f.state.load();
+    const [cutting, deburring] = f.state.rules;
+    assert.equal(cutting.kind_key, "external");
+    assert.equal(cutting.setup_minutes, 0);
+    assert.equal(deburring.kind_key, "manual");
+    assert.equal(deburring.process_no, "FITTER");
+    assert.equal(deburring.setup_minutes, undefined);
+    for (const row of [cutting, deburring]) {
+      assert.equal(row.load_minutes, 0);
+      assert.equal(row.unload_minutes, 0);
+      assert.equal(row.supervision_key, "exclusive");
+      assert.equal(row.is_lunch_auto_allowed, false);
+      assert.equal(row.is_timing_confirmed, false);
+    }
+    deburring.setup_minutes = 0;
+    f.state.confirmOrders(true);
+    f.state.timingConfirmed = f.state.calendarConfirmed = true;
+    f.state.inspection.mode_key = "last_operation";
+    await f.state.solve();
+    assert.match(f.notices.at(-1).value, /下料.*回厂/);
+    assert.equal(f.calls.length, 0);
+  } finally {
+    f.stop();
+  }
+});
+
 test("repeated validation errors replace the current notice and unmount closes only its own notice", async () => {
   const f = fixture();
   await f.state.load();
@@ -362,6 +412,55 @@ test("compute failures keep the filled form and show the business reason at the 
     assert.equal(f.state.rules[0].kind_key, "manual");
     assert.equal(f.state.loading, false);
     assert.equal(f.state.result, undefined);
+  } finally {
+    f.stop();
+  }
+});
+
+test("a rejected external date keeps its draft and uses a fresh snapshot after extending the window", async () => {
+  const requests = [];
+  const f = fixture({ formal: true, compute: async body => {
+    requests.push(body);
+    return { status_code: "PRECHECK_FAILED", issues: ["下料：剩余批量预计回厂不在排程窗口内"], segments: [], completions: [] };
+  } });
+  const prepare = globalThis.__trial.prepare;
+  globalThis.__trial.prepare = async request => {
+    const loaded = await prepare(request);
+    loaded.snapshot_key = request.end_at;
+    loaded.orders.forEach(order => {
+      order.operations[0].operation_name = "下料";
+      order.operations[0].execution_kind_code = "external";
+    });
+    return loaded;
+  };
+  try {
+    await f.state.load();
+    const originalEnd = f.state.endAt;
+    const returnedAt = new Date(originalEnd.getTime() + 86400000).toISOString();
+    for (const rule of f.state.rules) {
+      rule.external_first_return_at = f.state.startAt.toISOString();
+      rule.external_remaining_return_at = returnedAt;
+      rule.inspection = { process_id: "qc", minutes_per_piece: 2, is_equipment_required: false };
+    }
+    f.state.confirmOrders(true);
+    f.state.timingConfirmed = f.state.calendarConfirmed = true;
+    f.state.inspection.mode_key = "last_operation";
+    await f.state.solve();
+    assert.equal(requests.length, 1);
+    assert.equal(f.state.rules[0].external_remaining_return_at, returnedAt);
+    assert.match(f.notices.at(-1).value.children[0].children, /排程未通过/);
+
+    f.state.endAt = new Date(originalEnd.getTime() + 2 * 86400000);
+    await nextTick();
+    await f.state.load();
+    assert.equal(f.state.rules[0].external_remaining_return_at, returnedAt);
+    assert.equal(f.state.rules[0].inspection.process_id, "qc");
+    f.state.confirmOrders(true);
+    f.state.calendarConfirmed = true;
+    await f.state.solve();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].snapshot_key, f.state.endAt.toISOString());
+    assert.equal(requests[1].operation_rules[0].external_remaining_return_at, returnedAt);
   } finally {
     f.stop();
   }

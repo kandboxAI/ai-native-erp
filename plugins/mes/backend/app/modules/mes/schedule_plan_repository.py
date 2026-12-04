@@ -1,6 +1,6 @@
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from app.auth.scope_filters import scoped_conditions
-from .models import MesWorkOrder, MesWorkOrderOperation
+from .models import MesOperationExecution, MesWorkOrder, MesWorkOrderOperation
 from .schedule_models import (MesSchedulePlan, MesSchedulePlanOperation, MesSchedulePlanSegment,
     MesOperationScheduleSetting, MesWorkOrderReadiness, MesWorkOrderInspectionSetting,
     MesOperationProductionPhase, MesWorkOrderFirstArticle)
@@ -58,9 +58,28 @@ class PlanRepository:
 
     async def segments(self, session, operation_ids):
         # 仅在公开动作已完整校验父方案及所有工序权限后调用，按真实FK限定，不扩大源业务范围。
-        return (await session.execute(select(MesSchedulePlanSegment).where(
-            MesSchedulePlanSegment.plan_operation_id.in_(operation_ids),MesSchedulePlanSegment.deleted_at.is_(None))
+        return (await session.execute(self._segments(operation_ids)
             .order_by(MesSchedulePlanSegment.planned_start_at,MesSchedulePlanSegment.sequence_no))).scalars().all()
+
+    @staticmethod
+    def _segments(operation_ids):
+        return select(MesSchedulePlanSegment).where(
+            MesSchedulePlanSegment.plan_operation_id.in_(operation_ids),
+            MesSchedulePlanSegment.deleted_at.is_(None),
+        )
+
+    async def segment_page(self, session, operation_ids, offset, limit):
+        if not operation_ids:
+            return [], 0
+        segment = MesSchedulePlanSegment
+        statement = self._segments(operation_ids)
+        total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
+        if offset >= total:
+            return [], total
+        rows = (await session.execute(statement.order_by(
+            segment.planned_start_at, segment.sequence_no, segment.id,
+        ).offset(offset).limit(limit))).scalars().all()
+        return rows, total
 
     async def source_extension(self, session, model, field, identifier, user, lock=False):
         statement=select(model).where(getattr(model,field)==identifier,*scoped_conditions(model,user,"mes:schedule:manage"))
@@ -74,6 +93,39 @@ class PlanRepository:
             MesEquipment.org_id == org_id, MesEquipment.id.in_(equipment_ids), MesEquipment.deleted_at.is_(None),
         ))).all()
         return dict(rows)
+
+    async def visible_equipment_bookings(self, session, plan, equipment_ids, order_ids, user):
+        if not equipment_ids:
+            return []
+        task, order = MesWorkOrderOperation, MesWorkOrder
+        op, segment = MesSchedulePlanOperation, MesSchedulePlanSegment
+        active = (MesSchedulePlan.status_code == "applied", MesSchedulePlan.is_active.is_(True),
+                  MesSchedulePlan.deleted_at.is_(None), op.is_active.is_(True), op.deleted_at.is_(None))
+        formal_exists = exists().where(op.operation_id == task.id, op.plan_id == MesSchedulePlan.id, *active)
+        live_execution = exists().where(MesOperationExecution.operation_id == task.id,
+                                       MesOperationExecution.tracked_out_at.is_(None))
+        scope = (order.org_id == plan.org_id, task.org_id == plan.org_id, order.id.notin_(order_ids),
+                 *scoped_conditions(task, user, "mes:schedule:list"), *scoped_conditions(order, user, "mes:schedule:list"))
+        manual = select(task.equipment_id, task.planned_start_at, task.planned_end_at,
+                        order.work_order_no, task.operation_name_snapshot).select_from(task).join(
+            order, order.id == task.work_order_id
+        ).where(*scope, ~formal_exists, ~live_execution, task.equipment_id.in_(equipment_ids),
+                order.status_code.notin_(["completed", "cancelled"]),
+                task.status_code.in_(["draft", "pending", "dispatched"]),
+                task.planned_start_at < plan.window_end_at, task.planned_end_at > plan.window_start_at)
+        formal = select(segment.equipment_id, segment.planned_start_at, segment.planned_end_at,
+                        order.work_order_no, task.operation_name_snapshot).select_from(segment).join(
+            op, op.id == segment.plan_operation_id
+        ).join(MesSchedulePlan, MesSchedulePlan.id == op.plan_id).join(
+            task, task.id == op.operation_id
+        ).join(order, order.id == task.work_order_id).where(
+            *scope, *active, segment.is_active.is_(True), segment.deleted_at.is_(None), segment.is_equipment_occupied.is_(True),
+            segment.equipment_id.in_(equipment_ids), segment.planned_start_at < plan.window_end_at,
+            segment.planned_end_at > plan.window_start_at,
+            ~exists().where(MesOperationProductionPhase.operation_id == task.id,
+                MesOperationProductionPhase.production_phase_code == segment.production_phase_code,
+                MesOperationProductionPhase.deleted_at.is_(None), MesOperationProductionPhase.status_code == "completed"))
+        return (await session.execute(manual.union_all(formal))).all()
 
     async def resource_mapping(self, session, org_id, party_ids, equipment_ids):
         people=(await session.execute(select(MesProductionPerson).where(MesProductionPerson.org_id==org_id,

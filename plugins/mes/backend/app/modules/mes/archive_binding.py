@@ -15,7 +15,7 @@ async def customer_snapshot(session, body, org_id, existing=None):
     return row.customer_no, row.customer_name
 
 
-async def prepare_operations(session, operations, org_id, existing=None):
+async def prepare_operations(session, operations, org_id, existing=None, *, refresh_equipment_requirements=False):
     if not any(getattr(op, field, None) for op in operations for field in ("process_id", "equipment_id", "requirement_id")): return [{} for _ in operations]
     await repo.lock_organization(session, org_id)
     dependencies = await repo.dependencies(session, org_id)
@@ -28,8 +28,13 @@ async def prepare_operations(session, operations, org_id, existing=None):
             old.operation_name_snapshot == op.operation_name and (old.operation_description or "") == (op.operation_description or "")
             and (old.work_center_name_snapshot or "") == (op.work_center_name or "")
             and (old.workstation_name_snapshot or "") == (op.workstation_name or "") and old.is_quality_required == op.is_quality_required):
+            equipment_required = getattr(old, "is_equipment_required_snapshot", None)
+            if refresh_equipment_requirements and op.process_id:
+                process = await archive_service.reference(session, MesProcess, op.process_id, org_id, allow_inactive=True)
+                if process.is_active and process.is_equipment_required is not None:
+                    equipment_required = process.is_equipment_required
             bindings.append({**{field: getattr(old, field, None) for field in fields},
-                "is_equipment_required_snapshot": getattr(old,"is_equipment_required_snapshot",None),
+                "is_equipment_required_snapshot": equipment_required,
                 "project_stage_id": old.project_stage_id, "stage_name_snapshot": old.stage_name_snapshot})
             if op.process_id: visited.add(op.process_id)
             continue

@@ -41,7 +41,7 @@ class ReportService:
             org_id=str(row.org_id), change_type_code=row.change_type_code, status_code=row.status_code,
             replacement_report_id=str(row.replacement_report_id) if row.replacement_report_id else None,
             wf_instance_id=str(row.wf_instance_id) if row.wf_instance_id else None,
-            reason=row.reason, created_by=str(row.created_by), created_at=row.created_at.isoformat(),
+            reason=row.reason, created_by=str(row.created_by), created_at=row.created_at.isoformat(), updated_at=row.updated_at.isoformat(),
             **{field: float(getattr(row, field)) if getattr(row, field) is not None else None for field in (*QUANTITIES, *MINUTES)})
 
     async def detail(self, report_id, user):

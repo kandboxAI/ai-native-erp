@@ -66,6 +66,8 @@ export type OrderLine = {
   remaining_quantity: string;
 };
 export type CustomerOrder = {
+  created_at?: string;
+  updated_at?: string;
   id: string;
   org_id: string;
   version_no: number;

@@ -44,7 +44,10 @@ def store(monkeypatch):
     names = {model.__tablename__ for model in models}
     external = {fk.target_fullname.rsplit(".", 1)[0] for model in models for fk in model.__table__.foreign_keys} - names
     for name in external:
-        Table(name, metadata, Column("id", Uuid, primary_key=True))
+        columns = [Column("id", Uuid, primary_key=True)]
+        if name == "mes_cnc_quote":
+            columns.extend([Column("org_id", Uuid), Column("part_id", Uuid), Column("inputs_snapshot", JSON)])
+        Table(name, metadata, *columns)
     for model in models:
         table = model.__table__.to_metadata(metadata)
         for column in table.columns:
@@ -199,7 +202,10 @@ def test_persistence_and_engineer_receives_customer_requirements(store):
     assert loaded["lines"][0]["customer_material"] == "6082"
     assert loaded["lines"][0]["files"][0]["name"] == "P1.pdf"
     assert loaded["status_code"] == "pending"
-    assert run(service.page(store.reviewer))["total"] == 1
+    page = run(service.page(store.reviewer))
+    assert page["total"] == 1
+    assert page["items"][0]["created_at"] == loaded["created_at"]
+    assert page["items"][0]["updated_at"] == loaded["updated_at"]
 
 
 def cnc_reader(store):

@@ -195,7 +195,7 @@ def _export_core_tree(destination: Path) -> Path:
     destination.mkdir(parents=True)
     for name in ("LICENSE", "LICENSE_SCOPE.md", "AGENTS.md", "deployment.test.mjs", "deployment.mjs", "plugin-frontends.mjs", "plugin-manifests.mjs", "plugin-sources.mjs", "frontend-deployment.mjs", "product-branding.mjs", "branding-schema.mjs", "product-branding.d.ts"):
         copy_repo_file(name, destination / name)
-    for name in ("erp.py", "erp.ps1", "erp.sh", "package_erp_client.py"):
+    for name in ("erp.py", "erp.ps1", "erp.sh", "package_erp_client.py", "publish_erp_client.py"):
         copy_repo_file(f"scripts/{name}", destination / "scripts" / name)
     write_json(destination / "deployment.json", {"format_version": 1, "plugins": []})
     branding = json.loads((REPO / "product-branding.json").read_text(encoding="utf-8"))

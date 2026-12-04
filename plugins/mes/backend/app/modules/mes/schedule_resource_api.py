@@ -7,7 +7,7 @@ from app.core.exceptions import AppException
 from app.core.response import success_response, paginated_response
 from .schedule_resource_service import LIST, MANAGE, service
 from .schedule_resource_schemas import (ResourceQuery, PersonBody, QualificationBody, CalendarBody,
-    CalendarBatchBody, CalendarExceptionBody)
+    CalendarBatchBody, CalendarExceptionBody, CalendarQuery)
 from app.framework.db.session import get_session_context
 from app.modules.organization.public import list_writable_org_options
 from .schedule_resource_service import require
@@ -41,6 +41,12 @@ async def processes(org_id: UUID, keyword: str = "", user=Depends(reader)):
 @router.get("/options")
 async def options(org_id: UUID, user=Depends(reader)):
     return success_response(await service.options(org_id, user))
+
+
+# 管理端列表投影含人员姓名，限制为已授权的页面访问。
+@router.get("/calendar-list", include_in_schema=False)
+async def calendar_list(query: CalendarQuery = Depends(), user=Depends(reader)):
+    return paginated_response(**await service.calendar_page(query, user))
 
 
 @router.get("/{kind}")

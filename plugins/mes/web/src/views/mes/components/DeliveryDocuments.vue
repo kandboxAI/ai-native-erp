@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "./RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import {
   computed,
@@ -651,7 +652,7 @@ onMounted(load);
         >
       </div>
       <el-card shadow="never">
-        <el-form inline @submit.prevent="search"
+        <el-form inline class="erp-query-form" @submit.prevent="search"
           ><el-form-item label="单号"
             ><el-input
               v-model="filters.keyword"
@@ -715,7 +716,8 @@ onMounted(load);
               >{{ row.total_amount }}
               {{ deliveryCurrency(row.order_currency_snapshot) }}</template
             > </el-table-column
-          ><el-table-column
+          ><RecordTimeColumns />
+          <el-table-column
             label="操作"
             fixed="right"
             :width="canViewDocuments ? 150 : 100"

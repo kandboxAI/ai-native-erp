@@ -16,6 +16,8 @@ from .quotation_models import MesQuotation, MesQuotationLine, MesQuotationCnc, M
 from .quotation_repository import repository as repo
 from .quotation_schemas import Weight
 from .quotation_exchange_rates import exchange_rates, reference_note
+from .quotation_production import production_operations
+from .process_matching import bind_production_operations, matching_catalog
 from .sales_order_repository import repository as orders
 from .cnc.repository import repository as cnc_repo, LIST, MANAGE, ANALYZE
 from .cnc.models import CncPart, CncDrawingFile, CncAnalysisJob
@@ -92,6 +94,15 @@ def check_engineering(lines):
             raise AppException(f"{line.drawing_no}：请填写{'、'.join(missing)}", 422)
 
 
+def historical_route_operations(route, line, catalogue):
+    snapshot = route["inputs_snapshot"]["operations"]
+    operations = production_operations(snapshot, line.drawing_no)
+    bind_production_operations(operations, snapshot, catalogue)
+    if not operations or any(op.process_id is None for op in operations):
+        raise AppException(f"{line.drawing_no}：历史工艺包含已停用或无法匹配的工序，请核对工艺档案", 409)
+    return operations
+
+
 class QuotationService:
     async def check_tier_prices(self, session, lines):
         for line in lines:
@@ -165,8 +176,19 @@ class QuotationService:
         result["lines"] = []
         can_price = "mes:quotation:price" in user.permissions and await repo.visible(session, quote.id, user, "mes:quotation:price")
         references = await repo.historical_references(session, quote.id, user) if can_price else {}
+        routes = await repo.historical_routes(session, quote.id, user) if can_price and quote.status_code in {"pending", "pricing"} else {}
+        catalogue = await matching_catalog(session, quote.org_id, user, "mes:quotation:price") if routes else []
         for line in await repo.lines(session, quote):
             value = line.model_dump(mode="json", exclude={"flex_form", "deleted_at", "deleted_by"})
+            if route := routes.get(line.id):
+                try:
+                    operations = historical_route_operations(route, line, catalogue)
+                except AppException:
+                    operations = []
+                if operations:
+                    value["historical_route"] = dict(quotation_line_id=str(route["quotation_line_id"]),
+                        quote_no=route["quote_no"], revision=route["revision"], quoted_material=route["quoted_material"],
+                        operation_names=[op.operation_name for op in operations])
             if line.id in references:
                 reference = references[line.id]
                 value["historical_reference"] = {key: (str(item) if key in {"quotation_line_id", "unit_price", "quantity", "weight_kg"} and item is not None else item)
@@ -298,8 +320,24 @@ class QuotationService:
             lines = {row.id: row for row in await repo.lines(session, quote)}
             if len({row.id for row in body.lines}) != len(body.lines) or set(lines) != {row.id for row in body.lines}:
                 raise AppException("请提交本询价完整且不重复的工程明细", 422)
+            selections = {row.id: row.historical_route_line_id for row in body.lines if row.historical_route_line_id}
+            routes = await repo.historical_routes(session, quote.id, user, selections) if selections else {}
+            catalogue = await matching_catalog(session, quote.org_id, user, "mes:quotation:price", lock=True) if routes else []
             for value in body.lines:
                 line = lines[value.id]
+                if value.historical_route_line_id:
+                    route = routes.get(line.id)
+                    if not route or route["quoted_material"].strip().casefold() != value.quoted_material.strip().casefold():
+                        raise AppException(f"{line.drawing_no}：历史工艺来源已失效、无权使用或材料有差异，请重新选择", 409)
+                    historical_route_operations(route, line, catalogue)
+                    if line.adopted_cnc_quote_id != route["snapshot_id"]:
+                        line.adopted_cnc_quote_id = route["snapshot_id"]
+                        repo.add(session, MesQuotationEvent(org_id=quote.org_id, quotation_id=quote.id,
+                            action_key="reuse_route", version_no_snapshot=quote.version_no + 1,
+                            note=f"图号 {line.drawing_no}；沿用历史报价 {route['quote_no']} R{route['revision']} 的工艺路线",
+                            created_by=user.user_id))
+                elif line.quoted_material.strip().casefold() != value.quoted_material.strip().casefold():
+                    line.adopted_cnc_quote_id = None
                 tiers = {t.id: t for t in await repo.tiers(session, line.id)}
                 if len({t.id for t in value.quantity_tiers}) != len(value.quantity_tiers) or set(tiers) != {t.id for t in value.quantity_tiers}:
                     raise AppException(f"{line.drawing_no}：请提交完整且不重复的数量档", 422)
@@ -307,8 +345,6 @@ class QuotationService:
                     tier = tiers[entry.id]
                     tier.unit_price, tier.calculation_note = entry.unit_price, entry.calculation_note
                     tier.updated_at, tier.updated_by = utc_now(), user.user_id
-                if (line.quoted_material, line.unit_price) != (value.quoted_material, value.unit_price):
-                    line.adopted_cnc_quote_id = None
                 for key in ("quoted_material", "weight_kg", "unit_price", "engineering_note"):
                     setattr(line, key, getattr(value, key))
                 line.updated_at, line.updated_by = utc_now(), user.user_id

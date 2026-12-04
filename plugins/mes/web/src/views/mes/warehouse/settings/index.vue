@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ActionButton from "@/components/ActionButton/index.vue";
 import { onMounted, reactive, ref } from "vue";
 import { hasPerms } from "@/utils/auth";
 import { getHttpErrorMessage } from "@/utils/http";
@@ -98,11 +99,11 @@ onMounted(load);
       <template #header
         ><div class="warehouse-header">
           <h2>制造仓库配置</h2>
-          <el-button
+          <ActionButton
             v-if="hasPerms('mes:warehouse:manage')"
-            type="primary"
+            intent="create"
             @click="edit()"
-            >新增仓库</el-button
+            >新增仓库</ActionButton
           >
         </div></template
       >
@@ -149,7 +150,9 @@ onMounted(load);
           ></el-table-column
         >
       </el-table>
-      <el-button class="refresh-button" @click="load">刷新</el-button>
+      <div class="erp-form-actions">
+        <el-button type="primary" plain @click="load">刷新</el-button>
+      </div>
     </el-card>
     <el-dialog
       v-model="visible"
@@ -208,7 +211,4 @@ onMounted(load);
   margin: 0;
 }
 
-.refresh-button {
-  margin-top: 16px;
-}
 </style>

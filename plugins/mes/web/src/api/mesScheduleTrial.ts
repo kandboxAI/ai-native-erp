@@ -36,6 +36,7 @@ export type TrialPrepared = {
   processes: Array<{
     id: string;
     process_name: string;
+    process_no?: string | null;
     execution_kind_code?: string | null;
     is_equipment_required?: boolean | null;
   }>;
@@ -61,6 +62,7 @@ export type TrialPrepared = {
     readiness_kind_code: string;
     expected_at: string;
     confirmed_at?: string | null;
+    version_no: number;
   }>;
   inspection_settings?: Array<{
     inspection_mode_code: "separate" | "last_operation";

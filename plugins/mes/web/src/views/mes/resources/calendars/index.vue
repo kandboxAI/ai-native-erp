@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import RecordTimeColumns from "../../components/RecordTimeColumns.vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import ActionButton from "@/components/ActionButton/index.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { hasPerms } from "@/utils/auth";
@@ -7,26 +8,30 @@ import { getHttpErrorMessage } from "@/utils/http";
 import { message, actionMessage } from "@/utils/message";
 import RemoteSelect from "../../components/RemoteSelect.vue";
 import {
-  resourcePage,
+  calendarPage,
   resourceDetail,
   resourceOrganizations,
   resourceOptions,
   saveResource,
   type ResourceRow,
   type ResourceOptions,
+  type CalendarListRow,
+  type CalendarResourceKind,
   type CalendarException,
 } from "@plugins/mes/web/src/api/mesScheduleResources";
 defineOptions({ name: "MesResourceCalendars" });
-const query = reactive({ org_id: "", keyword: "", page: 1, page_size: 20 });
-const rows = ref<ResourceRow[]>([]),
+const listKind = ref<CalendarResourceKind>("person");
+const query = reactive({ org_id: "", keyword: "", resource_keyword: "", page: 1, page_size: 20 });
+const rows = ref<CalendarListRow[]>([]),
   total = ref(0),
   busy = ref(false),
   error = ref("");
 const editing = ref(false),
   calendar = ref<ResourceRow>();
 const resources = ref<ResourceOptions>({ people: [], equipment: [] });
-const resourceKind = ref<"person" | "equipment">("person"),
+const resourceKind = ref<CalendarResourceKind>("person"),
   chosen = ref<string[]>([]);
+const isPeopleList = computed(() => listKind.value === "person");
 const form = reactive({
   org_id: "",
   calendar_name: "",
@@ -81,22 +86,38 @@ watch(
 watch(resourceKind, () => {
   if (!calendar.value) chosen.value = [];
 });
+let listRequest = 0;
 async function load() {
+  const request = ++listRequest;
   busy.value = true;
   error.value = "";
   try {
-    const r = await resourcePage("calendars", {
+    const r = await calendarPage({
       ...query,
       org_id: query.org_id || undefined,
+      resource_kind: listKind.value,
     });
+    if (request !== listRequest) return;
     rows.value = r.items;
     total.value = r.total;
   } catch (e) {
-    error.value = getHttpErrorMessage(e, "读取工作日历失败");
+    if (request === listRequest) error.value = getHttpErrorMessage(e, "读取工作日历失败");
   } finally {
-    busy.value = false;
+    if (request === listRequest) busy.value = false;
   }
 }
+function search() {
+  query.page = 1;
+  return load();
+}
+watch(listKind, () => {
+  query.resource_keyword = "";
+  rows.value = [];
+  total.value = 0;
+  void search();
+});
+onBeforeUnmount(() => { listRequest += 1; });
+
 async function open(row?: ResourceRow) {
   busy.value = true;
   error.value = "";
@@ -105,7 +126,7 @@ async function open(row?: ResourceRow) {
       ? await resourceDetail("calendars", row.id)
       : undefined;
     const c = calendar.value;
-    resourceKind.value = c?.equipment_id ? "equipment" : "person";
+    resourceKind.value = c ? (c.equipment_id ? "equipment" : "person") : listKind.value;
     chosen.value = c ? [c.production_person_id || c.equipment_id!] : [];
     Object.assign(form, {
       org_id: c?.org_id || query.org_id,
@@ -256,7 +277,7 @@ onMounted(load);
 </script>
 <template>
   <div v-loading="busy" class="mes-page resource-calendars">
-    <div class="page-heading">
+    <div class="erp-page-heading">
       <div>
         <h2>
           {{
@@ -285,39 +306,49 @@ onMounted(load);
       :closable="false"
       show-icon
     />
-    <el-card v-if="!editing" shadow="never"
-      ><el-form
-        inline
-        class="erp-query-form"
-        @submit.prevent="
-          query.page = 1;
-          load();
-        "
-        ><el-form-item label="组织"
+    <el-card v-if="!editing" shadow="never">
+      <el-tabs v-model="listKind" aria-label="工作日历分类">
+        <el-tab-pane name="person" label="人员日历" />
+        <el-tab-pane name="equipment" label="设备日历" />
+      </el-tabs>
+      <el-form inline class="erp-query-form" @submit.prevent="search">
+        <el-form-item label="组织"
           ><RemoteSelect
             v-model="query.org_id"
             :load-options="resourceOrganizations"
-            placeholder="选择组织" /></el-form-item
-        ><el-form-item label="日历"
+            placeholder="选择组织" /></el-form-item>
+        <el-form-item :label="isPeopleList ? '人员' : '设备'">
+          <el-input
+            v-model="query.resource_keyword"
+            :placeholder="isPeopleList ? '按姓名或人员编号搜索' : '按设备名称或编号搜索'"
+            maxlength="100"
+            clearable
+          />
+        </el-form-item>
+        <el-form-item label="日历名称"
           ><el-input
             v-model="query.keyword"
             clearable
+            maxlength="100"
             placeholder="按日历名称搜索" /></el-form-item
         ><el-form-item
           ><el-button type="primary" native-type="submit"
             >查询</el-button
           ></el-form-item
         ></el-form
-      ><el-table :data="rows" border
-        ><el-table-column
+      ><el-table :data="rows" :empty-text="isPeopleList ? '暂无符合条件的人员日历' : '暂无符合条件的设备日历'" row-key="id" border>
+        <el-table-column :label="isPeopleList ? '姓名 / 人员编号' : '设备名称 / 编号'" min-width="210" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div>{{ row.resource_name || row.resource_no || "—" }}</div>
+            <small v-if="row.resource_name && row.resource_no" class="muted">{{ row.resource_no }}</small>
+          </template>
+        </el-table-column>
+        <el-table-column
           prop="calendar_name"
           label="日历名称"
           min-width="230"
-        /><el-table-column label="资源类型" width="120"
-          ><template #default="{ row }">{{
-            row.production_person_id ? "生产人员" : "设备"
-          }}</template></el-table-column
-        ><el-table-column
+          show-overflow-tooltip
+        /><el-table-column
           prop="timezone_name"
           label="时区"
           width="180"
@@ -335,7 +366,8 @@ onMounted(load);
               row.is_active ? "启用" : "停用"
             }}</el-tag></template
           ></el-table-column
-        ><el-table-column label="操作" width="150"
+        ><RecordTimeColumns />
+        <el-table-column label="操作" width="150"
           ><template #default="{ row }"
             ><el-button link type="primary" @click="open(row as ResourceRow)">{{
               canManage ? "维护时段与例外" : "查看时段与例外"
@@ -347,10 +379,7 @@ onMounted(load);
         v-model:page-size="query.page_size"
         :total="total"
         @current-change="load"
-        @size-change="
-          query.page = 1;
-          load();
-        "
+        @size-change="search"
     /></el-card>
     <template v-else>
       <el-card shadow="never"
@@ -409,7 +438,7 @@ onMounted(load);
               ><el-switch v-model="form.is_active"
             /></el-form-item>
           </div>
-          <div class="page-heading">
+          <div class="erp-page-heading">
             <h3>每周常规时段</h3>
             <div v-if="canManage">
               <el-button @click="standardWeek">填入周一至周五标准时段</el-button
@@ -474,7 +503,7 @@ onMounted(load);
         ></el-card
       >
       <el-card v-if="calendar" shadow="never"
-        ><div class="page-heading">
+        ><div class="erp-page-heading">
           <h3>日历例外</h3>
           <ActionButton
             v-if="canManage"

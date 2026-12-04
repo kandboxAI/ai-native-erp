@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ActionButton from "@/components/ActionButton/index.vue";
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import {
   computed,
@@ -323,12 +325,12 @@ onBeforeUnmount(() => {
         <h2>异常处理</h2>
         <p>登记、指派、处理和复核制造异常，保留全过程记录。</p>
       </div>
-      <el-button v-if="canCreate" type="primary" @click="create"
-        >登记异常</el-button
+      <ActionButton v-if="canCreate" intent="create" @click="create"
+        >登记异常</ActionButton
       >
     </div>
     <el-card shadow="never"
-      ><el-form inline @submit.prevent="search">
+      ><el-form inline class="erp-query-form" @submit.prevent="search">
         <el-form-item label="搜索"
           ><el-input
             v-model="filters.keyword"
@@ -415,6 +417,7 @@ onBeforeUnmount(() => {
             formatMesDate(row.due_at)
           }}</template></el-table-column
         >
+        <RecordTimeColumns />
         <el-table-column label="操作" width="100"
           ><template #default="{ row }"
             ><el-button link type="primary" @click="open(row.id)"
@@ -450,7 +453,7 @@ onBeforeUnmount(() => {
         <template v-if="detail"
           ><div class="heading">
             <h3>{{ detail.case_no }} · {{ detail.title }}</h3>
-            <el-button :disabled="saving" @click="open(detail.id)"
+            <el-button type="primary" plain :disabled="saving" @click="open(detail.id)"
               >刷新详情</el-button
             >
           </div>

@@ -6,6 +6,8 @@ export type ArchiveKind =
   "customers" | "project-stages" | "processes" | "equipment" | "requirements";
 export type ArchiveRecord = {
   id: string;
+  created_at?: string;
+  updated_at?: string;
   org_id: string;
   record_no: string;
   record_name: string;

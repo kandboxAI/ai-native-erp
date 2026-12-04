@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { onMounted, reactive, ref } from "vue";
 import {
@@ -59,7 +60,7 @@ onMounted(load);
       应用排程方案后，系统按方案安排报工任务。也可选择手动派给本人或开放的任务。具备生产执行管理权限的人员可为无可用账号的人员代录。
     </p>
     <el-card shadow="never"
-      ><el-form inline @submit.prevent="search"
+      ><el-form inline class="erp-query-form" @submit.prevent="search"
         ><el-form-item label="搜索"
           ><el-input
             v-model="filters.keyword"
@@ -119,7 +120,8 @@ onMounted(load);
               row.status_label
             }}</el-tag></template
           ></el-table-column
-        ><el-table-column label="操作" width="130" fixed="right"
+        ><RecordTimeColumns />
+        <el-table-column label="操作" width="130" fixed="right"
           ><template #default="{ row }"
             ><el-button link type="primary" @click="open(row.id)"
               >查看 / 报工</el-button

@@ -14,6 +14,7 @@ from app.modules.inventory.public import get_active_item, find_active_items_by_n
 from app.modules.dictionary.service import service as dictionary_service
 from .sales_order_models import MesSalesOrder as Order, MesSalesOrderLine as Line, MesSalesProduction as Batch, MesSalesAllocation as Allocation, MesSalesOrderEvent as Event
 from .sales_order_repository import repository as repo
+from .sales_order_schemas import PRODUCTION_BATCH_LIMIT, SalesReleaseBody, SalesReleaseLine
 from .quotation_repository import repository as quotes
 from .schemas import ProductionOrderCreate, WorkOrderCreate
 from .service import service as production
@@ -74,54 +75,57 @@ def require_production_approval(order):
 class SalesOrderService:
     async def production_defaults(self, identifier, user):
         require(user, "mes:sales_order:list", "mes:sales_order:release", "mes:work_order:create")
-        units = await dictionary_service.options(["md_unit"])
-        names = {item["item_code"]: item["item_name"] for item in units.get("md_unit", [])}
         async with get_session_context() as session:
             order = await repo.get(session, identifier, user, "mes:sales_order:release")
             require_production_approval(order)
             resolve_write_org_id(user, order.org_id, "mes:work_order:create")
-            lines = await repo.lines(session, order)
-            codes = {line.id: matching_unit(line.unit_name_snapshot, names) for line in lines}
-            numbers = [line.drawing_no_snapshot for line in lines]
-            numbers.extend(product_number(order, line, codes[line.id]) for line in lines if codes[line.id])
-            candidates = await find_active_items_by_numbers(session, numbers)
-            by_number = {}
-            for item in candidates:
-                by_number.setdefault(item["item_no"].strip().lower(), []).append(item)
-            previous = {}
-            for link, work in await repo.allocations(session, order):
-                if work.deleted_at is None and work.status_code != "cancelled":
-                    previous.setdefault(link.order_line_id, set()).add(work.product_item_id)
-            results = []
-            for line in lines:
-                history = previous.get(line.id, set())
-                matches = by_number.get(line.drawing_no_snapshot.strip().lower(), [])
-                match_source = "drawing_no"
-                if codes[line.id]:
-                    exact = by_number.get(product_number(order, line, codes[line.id]).lower(), [])
-                    if exact:
-                        matches, match_source = exact, "catalog"
-                if history:
-                    match_source = "previous"
-                    matches = []
-                    if len(history) == 1:
-                        item = await get_active_item(session, next(iter(history)))
-                        if item:
-                            matches = [dict(id=item.id, item_no=item.item_no, item_name=item.item_name, unit_code=item.unit_code)]
-                item = matches[0] if len(matches) == 1 and len(history) <= 1 else None
-                status = "matched" if item else "ambiguous" if len(matches) > 1 or len(history) > 1 else "not_found"
-                if item and codes[line.id] and item["unit_code"] != codes[line.id]:
-                    status = "unit_mismatch"
-                create = status == "not_found"
-                results.append(dict(order_line_id=str(line.id),
-                    product_item_id=str(item["id"]) if item else None,
-                    item_no=item["item_no"] if item else line.drawing_no_snapshot,
-                    item_name=item["item_name"] if item else line.description_snapshot,
-                    unit_code=item["unit_code"] if item else codes[line.id],
-                    order_unit_code=codes[line.id], material= line.material_snapshot,
-                    is_create_product=create, can_create="inventory_product:create" in user.permissions,
-                    match_source=match_source if item else None,
-                    match_status=status))
+            return await self._production_defaults(session, order, await repo.lines(session, order),
+                await repo.allocations(session, order), user)
+
+    async def _production_defaults(self, session, order, lines, allocation_rows, user):
+        units = await dictionary_service.options(["md_unit"])
+        names = {item["item_code"]: item["item_name"] for item in units.get("md_unit", [])}
+        codes = {line.id: matching_unit(line.unit_name_snapshot, names) for line in lines}
+        numbers = [line.drawing_no_snapshot for line in lines]
+        numbers.extend(product_number(order, line, codes[line.id]) for line in lines if codes[line.id])
+        candidates = await find_active_items_by_numbers(session, numbers)
+        by_number = {}
+        for item in candidates:
+            by_number.setdefault(item["item_no"].strip().lower(), []).append(item)
+        previous = {}
+        for link, work in allocation_rows:
+            if work.deleted_at is None and work.status_code != "cancelled":
+                previous.setdefault(link.order_line_id, set()).add(work.product_item_id)
+        results = []
+        for line in lines:
+            history = previous.get(line.id, set())
+            matches = by_number.get(line.drawing_no_snapshot.strip().lower(), [])
+            match_source = "drawing_no"
+            if codes[line.id]:
+                exact = by_number.get(product_number(order, line, codes[line.id]).lower(), [])
+                if exact:
+                    matches, match_source = exact, "catalog"
+            if history:
+                match_source = "previous"
+                matches = []
+                if len(history) == 1:
+                    item = await get_active_item(session, next(iter(history)))
+                    if item:
+                        matches = [dict(id=item.id, item_no=item.item_no, item_name=item.item_name, unit_code=item.unit_code)]
+            item = matches[0] if len(matches) == 1 and len(history) <= 1 else None
+            status = "matched" if item else "ambiguous" if len(matches) > 1 or len(history) > 1 else "not_found"
+            if item and codes[line.id] and item["unit_code"] != codes[line.id]:
+                status = "unit_mismatch"
+            create = status == "not_found"
+            results.append(dict(order_line_id=str(line.id),
+                product_item_id=str(item["id"]) if item else None,
+                item_no=item["item_no"] if item else line.drawing_no_snapshot,
+                item_name=item["item_name"] if item else line.description_snapshot,
+                unit_code=item["unit_code"] if item else codes[line.id],
+                order_unit_code=codes[line.id], material= line.material_snapshot,
+                is_create_product=create, can_create="inventory_product:create" in user.permissions,
+                match_source=match_source if item else None,
+                match_status=status))
         for row in results:
             row["unit_name"] = names.get(row["unit_code"], row["unit_code"])
         return dict(lines=results, unit_names=names)
@@ -255,24 +259,57 @@ class SalesOrderService:
                 if line.quantity <= 0 or not line.due_date:
                     raise AppException(f"{line.drawing_no_snapshot}：请核对成交数量和承诺交期", 422)
                 validate_price(line.original_unit_price_snapshot, line.unit_price, line.discount_rate, line.drawing_no_snapshot)
+            if body.is_auto_generate:
+                require(user, "mes:sales_order:release", "mes:work_order:create")
+                await repo.get(session, identifier, user, "mes:sales_order:release", lock=True)
+                resolve_write_org_id(user, order.org_id, "mes:work_order:create")
+                allocation_rows = await repo.allocations(session, order)
+                assigned = allocated(allocation_rows)
+                remaining = {line.id: line.quantity - assigned.get(line.id, Decimal(0)) for line in lines}
+                pending = [line for line in lines if remaining[line.id] > 0]
+                automatic = await self._automatic_production_body(session, order, pending, remaining, allocation_rows, user)
             order.status_code = "approved"
             order.version_no += 1
             order.updated_at, order.updated_by = utc_now(), user.user_id
             repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="approve",
                 note=f"已核对成交货品、数量、价格及承诺交期（审核版本 {body.version_no}）", created_by=user.user_id))
+            if body.is_auto_generate:
+                await self._create_production_batch(session, order, automatic, user,
+                    {line.id: line for line in pending}, assigned, automatic=True)
             await session.flush()
             result = await self.data(session, order)
             await session.commit()
             return result
 
+    async def _automatic_production_body(self, session, order, pending, remaining, allocation_rows, user):
+        if not pending:
+            raise AppException("订单已全部安排生产，请选择审核后手动安排", 409)
+        if len(pending) > PRODUCTION_BATCH_LIMIT:
+            raise AppException(f"待生产货品超过 {PRODUCTION_BATCH_LIMIT} 项，请选择审核后分批安排", 422)
+        defaults = await self._production_defaults(session, order, pending, allocation_rows, user)
+        rows = []
+        for line, match in zip(pending, defaults["lines"], strict=True):
+            drawing_no = line.drawing_no_snapshot
+            if not match["order_unit_code"]:
+                raise AppException(f"{drawing_no}：订单单位未匹配，请核对单位字典", 422)
+            if match["match_status"] == "unit_mismatch":
+                raise AppException(f"{drawing_no}：订单与生产货品单位不一致，请核对货品档案", 422)
+            if match["match_status"] == "ambiguous":
+                raise AppException(f"{drawing_no}：存在多个对应货品，请选择审核后手动安排并指定货品", 422)
+            if match["is_create_product"] and not match["can_create"]:
+                raise AppException(f"{drawing_no}：货品尚未建档，自动生成需要新增物料权限", 403)
+            rows.append(SalesReleaseLine(order_line_id=line.id, quantity=remaining[line.id],
+                product_item_id=match["product_item_id"], is_create_product=match["is_create_product"],
+                product_unit_code=match["unit_code"]))
+        return SalesReleaseBody(version_no=order.version_no, idempotency_key=str(uuid7()), lines=rows)
+
     async def release(self, identifier, body, user):
         require(user, "mes:sales_order:list", "mes:sales_order:release", "mes:work_order:create")
-        digest = request_hash(body)
         async with get_session_context() as session:
             order = await repo.get(session, identifier, user, "mes:sales_order:release", lock=True)
             previous = await repo.release_existing(session, order, body.idempotency_key)
             if previous:
-                if previous.request_hash != digest:
+                if previous.request_hash != request_hash(body):
                     raise AppException("本次生产安排的提交内容已变化", 409)
                 return await self.data(session, order)
             require_production_approval(order)
@@ -281,78 +318,83 @@ class SalesOrderService:
             resolve_write_org_id(user, order.org_id, "mes:work_order:create")
             lines = {line.id: line for line in await repo.lines(session, order)}
             assigned = allocated(await repo.allocations(session, order))
-            products = []
-            number = f"PO-{utc_now():%Y%m%d}-{uuid7().hex[-12:]}"
-            items, to_create, routes = {}, [], {}
-            process_catalogue = None
-            units = await dictionary_service.options(["md_unit"])
-            unit_names = {item["item_code"]: item["item_name"] for item in units.get("md_unit", [])}
-            for index, value in enumerate(body.lines, 1):
-                source = lines.get(value.order_line_id)
-                if source is None:
-                    raise AppException("货品不属于当前客户订单", 422)
-                if assigned.get(source.id, Decimal(0)) + value.quantity > source.quantity:
-                    raise AppException(f"{source.drawing_no_snapshot}：超过订单尚未安排的数量", 409)
-                adopted = await repo.adopted_process(session, order, source, user)
-                routes[source.id] = production_operations(adopted, source.drawing_no_snapshot, value.quantity)
-                if routes[source.id]:
-                    if process_catalogue is None:
-                        process_catalogue = await matching_catalog(session, order.org_id, user, "mes:work_order:create", lock=True)
-                    bind_production_operations(routes[source.id], adopted, process_catalogue)
-                if value.is_create_product:
-                    expected = matching_unit(source.unit_name_snapshot, unit_names)
-                    code = value.product_unit_code or expected
-                    if code not in unit_names or (expected and code != expected):
-                        raise AppException(f"{source.drawing_no_snapshot}：请核对订单单位并选择有效的生产单位", 422)
-                    check_production_unit(source, code, unit_names)
-                    to_create.append((product_number(order, source, code), source, code))
-                else:
-                    item = await get_active_item(session, value.product_item_id)
-                    if item is None:
-                        raise AppException("所选生产物料不存在或已停用", 422)
-                    check_production_unit(source, item.unit_code, unit_names)
-                    items[source.id] = item
-            # inv 的编号锁按稳定顺序获取，建档、工单和数量分配共同提交或回滚。
-            for item_no, source, code in sorted(to_create, key=lambda entry: entry[0]):
-                items[source.id] = await ensure_active_item(session, item_no=item_no,
-                    item_name=f"{source.drawing_no_snapshot} · {source.description_snapshot}"[:128],
-                    specification=f"{source.material_snapshot[:56]} / {source.drawing_revision_snapshot[:24]} / {item_no}",
-                    unit_code=code, user=user)
-            for index, value in enumerate(body.lines, 1):
-                source = lines[value.order_line_id]
-                item = items[source.id]
-                drawings = []
-                for binding in await quotes.files(session, source.quotation_line_id):
-                    original, content = await files.read_content(session, binding.attachment_id, user=user)
-                    ticket = await files.upload_bytes(scene_code=DRAWING_SCENE, file_name=original.original_file_name,
-                        content_type=original.content_type, content=content, user=user)
-                    drawings.append(UUID(str(ticket["id"])))
-                products.append(WorkOrderCreate(org_id=order.org_id, work_order_no=f"{number}-{index:03}",
-                    product_item_id=item.id, planned_quantity=value.quantity, publish=False,
-                    processing_type_code=value.processing_type_code, operations=routes[source.id],
-                    due_at=datetime.combine(source.due_date, time(23, 59), ZoneInfo("Asia/Shanghai")),
-                    drawing_attachment_ids=drawings, drawing_revision_label=source.drawing_revision_snapshot,
-                    material_name_snapshot=source.material_snapshot.strip() or None,
-                    note=f"客户订单 {order.order_no}；图号 {source.drawing_no_snapshot}；加工材料 {source.material_snapshot}；来源 {source.quote_no_snapshot} R{source.quotation_revision_snapshot}"))
-            created = await production.create_production_in_session(session, ProductionOrderCreate(
-                org_id=order.org_id, production_order_no=number, project_name=order.customer_po_no or order.order_no,
-                customer_id=order.customer_id, products=products, note=f"来源客户订单 {order.order_no}"), user,
-                source_order_id=order.id, source_line_ids=[value.order_line_id for value in body.lines])
-            batch = Batch(org_id=order.org_id, order_id=order.id, production_order_id=UUID(created["id"]),
-                production_order_no_snapshot=number, idempotency_key=body.idempotency_key, request_hash=digest,
-                created_by=user.user_id, updated_by=user.user_id)
-            repo.add(session, batch)
-            await session.flush()
-            for value, work_id in zip(body.lines, created["work_order_ids"], strict=True):
-                repo.add(session, Allocation(org_id=order.org_id, production_id=batch.id, order_line_id=value.order_line_id,
-                    work_order_id=UUID(work_id), quantity=value.quantity, created_by=user.user_id, updated_by=user.user_id))
+            await self._create_production_batch(session, order, body, user, lines, assigned)
             order.version_no += 1
             order.updated_at, order.updated_by = utc_now(), user.user_id
-            repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="release", note=f"生成生产工单 {number}，共 {len(products)} 项货品", created_by=user.user_id))
             await session.flush()
             result = await self.data(session, order)
             await session.commit()
             return result
+
+    async def _create_production_batch(self, session, order, body, user, lines, assigned, *, automatic=False):
+        products = []
+        number = f"PO-{utc_now():%Y%m%d}-{uuid7().hex[-12:]}"
+        items, to_create, routes = {}, [], {}
+        process_catalogue = None
+        units = await dictionary_service.options(["md_unit"])
+        unit_names = {item["item_code"]: item["item_name"] for item in units.get("md_unit", [])}
+        for index, value in enumerate(body.lines, 1):
+            source = lines.get(value.order_line_id)
+            if source is None:
+                raise AppException("货品不属于当前客户订单", 422)
+            if assigned.get(source.id, Decimal(0)) + value.quantity > source.quantity:
+                raise AppException(f"{source.drawing_no_snapshot}：超过订单尚未安排的数量", 409)
+            adopted = await repo.adopted_process(session, order, source, user)
+            routes[source.id] = production_operations(adopted, source.drawing_no_snapshot, value.quantity)
+            if routes[source.id]:
+                if process_catalogue is None:
+                    process_catalogue = await matching_catalog(session, order.org_id, user, "mes:work_order:create", lock=True)
+                bind_production_operations(routes[source.id], adopted, process_catalogue)
+            if value.is_create_product:
+                expected = matching_unit(source.unit_name_snapshot, unit_names)
+                code = value.product_unit_code or expected
+                if code not in unit_names or (expected and code != expected):
+                    raise AppException(f"{source.drawing_no_snapshot}：请核对订单单位并选择有效的生产单位", 422)
+                check_production_unit(source, code, unit_names)
+                to_create.append((product_number(order, source, code), source, code))
+            else:
+                item = await get_active_item(session, value.product_item_id)
+                if item is None:
+                    raise AppException("所选生产物料不存在或已停用", 422)
+                check_production_unit(source, item.unit_code, unit_names)
+                items[source.id] = item
+        # inv 的编号锁按稳定顺序获取，建档、工单和数量分配共同提交或回滚。
+        for item_no, source, code in sorted(to_create, key=lambda entry: entry[0]):
+            items[source.id] = await ensure_active_item(session, item_no=item_no,
+                item_name=f"{source.drawing_no_snapshot} · {source.description_snapshot}"[:128],
+                specification=f"{source.material_snapshot[:56]} / {source.drawing_revision_snapshot[:24]} / {item_no}",
+                unit_code=code, user=user)
+        for index, value in enumerate(body.lines, 1):
+            source = lines[value.order_line_id]
+            item = items[source.id]
+            drawings = []
+            for binding in await quotes.files(session, source.quotation_line_id):
+                original, content = await files.read_content(session, binding.attachment_id, user=user)
+                ticket = await files.upload_bytes(scene_code=DRAWING_SCENE, file_name=original.original_file_name,
+                    content_type=original.content_type, content=content, user=user)
+                drawings.append(UUID(str(ticket["id"])))
+            products.append(WorkOrderCreate(org_id=order.org_id, work_order_no=f"{number}-{index:03}",
+                product_item_id=item.id, planned_quantity=value.quantity, publish=False,
+                processing_type_code=value.processing_type_code, operations=routes[source.id],
+                due_at=datetime.combine(source.due_date, time(23, 59), ZoneInfo("Asia/Shanghai")),
+                drawing_attachment_ids=drawings, drawing_revision_label=source.drawing_revision_snapshot,
+                material_name_snapshot=source.material_snapshot.strip() or None,
+                note=f"客户订单 {order.order_no}；图号 {source.drawing_no_snapshot}；加工材料 {source.material_snapshot}；来源 {source.quote_no_snapshot} R{source.quotation_revision_snapshot}"))
+        created = await production.create_production_in_session(session, ProductionOrderCreate(
+            org_id=order.org_id, production_order_no=number, project_name=order.customer_po_no or order.order_no,
+            customer_id=order.customer_id, products=products, note=f"来源客户订单 {order.order_no}"), user,
+            source_order_id=order.id, source_line_ids=[value.order_line_id for value in body.lines])
+        batch = Batch(org_id=order.org_id, order_id=order.id, production_order_id=UUID(created["id"]),
+            production_order_no_snapshot=number, idempotency_key=body.idempotency_key, request_hash=request_hash(body),
+            created_by=user.user_id, updated_by=user.user_id)
+        repo.add(session, batch)
+        await session.flush()
+        for value, work_id in zip(body.lines, created["work_order_ids"], strict=True):
+            repo.add(session, Allocation(org_id=order.org_id, production_id=batch.id, order_line_id=value.order_line_id,
+                work_order_id=UUID(work_id), quantity=value.quantity, created_by=user.user_id, updated_by=user.user_id))
+        action = "审核通过后自动生成" if automatic else "生成"
+        repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="release",
+            note=f"{action}生产工单 {number}，共 {len(products)} 项货品", created_by=user.user_id))
 
     async def cancel(self, identifier, body, user):
         require(user, "mes:sales_order:list", "mes:sales_order:manage")

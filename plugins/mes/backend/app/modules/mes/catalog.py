@@ -3,6 +3,8 @@
 from app.framework.catalog import MenuDef, MiniappMenuDef, PermissionDef
 from app.framework.menu_composition import MenuComposition
 
+HIDDEN_NAVIGATION_DIRECTORIES = ("MesExtensions",)
+
 # 组合制造导航；其他消费者需要保留的共享视图由其自身声明。
 MENU_COMPOSITIONS = [MenuComposition(
     plugin_key="mes", source_key="Inventory", target_key="MesWarehouse",
@@ -91,10 +93,12 @@ MENU_GROUPS = {
 _PAGE_PARENTS = {key: group for group, keys in MENU_GROUPS.items() for key in keys}
 
 
-def _menu(key: str, name: str, path: str, component: str, icon: str, permission_key: str, sort_no: int, domain: str | None = None, *, single_tag: bool = False) -> MenuDef:
-    meta: dict[str, str | int] = {"mes_domain": domain} if domain else {}
-    if single_tag:
-        meta["dynamicLevel"] = 1
+def _menu(key: str, name: str, path: str, component: str, icon: str, permission_key: str, sort_no: int, domain: str | None = None, *, reuse_on_query_change: bool = False) -> MenuDef:
+    meta: dict[str, str | int | bool] = {"dynamicLevel": 1}
+    if domain:
+        meta["mes_domain"] = domain
+    if reuse_on_query_change:
+        meta["reuseOnQueryChange"] = True
     return MenuDef(
         key,
         name,
@@ -105,7 +109,7 @@ def _menu(key: str, name: str, path: str, component: str, icon: str, permission_
         icon,
         permission_key,
         sort_no,
-        flex_form={"route": {"meta": meta}} if meta else {},
+        flex_form={"route": {"meta": meta}},
         previous_parent_keys=_PREVIOUS_PARENTS + (("MesProduction",) if key == "MesProcessTemplates" else ("MesExtensions",) if key == "MesQuality" else ()),
         previous_names=("MES 工作台",) if key == "MesDashboard" else ("有限产能排程",) if key == "MesScheduling" else ("工序模板",) if key == "MesProcessTemplates" else ("质量管理",) if key == "MesQuality" else (),
         is_visible=key != "MesInventory",
@@ -118,9 +122,9 @@ MENUS = [
     MenuDef("MesReporting", "执行与报工", "directory", path="/mes/reporting-center", icon="ri:edit-box-line", sort_no=4, previous_sort_nos=(3,)),
     MenuDef("MesDelivery", "出货与对账", "directory", path="/mes/delivery", icon="ri:truck-line", sort_no=5, previous_sort_nos=(4,)),
     MenuDef("MesExtensions", "制造扩展", "directory", path="/mes/extensions", icon="ri:apps-2-line", sort_no=8, previous_sort_nos=(6, 7)),
-    _menu("MesQuoting", "加工询价", "/mes/quoting", "mes/quoting/index", "ri:calculator-line", "mes:quote:list", 1),
+    _menu("MesQuoting", "加工询价", "/mes/quoting", "mes/quoting/index", "ri:calculator-line", "mes:quote:list", 1, reuse_on_query_change=True),
     _menu("MesDashboard", "交付驾驶舱", "/mes/dashboard", "mes/dashboard/index", "ri:dashboard-3-line", "mes:dashboard:view", 1),
-    _menu("MesQuotations", "询价报价", "/mes/quotations", "mes/quotations/index", "ri:file-paper-2-line", "mes:quotation:list", 1, single_tag=True),
+    _menu("MesQuotations", "询价报价", "/mes/quotations", "mes/quotations/index", "ri:file-paper-2-line", "mes:quotation:list", 1),
     _menu("MesSalesOrders", "客户订单", "/mes/sales-orders", "mes/sales-orders/index", "ri:shopping-bag-3-line", "mes:sales_order:list", 2),
     _menu("MesWorkOrders", "生产工单", "/mes/work-orders", "mes/work-orders/index", "ri:file-list-3-line", "mes:work_order:list", 2),
     _menu("MesRepairOrders", "返修工单", "/mes/repair-orders", "mes/repair-orders/index", "ri:tools-line", "mes:work_order:list", 3),
@@ -133,7 +137,7 @@ MENUS = [
     _menu("MesProductionReports", "现场报工台账", "/mes/production-reports", "mes/production-reports/index", "ri:edit-2-line", "mes:production_report:list", 9),
     _menu("MesManualReporting", "手动报工", "/mes/reporting", "mes/reporting/index", "ri:edit-box-line", "mes:production_report:create", 8),
     _menu("MesReportChanges", "报工变更 / 审批", "/mes/report-changes", "mes/report-changes/index", "ri:git-pull-request-line", "mes:production_report:change:list", 10),
-    _menu("MesShipments", "出货单", "/mes/shipments", "mes/shipments/index", "ri:truck-line", "mes:shipment:list", 11, single_tag=True),
+    _menu("MesShipments", "出货单", "/mes/shipments", "mes/shipments/index", "ri:truck-line", "mes:shipment:list", 11),
     _menu("MesReconciliations", "对账单", "/mes/reconciliations", "mes/reconciliations/index", "ri:bill-line", "mes:reconciliation:list", 12),
     _menu("MesProductProcess", "产品与工艺版本", "/mes/product-process", "mes/capability/index", "ri:git-branch-line", "mes:operation_task:manage", 13, "product_process"),
     _menu("MesQuality", "工序检验", "/mes/quality", "mes/quality/index", "ri:verified-badge-line", "mes:quality:list", 11),

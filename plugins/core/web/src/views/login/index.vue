@@ -53,7 +53,7 @@ const qrStatus = ref("pending");
 const qrExpiresIn = ref(0);
 let qrPollTimer: ReturnType<typeof setInterval> | null = null;
 const qrStatusText = computed(() => {
-  if (qrStatus.value === "scanned") return "已扫码，请在教育小程序确认";
+  if (qrStatus.value === "scanned") return "已扫码，请在微信中确认";
   if (qrStatus.value === "confirmed" || qrExchanging.value) return "已确认，正在登录…";
   if (qrStatus.value === "cancelled") return "已取消本次登录";
   if (qrStatus.value === "expired") return "二维码已过期";
@@ -61,6 +61,7 @@ const qrStatusText = computed(() => {
 });
 const ruleFormRef = ref<FormInstance>();
 const content = ref(defaultLoginContent);
+const hasLoginWordmark = Boolean(__PRODUCT_BRANDING__.login.logo);
 const logoFailed = ref(false);
 const fallbackLogoFailed = ref(false);
 const displayedLogo = computed(() =>
@@ -229,6 +230,7 @@ onBeforeUnmount(stopQrPolling);
             <img
               v-if="!fallbackLogoFailed"
               class="school-logo"
+              :class="{ 'login-wordmark': hasLoginWordmark && !logoFailed }"
               :src="loginAssetUrl(displayedLogo)"
               :alt="`${content.schoolName}标识`"
               @error="onLogoError"
@@ -241,7 +243,7 @@ onBeforeUnmount(stopQrPolling);
           <div class="login-promise">
             <p>&nbsp; &nbsp; {{ content.tagline }}</p>
           </div>
-          <ol class="login-steps">
+          <ol v-if="content.steps.length" class="login-steps">
             <li v-for="(step, index) in content.steps" :key="index">
               <span class="step-icon"
                 ><IconifyIconOffline
@@ -276,7 +278,14 @@ onBeforeUnmount(stopQrPolling);
       </aside>
       <section class="login-panel" aria-labelledby="login-title">
         <div class="login-form">
-          <header class="login-heading">
+          <header class="login-heading" :class="{ 'login-heading-branded': hasLoginWordmark && !fallbackLogoFailed }">
+            <img
+              v-if="hasLoginWordmark && !fallbackLogoFailed"
+              class="login-wordmark login-compact-wordmark"
+              :src="loginAssetUrl(displayedLogo)"
+              :alt="`${content.schoolName}标识`"
+              @error="onLogoError"
+            />
             <h1 id="login-title">{{ content.welcomeTitle }}</h1>
             <p>{{ content.loginSubtitle }}</p>
           </header>

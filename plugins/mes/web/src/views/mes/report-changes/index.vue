@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { onMounted, ref } from "vue";
 import { ElMessageBox } from "element-plus";
@@ -109,7 +110,7 @@ onMounted(load);
       从“现场报工台账”发起更正或冲销，复用底座审批任务办理。已驳回或撤回的申请需从原报工重新提交。
     </p>
     <el-card shadow="never"
-      ><el-form inline @submit.prevent="search"
+      ><el-form inline class="erp-query-form" @submit.prevent="search"
         ><el-form-item label="报工单号"
           ><el-input
             v-model="keyword"
@@ -162,7 +163,8 @@ onMounted(load);
           ><template #default="{ row }">{{
             formatMesDate(row.created_at)
           }}</template></el-table-column
-        ><el-table-column label="操作" min-width="190" fixed="right"
+        ><RecordTimeColumns hide-created />
+        <el-table-column label="操作" min-width="190" fixed="right"
           ><template #default="{ row }"
             ><el-button
               v-if="hasPerms('mes:production_report:list')"

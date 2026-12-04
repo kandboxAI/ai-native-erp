@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import { actionMessage } from "@/utils/message";
 import QuotationImports from "./QuotationImports.vue";
 import CncAdoptionPanel from "./CncAdoptionPanel.vue";
@@ -9,7 +10,7 @@ import {
   hasApprovalPriceChanges,
   originalLine,
 } from "./approval";
-import { matchesDrawing, pageItems, fillHistoricalPrices } from "./lines";
+import { matchesDrawing, pageItems, fillHistoricalPrices, fillHistoricalRoutes, canReuseHistoricalRoute, selectHistoricalRoute } from "./lines";
 import ActionButton from "@/components/ActionButton/index.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import {
@@ -152,6 +153,7 @@ const statusTypes: Record<string, "info" | "warning" | "primary" | "success"> =
     quoted: "success",
   };
 const actionLabels: Record<string, string> = {
+  reuse_route: "沿用历史工艺",
   save: "保存需求",
   engineering: "工程报价",
   submit: "提交工程",
@@ -274,8 +276,10 @@ async function loadPage() {
       draft.value = result;
       reviewOriginal.value = JSON.parse(JSON.stringify(result));
       mode.value = String(route.query.mode || "view");
-      if (mode.value === "engineering" && hasPerms("mes:quotation:price"))
+      if (mode.value === "engineering" && hasPerms("mes:quotation:price")) {
         fillHistoricalPrices(result);
+        fillHistoricalRoutes(result);
+      }
       if (mode.value === "sales" && hasPerms("mes:quotation:manage"))
         await loadCustomers(result.org_id);
     } else {
@@ -607,11 +611,11 @@ async function exportQuote(zip = false) {
           >生成客户订单</el-button
         >
         <el-button v-if="draft" @click="run(back)">返回列表</el-button>
-        <el-button
+        <ActionButton
           v-else-if="hasPerms('mes:quotation:manage')"
-          type="primary"
+          intent="create"
           @click="router.push({ path: '/mes/quotations', query: { new: '1' } })"
-          >新建询价</el-button
+          >新建询价</ActionButton
         >
         <el-button
           v-if="
@@ -715,7 +719,8 @@ async function exportQuote(zip = false) {
                 >{{ row.customer_order_count || 0 }} 张订单</el-button
               ></template
             ></el-table-column
-          ><el-table-column label="操作" min-width="260"
+          ><RecordTimeColumns />
+          <el-table-column label="操作" min-width="260"
             ><template #default="{ row }"
               ><el-button link @click="show(row as Quote)">查看</el-button
               ><el-button
@@ -879,7 +884,7 @@ async function exportQuote(zip = false) {
         </p>
         <el-form
           inline
-          class="quotation-line-search"
+          class="quotation-line-search erp-query-form"
           @submit.prevent="linePage = 1"
         >
           <el-form-item label="图号"
@@ -909,7 +914,7 @@ async function exportQuote(zip = false) {
             ></el-form-item
           >
         </el-form>
-        <div v-if="canCnc" class="quotation-detail-selection">
+        <div v-if="canCnc" class="quotation-detail-selection erp-query-form">
           <el-button link type="primary" @click="selectAllDetail"
             >选择全部匹配项（{{ filteredLines.length }}）</el-button
           >
@@ -1011,8 +1016,29 @@ async function exportQuote(zip = false) {
               ><el-input
                 v-model="row.quoted_material"
                 :disabled="!price"
+                @change="!canReuseHistoricalRoute(row as QuoteLine) && selectHistoricalRoute(row as QuoteLine, false)"
                 maxlength="128" /></template
           ></el-table-column>
+          <el-table-column v-if="!business" label="工艺路线" min-width="205">
+            <template #default="{ row }">
+              <el-tag v-if="row.adopted_cnc_quote_id" size="small" type="success">已采用工艺路线</el-tag>
+              <template v-else-if="price && row.historical_route">
+                <el-checkbox
+                  :model-value="!!row.historical_route_line_id"
+                  :disabled="!canReuseHistoricalRoute(row as QuoteLine)"
+                  @change="selectHistoricalRoute(row as QuoteLine, !!$event)"
+                >沿用历史工艺</el-checkbox>
+                <div class="quotation-muted">
+                  {{ row.historical_route.quote_no }} · R{{ row.historical_route.revision }}
+                </div>
+                <el-tooltip :content="row.historical_route.operation_names.join(' → ')" placement="top">
+                  <span>{{ row.historical_route.operation_names.length }} 道工序</span>
+                </el-tooltip>
+                <div v-if="!canReuseHistoricalRoute(row as QuoteLine)" class="quotation-muted">采用材料有差异</div>
+              </template>
+              <span v-else>待配置</span>
+            </template>
+          </el-table-column>
           <el-table-column
             v-if="!business"
             :label="`单价（${draft.currency}，未税）`"
@@ -1031,8 +1057,6 @@ async function exportQuote(zip = false) {
                   "未报价"
                 }}
                 {{ draft.currency }} </small
-              ><small v-if="row.adopted_cnc_quote_id"
-                >已采用核价依据</small
               ></template
             ></el-table-column
           >
@@ -1299,7 +1323,7 @@ async function exportQuote(zip = false) {
 }
 
 .quotation-line-search {
-  margin: 16px 0;
+  margin-top: 16px;
 }
 
 .quotation-detail-selection {
@@ -1307,7 +1331,6 @@ async function exportQuote(zip = false) {
   flex-wrap: wrap;
   gap: 12px;
   align-items: center;
-  margin-bottom: 16px;
 }
 
 .quotation-line-search .el-input {

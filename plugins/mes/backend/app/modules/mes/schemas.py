@@ -149,6 +149,7 @@ class WorkOrderCreate(BaseModel):
 class WorkOrderUpdate(WorkOrderCreate):
     version_no: int = Field(ge=1)
     publish: bool = False
+    refresh_equipment_requirements: bool = False
 
 
 class WorkOrderCommand(BaseModel):
@@ -258,6 +259,7 @@ class ProductionExecutionEventItem(BaseModel):
 
 class ProductionTaskItem(BaseModel):
     id: UUID
+    created_at: datetime | None = None
     work_order_id: UUID | None = None
     work_order_status_code: str | None = None
     org_id: UUID | None = None
@@ -400,6 +402,7 @@ class ProductionReportItem(BaseModel):
     exception_type_code: str | None = None
     status_code: str
     reported_at: datetime
+    created_at: datetime | None = None
     source_code: str
     created_by: UUID
     operation_id: UUID | None = None

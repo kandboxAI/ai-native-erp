@@ -111,7 +111,7 @@ def _column_value(spec: QueryResource, field: str, value: Any) -> Any:
         annotation = spec.table_model.model_fields[field].annotation
         return TypeAdapter(annotation).validate_python(value)
     except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid value for {field}") from exc
+        raise HTTPException(status_code=422, detail=f"Invalid value for {field}") from exc
 
 
 def filter_condition(spec: QueryResource, item: QueryFilter, allowed: set[str]) -> ColumnElement[bool]:
@@ -120,17 +120,17 @@ def filter_condition(spec: QueryResource, item: QueryFilter, allowed: set[str]) 
     column = _column(spec, item.field)
     if item.op == "is_null":
         if not isinstance(item.value, bool):
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="is_null requires a boolean value")
+            raise HTTPException(status_code=422, detail="is_null requires a boolean value")
         return column.is_(None) if item.value else column.is_not(None)
     if item.op == "in":
         if not isinstance(item.value, list) or not 1 <= len(item.value) <= 100:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="in requires 1 to 100 values")
+            raise HTTPException(status_code=422, detail="in requires 1 to 100 values")
         return column.in_([_column_value(spec, item.field, value) for value in item.value])
     if item.op in {"like", "ilike"}:
         if not is_text_type(spec.table_model.__table__.columns[item.field].type):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="like requires a text field")
         if not isinstance(item.value, str) or len(item.value) > 128:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="like requires a short string")
+            raise HTTPException(status_code=422, detail="like requires a short string")
         return column.like(item.value) if item.op == "like" else column.ilike(item.value)
     value = _column_value(spec, item.field, item.value) if item.value is not None else None
     if item.op == "eq":
@@ -138,7 +138,7 @@ def filter_condition(spec: QueryResource, item: QueryFilter, allowed: set[str]) 
     if item.op == "neq":
         return column.is_not(None) if value is None else column != value
     if value is None:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{item.op} requires a value")
+        raise HTTPException(status_code=422, detail=f"{item.op} requires a value")
     if item.op == "gt":
         return column > value
     if item.op == "gte":

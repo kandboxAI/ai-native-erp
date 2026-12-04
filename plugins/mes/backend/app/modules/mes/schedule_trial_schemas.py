@@ -52,9 +52,9 @@ class TrialOperationRule(BaseModel):
                 or self.is_lunch_auto_allowed or self.supervision_key != "exclusive"):
             raise ValueError("人工/检验工序不使用机器装卸料或自动照看参数")
         if self.kind_key == "external":
-            if self.setup_minutes or not self.external_first_return_at or not self.inspection:
-                raise ValueError("委外须填写预计回厂时间及回厂检验；不占用本厂准备资源")
-            if self.external_remaining_return_at and self.external_remaining_return_at<=self.external_first_return_at:
+            if self.setup_minutes or not self.inspection:
+                raise ValueError("委外须填写回厂检验，不占用本厂准备资源")
+            if self.external_first_return_at and self.external_remaining_return_at and self.external_remaining_return_at<=self.external_first_return_at:
                 raise ValueError("剩余批量预计回厂须晚于首件回厂，且仍受首件检验放行约束")
         elif self.external_first_return_at or self.external_remaining_return_at:
             raise ValueError("只有委外工序填写外部回厂时间")

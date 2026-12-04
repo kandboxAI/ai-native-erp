@@ -67,12 +67,14 @@ function barKind(segment: PlanSegment, aggregate: boolean) {
 }
 
 export function personLabel(segment: PlanSegment) {
-  return segment.production_person_name || (segment.production_person_id ? "姓名未维护" : "—");
+  return segment.production_person_name || segment.person_no_snapshot ||
+    (segment.production_person_id ? "姓名未维护" : "—");
 }
 
 export function equipmentLabel(segment: PlanSegment) {
   return segment.equipment_name ||
     segment.equipment_name_snapshot?.match(/ · (.+)$/)?.[1] ||
+    segment.equipment_name_snapshot ||
     (segment.equipment_id ? "设备名称未维护" : "—");
 }
 

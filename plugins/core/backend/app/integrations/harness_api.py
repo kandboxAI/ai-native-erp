@@ -25,6 +25,8 @@ from .harness_value_policy import model_scalar
 
 router = APIRouter(prefix="/api/harness", tags=["harness-api"])
 logger = logging.getLogger(__name__)
+MAX_UPSTREAM_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_TOOL_RESPONSE_BYTES = 45_000
 
 
 def _log_failure(request, user, method, path, stage, reason, status, operation=None):
@@ -87,6 +89,16 @@ def _unavailable_response(reason):
     # 只发布固定的诊断编码，不透传上游异常、凭据或业务信息。
     return JSONResponse(status_code=404, content=success_response({
         "status": 404, "ok": False, "error_code": reason,
+    }), headers={"Cache-Control": "no-store"})
+
+
+def _response_limit_failure(request, user, method, path, reason, operation):
+    _log_failure(request, user, method, path, "response", reason, 413, operation)
+    return JSONResponse(status_code=413, content=success_response({
+        "status": 413,
+        "ok": False,
+        "error_code": reason,
+        "message": "接口结果超过容量限制。请按接口契约分页、缩小查询范围，或使用摘要接口。",
     }), headers={"Cache-Control": "no-store"})
 
 
@@ -202,9 +214,8 @@ async def call_erp_api(
     status = response.status_code
     visible: dict[str, Any] = {"status": status, "ok": 200 <= status < 300}
     if is_read and visible["ok"]:
-        if len(response.content) > 2 * 1024 * 1024:
-            return JSONResponse(status_code=413, content=success_response({"status": 413, "ok": False,
-                "message": "接口结果过大，请分页或缩小查询范围"}))
+        if len(response.content) > MAX_UPSTREAM_RESPONSE_BYTES:
+            return _response_limit_failure(request, current_user, payload.method, path, "upstream_response_too_large", operation)
         try:
             source = response.json()
         except ValueError:
@@ -218,8 +229,7 @@ async def call_erp_api(
                     counts: dict[str, int] = {}
                     projected = operation.projection.apply(source.get("data"), model_scalar, counts=counts)
                 except ProjectionError:
-                    return JSONResponse(status_code=413, content=success_response({"status": 413, "ok": False,
-                        "message": "接口结果超过容量限制，请分页或缩小查询范围"}))
+                    return _response_limit_failure(request, current_user, payload.method, path, "response_projection_limit", operation)
             else:
                 projected = project_read(payload.method, path, payload.body, source.get("data"), request.app.routes)
             valid_null = operation is not None and operation.projection is not None \
@@ -251,9 +261,8 @@ async def call_erp_api(
             else:
                 visible["data"] = created
     content = success_response(visible)
-    if len(json.dumps(content, ensure_ascii=False).encode("utf-8")) > 45000:
-        visible = {"status": 413, "ok": False, "message": "接口结果过大，请分页或缩小查询范围"}
-        content = success_response(visible)
+    if len(json.dumps(content, ensure_ascii=False).encode("utf-8")) > MAX_TOOL_RESPONSE_BYTES:
+        return _response_limit_failure(request, current_user, payload.method, path, "tool_response_too_large", operation)
     if visible["status"] >= 400:
         _log_failure(request, current_user, payload.method, path,
                      "business" if status >= 400 else "response",

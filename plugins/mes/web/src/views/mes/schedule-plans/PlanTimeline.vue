@@ -24,6 +24,7 @@ const props = defineProps<{
   operations: PlanDetail["operations"];
   completions: PlanDetail["result"]["completions"];
   search: string;
+  focusAt?: string;
 }>();
 
 const view = ref<TimelineView>("order");
@@ -119,6 +120,14 @@ watch(
   () => {
     anchor.value = undefined;
   },
+);
+watch(
+  () => props.focusAt,
+  (at) => {
+    anchor.value = at ? new Date(at).setMinutes(0, 0, 0) : undefined;
+    range.value = at ? "detail" : "work";
+  },
+  { immediate: true },
 );
 
 function stageName(bar: Bar) {

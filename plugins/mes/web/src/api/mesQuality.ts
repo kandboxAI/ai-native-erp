@@ -20,6 +20,8 @@ export type QualityInspection = {
 export type QualityTask = Pick<
   MesTask,
   | "id"
+  | "created_at"
+  | "updated_at"
   | "org_id"
   | "work_order_id"
   | "work_order_no"

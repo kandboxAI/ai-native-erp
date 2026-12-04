@@ -309,7 +309,7 @@ async function submit() {
       :closable="false"
       show-icon
     />
-    <el-form inline class="cnc-search" @submit.prevent="page = 1">
+    <el-form inline class="cnc-search erp-query-form" @submit.prevent="page = 1">
       <el-form-item label="图号"
         ><el-input
           v-model="keyword"
@@ -337,7 +337,7 @@ async function submit() {
         ><el-button @click="reset">重置</el-button></el-form-item
       >
     </el-form>
-    <div v-if="editable" class="cnc-selection">
+    <div v-if="editable" class="cnc-selection erp-query-form">
       <span
         >已选 {{ selectedIds.length }} 项<span class="cnc-muted"
           >（跨页保留）</span
@@ -665,7 +665,7 @@ async function submit() {
 }
 
 .cnc-search {
-  margin: 16px 0;
+  margin-top: 16px;
 }
 
 .cnc-search .el-input {
@@ -681,7 +681,6 @@ async function submit() {
   flex-wrap: wrap;
   gap: 12px;
   align-items: center;
-  margin-bottom: 16px;
   font-size: 13px;
 }
 
