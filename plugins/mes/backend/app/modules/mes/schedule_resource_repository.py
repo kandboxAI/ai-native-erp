@@ -1,5 +1,5 @@
 """MES资源维护查询；人员名称仅供授权人员维护，不发布联系方式或AI上下文。"""
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from app.auth.scope_filters import scoped_conditions
 from app.modules.masterdata.models import MdParty, MdPerson
 from .archive_models import MesEquipment, MesProcess
@@ -34,6 +34,36 @@ class ResourceRepository:
         count = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
         result = await session.execute(statement.order_by(model.updated_at.desc(), model.id).offset((query.page - 1) * query.page_size).limit(query.page_size))
         return (result.all() if model is MesProductionPerson else result.scalars().all()), count
+
+    async def calendar_page(self, session, query, user, permission):
+        calendar = MesResourceCalendar
+        if query.resource_kind == "person":
+            resource, resource_id = MesProductionPerson, calendar.production_person_id
+            name, number = MdPerson.full_name, resource.person_no
+        else:
+            resource, resource_id = MesEquipment, calendar.equipment_id
+            name, number = resource.equipment_name, resource.equipment_no
+
+        statement = select(calendar, name, number).select_from(calendar).outerjoin(resource, and_(
+            resource.id == resource_id, resource.org_id == calendar.org_id,
+            *scoped_conditions(resource, user, permission),
+        ))
+        if query.resource_kind == "person":
+            statement = statement.outerjoin(MdParty, and_(MdParty.id == resource.party_id, MdParty.deleted_at.is_(None)))
+            statement = statement.outerjoin(MdPerson, and_(MdPerson.party_id == MdParty.id, MdPerson.deleted_at.is_(None)))
+
+        conditions = [resource_id.is_not(None), *scoped_conditions(calendar, user, permission)]
+        if query.org_id:
+            conditions.append(calendar.org_id == query.org_id)
+        if keyword := (query.keyword or "").strip():
+            conditions.append(calendar.calendar_name.icontains(keyword, autoescape=True))
+        if keyword := (query.resource_keyword or "").strip():
+            conditions.append(or_(name.icontains(keyword, autoescape=True), number.icontains(keyword, autoescape=True)))
+        statement = statement.where(*conditions)
+        count = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
+        rows = (await session.execute(statement.order_by(calendar.updated_at.desc(), calendar.id)
+            .offset((query.page - 1) * query.page_size).limit(query.page_size))).all()
+        return rows, count
 
     async def qualifications(self, session, person, user, permission):
         return (await session.execute(select(MesPersonProcess, MesProcess.process_name).join(MesProcess,

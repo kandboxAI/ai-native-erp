@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { ElMessageBox } from "element-plus";
@@ -174,7 +175,7 @@ onBeforeUnmount(() => {
       检验当前整道工序的报工结果；不合格退回原工序返工，重新结束执行后复检。
     </p>
     <el-card shadow="never">
-      <el-form inline @submit.prevent="search">
+      <el-form inline class="erp-query-form" @submit.prevent="search">
         <el-form-item label="搜索"
           ><el-input
             v-model="filters.keyword"
@@ -235,6 +236,7 @@ onBeforeUnmount(() => {
             }}</el-tag></template
           ></el-table-column
         >
+        <RecordTimeColumns />
         <el-table-column label="操作" width="140" fixed="right"
           ><template #default="{ row }"
             ><el-button

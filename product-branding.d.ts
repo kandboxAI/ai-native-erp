@@ -6,6 +6,7 @@ export interface ProductBranding {
   assistant_name: string;
   description: string;
   logo: string;
+  sidebar_logo_style: "standard" | "wordmark";
   header_logo: string;
   fallback_logo: string;
   favicon: string;
@@ -17,6 +18,7 @@ export interface ProductBranding {
     welcome_title: string;
     subtitle: string;
     tagline: string;
+    logo: string;
     background: string;
     background_alt: string;
     ai_note: string;

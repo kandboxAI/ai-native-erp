@@ -1,10 +1,10 @@
 import { defineStore } from "pinia";
+import { matchesRouteTag, usesSingleRouteTag } from "../../router/routeTag";
 import {
   type multiType,
   type positionType,
   store,
   isUrl,
-  isEqual,
   isNumber,
   isBoolean,
   getConfig,
@@ -22,7 +22,7 @@ export const useMultiTagsStore = defineStore("pure-multiTags", {
     )?.multiTagsCache
       ? storageLocal().getItem<StorageConfigs>(
           `${responsiveStorageNameSpace()}tags`
-        )
+        ) ?? []
       : ([
           ...routerArrays,
           ...usePermissionStoreHook().flatteningRoutes.filter(
@@ -80,40 +80,20 @@ export const useMultiTagsStore = defineStore("pure-multiTags", {
             if (isBoolean(tagVal?.meta?.showLink) && !tagVal?.meta?.showLink)
               return;
             const tagPath = tagVal.path;
-            if (tagVal.meta?.dynamicLevel === 1) {
+            if (usesSingleRouteTag(tagVal.meta)) {
               const first = this.multiTags.findIndex(tag => tag.path === tagPath);
               if (first !== -1) {
                 // 保留页签位置，并用最新地址替换该菜单的列表/详情页签。
+                const fixed = this.multiTags.find(tag => tag.path === tagPath && tag.meta?.fixedTag);
                 this.multiTags = this.multiTags.filter(
                   (tag, index) => tag.path !== tagPath || index === first
                 );
-                this.multiTags[first] = tagVal;
+                this.multiTags[first] = fixed ?? tagVal;
                 this.tagsCache(this.multiTags);
                 return;
               }
             }
-            if (tagVal.meta?.reuseOnQueryChange) {
-              const fixed = this.multiTags.find(
-                tag => tag.path === tagPath && tag.meta?.fixedTag
-              );
-              if (fixed) {
-                // 清理旧版本按页内查询参数产生的重复标签，保留固定入口。
-                this.multiTags = this.multiTags.filter(
-                  tag => tag.path !== tagPath || tag === fixed
-                );
-                this.tagsCache(this.multiTags);
-                return;
-              }
-            }
-            const tagHasExits = this.multiTags.some(tag => {
-              return (
-                tag.path === tagPath &&
-                isEqual(tag?.query ?? {}, tagVal?.query ?? {}) &&
-                isEqual(tag?.params ?? {}, tagVal?.params ?? {})
-              );
-            });
-
-            if (tagHasExits) return;
+            if (this.multiTags.some(tag => matchesRouteTag(tag, tagVal))) return;
 
             // 动态路由可打开的最大数量
             const dynamicLevel = tagVal?.meta?.dynamicLevel ?? -1;

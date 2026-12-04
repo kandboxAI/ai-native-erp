@@ -25,7 +25,7 @@ class ArchiveRepository:
     async def matching_processes(self, session, org_id, user, permission):
         """核价/生产动作选用契约；仅返回工艺匹配字段，不读取备注、定价和人员。"""
         from app.core.exceptions import AppException
-        if permission not in {"mes:work_order:create", "mes:quote:analyze", "mes:quote:manage", "mes:quote:list", "mes:quote:rules"} or permission not in user.permissions:
+        if permission not in {"mes:work_order:create", "mes:quotation:price", "mes:quote:analyze", "mes:quote:manage", "mes:quote:list", "mes:quote:rules"} or permission not in user.permissions:
             raise AppException("缺少工艺匹配权限", 403)
         fields = (MesProcess.id, MesProcess.process_no, MesProcess.process_name,
             MesProcess.processing_type_code, MesProcess.is_quality_required)

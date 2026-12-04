@@ -20,6 +20,7 @@ def task_item(task, order):
         work_order_status_code=order.status_code, product_item_no=order.product_item_no_snapshot, product_item_name=order.product_item_name_snapshot,
         operation_no=task.operation_no, operation_name=task.operation_name_snapshot, status_code=task.status_code,
         status_label=STATUS_LABELS.get(task.status_code, task.status_code), version_no=task.version_no, unit_name=order.unit_code,
+        created_at=task.created_at, updated_at=task.updated_at,
         planned_quantity=float(task.planned_quantity), good_quantity=float(task.good_quantity), scrap_quantity=float(task.scrap_quantity), rework_quantity=float(task.rework_quantity))
 
 

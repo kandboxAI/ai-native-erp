@@ -6,6 +6,8 @@ from pydantic import Field, model_validator
 from app.db.pagination import PageParams
 from .quotation_schemas import StrictBody, Quantity, Money
 
+PRODUCTION_BATCH_LIMIT = 100
+
 
 class SalesOrderQuery(PageParams):
     status_code: Literal["confirmed", "approved", "cancelled"] | None = None
@@ -56,7 +58,7 @@ class SalesReleaseBody(StrictBody):
     version_no: int = Field(ge=1)
     idempotency_key: str = Field(min_length=16, max_length=128)
     is_unit_confirmed: bool = Field(default=False, deprecated=True, description="兼容旧客户端；服务端按真实单位校验，不作为放行依据")
-    lines: list[SalesReleaseLine] = Field(min_length=1, max_length=100)
+    lines: list[SalesReleaseLine] = Field(min_length=1, max_length=PRODUCTION_BATCH_LIMIT)
 
     @model_validator(mode="after")
     def unique_lines(self):
@@ -67,6 +69,7 @@ class SalesReleaseBody(StrictBody):
 
 class SalesOrderApproval(StrictBody):
     version_no: int = Field(ge=1)
+    is_auto_generate: bool = False
 
 
 class SalesOrderCommand(StrictBody):

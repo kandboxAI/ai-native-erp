@@ -6,6 +6,9 @@ import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import ts from "typescript";
 import * as vue from "vue";
+import { parse } from "vue/compiler-sfc";
+import { createMemoryHistory, createRouter } from "vue-router";
+import { isEqual } from "@pureadmin/utils";
 
 const exports = {};
 runInNewContext(ts.transpileModule(
@@ -14,6 +17,121 @@ runInNewContext(ts.transpileModule(
 ).outputText, { exports });
 const menu = (key, extra = {}) => ({ id: key, menu_key: key, menu_name: key,
   menu_type_code: "menu", path: `/${key}`, component: "system/users/index", ...extra });
+const routeTags = {};
+runInNewContext(ts.transpileModule(
+  readFileSync(new URL("../src/router/routeTag.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+).outputText, { exports: routeTags, require: () => ({ isEqual }) });
+const routeViewKey = {};
+runInNewContext(ts.transpileModule(
+  readFileSync(new URL("../src/router/routeViewKey.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+).outputText, { exports: routeViewKey });
+
+test("桌面版发布清单保留历史版本及更新日志，并过滤无效链接", () => {
+  const downloads = {};
+  runInNewContext(ts.transpileModule(
+    readFileSync(new URL("../src/views/about/clientDownloads.ts", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+  ).outputText, { exports: downloads, URL });
+  const items = downloads.parseAssistantReleases({ releases: [
+    { version: "2.0.0", released_at: "2026-12-01", notes: ["修复下载显示"], downloads: {
+      win_x64: "downloads/mes-erp-2.exe",
+      mac_arm64: "https://example.test/desktop.dmg",
+      mac_x64: "//example.test/unsafe.dmg"
+    } },
+    { version: "1.0.0", downloads: {
+      win_x64: "/old-releases/mes-erp-1.exe",
+      mac_arm64: "https://user@example.test/desktop.dmg",
+      mac_x64: "/\\example.test/unsafe.dmg"
+    } },
+    { version: " 2.0.0 ", downloads: { win_x64: "/duplicate.exe" } }
+  ] }, "/mes/");
+  assert.deepEqual(Array.from(items, item => item.version), ["2.0.0", "1.0.0"]);
+  assert.equal(items[0].released_at, "2026-12-01");
+  assert.deepEqual(Array.from(items[0].notes), ["修复下载显示"]);
+  assert.deepEqual(Object.entries(items[0].downloads), [
+    ["mac_arm64", "https://example.test/desktop.dmg"],
+    ["win_x64", "/mes/downloads/mes-erp-2.exe"]
+  ]);
+  assert.deepEqual(Object.entries(items[1].downloads), [
+    ["win_x64", "/old-releases/mes-erp-1.exe"]
+  ]);
+  assert.equal(downloads.parseAssistantReleases(undefined, "/").length, 0);
+});
+
+test("工作台提问和继续会话进入智能体，返回管理时恢复原地址", async () => {
+  const navigation = {};
+  const session = { userId: "planner" };
+  runInNewContext(ts.transpileModule(
+    readFileSync(new URL("../src/utils/desktopAssistant.ts", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS } }
+  ).outputText, {
+    exports: navigation,
+    require: () => ({ getToken: () => session }),
+    window: { erpDesktop: {} }
+  });
+  const component = {};
+  const sourcePath = "/workbench?tab=favorites#tools";
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: "/workbench", component },
+    { path: navigation.desktopAssistantPath, component }
+  ] });
+  await router.push(sourcePath);
+
+  const { descriptor } = parse(readFileSync(
+    new URL("../src/views/workbench/index.vue", import.meta.url), "utf8"
+  ));
+  const actions = ts.createSourceFile("workbench.ts", descriptor.scriptSetup.content,
+    ts.ScriptTarget.Latest, true).statements.filter(node => ts.isFunctionDeclaration(node) &&
+      ["submitDesktopPrompt", "resumeDesktopConversation"].includes(node.name?.text)
+    ).map(node => node.getText()).join("\n");
+  const assistantPrompt = vue.ref("排程进度如何？");
+  const assistantContext = vue.ref({ title: "生产排程", subject_title: "工单" });
+  const actionsScope = {
+    router, assistantPrompt, assistantContext, isAgentRoute: vue.ref(false),
+    askDesktopAssistant: navigation.askDesktopAssistant,
+    continueDesktopAssistant: navigation.continueDesktopAssistant,
+    ElMessage: { error: message => assert.fail(message) }
+  };
+  runInNewContext(ts.transpileModule(actions, {}).outputText, actionsScope);
+
+  await actionsScope.submitDesktopPrompt(assistantPrompt.value);
+  assert.equal(router.currentRoute.value.path, navigation.desktopAssistantPath);
+  const requests = [];
+  let closes = 0;
+  const unregister = navigation.registerDesktopAssistant(
+    request => requests.push(request), async () => { closes++; }
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].prompt, "排程进度如何？");
+  assert.equal(requests[0].context.subject_title, "工单");
+  assert.equal(assistantPrompt.value, "");
+  await navigation.returnToDesktopManagement(router);
+  assert.equal(closes, 1);
+  assert.equal(router.currentRoute.value.fullPath, sourcePath);
+  unregister();
+
+  await actionsScope.resumeDesktopConversation();
+  assert.equal(router.currentRoute.value.path, navigation.desktopAssistantPath);
+  const stop = navigation.registerDesktopAssistant(request => requests.push(request), async () => {});
+  assert.deepEqual(requests.map(request => request.kind), ["question", "recent"]);
+  stop();
+});
+
+test("同一加工工作台切换零件时复用页面，页签保留零件链接", async () => {
+  const [route] = exports.buildAsyncRoutes([menu("workbench", {
+    path: "/quoting",
+    flex_form: { route: { meta: { dynamicLevel: 1, reuseOnQueryChange: true } } },
+  })]);
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ ...route, component: {} }] });
+  await router.push("/quoting");
+  const initial = routeViewKey.resolveRouteViewKey(router.currentRoute.value);
+  await router.replace("/quoting?part_id=part-1");
+  const updated = router.currentRoute.value;
+  assert.equal(routeViewKey.resolveRouteViewKey(updated), initial);
+  assert.equal(routeTags.resolveRouteTag(updated, router.getRoutes()).query.part_id, "part-1");
+});
 
 test("路由配置缺省时使用 hash，显式配置保留模式和基路径", () => {
   const source = readFileSync(new URL("../src/router/utils.ts", import.meta.url), "utf8");
@@ -52,10 +170,11 @@ test("目录跳转只使用当前授权的可导航子页面", () => {
   assert.equal(row.children.length, 2);
 });
 
-test("单页签菜单替换同路径的旧列表和详情并保留最新地址", () => {
+test("单页签菜单在列表、详情、别名和返回时保留一个标签", async () => {
   const module = {};
   const dependencies = {
     pinia: { defineStore: (_, config) => config },
+    "../../router/routeTag": routeTags,
     "../utils": {
       isUrl: () => false,
       isBoolean: value => typeof value === "boolean",
@@ -83,6 +202,68 @@ test("单页签菜单替换同路径的旧列表和详情并保留最新地址",
   push(route);
   assert.equal(state.multiTags.length, 3);
   assert.equal(state.multiTags[1], route);
+
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { ...route, component: {}, alias: "/old-single" },
+    { path: "/other", name: "other", component: {}, meta: { title: "其他业务" } },
+  ] });
+  router.afterEach((to, _, failure) => {
+    const tag = !failure && routeTags.resolveRouteTag(to, router.getRoutes());
+    if (tag) push(tag);
+  });
+  await router.push("/single");
+  await router.push("/single?quote_id=234&mode=engineering");
+  await router.push("/single/?quote_id=235");
+  await router.push("/old-single?quote_id=236");
+  assert.equal(state.multiTags.length, 3);
+  assert.equal(state.multiTags[1].path, "/single");
+  assert.equal(state.multiTags[1].query.quote_id, "236");
+  await router.push("/other");
+  assert.equal(state.multiTags.length, 3);
+  const saved = state.multiTags[1];
+  await router.push({ name: saved.name, query: saved.query });
+  assert.equal(router.currentRoute.value.path, "/single");
+  assert.equal(router.currentRoute.value.query.quote_id, "236");
+  await router.push("/single");
+  await new Promise(resolve => {
+    const stop = router.afterEach(() => { stop(); resolve(); });
+    router.back();
+  });
+  assert.equal(state.multiTags.length, 3);
+  assert.equal(state.multiTags[1].query.quote_id, "236");
+});
+
+test("恢复缓存时合并同菜单列表和详情，保留独立标签并刷新授权路由", async () => {
+  const component = {};
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: "/quotes", name: "quotes", component, meta: { title: "询价", dynamicLevel: 1 } },
+    { path: "/reports", name: "reports", component, meta: { title: "报表" } },
+    { path: "/hidden", name: "hidden", component, meta: { title: "内部页面", showLink: false } },
+    { path: "/home", name: "home", component, meta: { title: "首页", fixedTag: true } },
+  ] });
+  const fixed = { path: "/home", name: "home", meta: { title: "首页", fixedTag: true } };
+  const resolve = ({ path, query }) =>
+    routeTags.resolveRouteTag(router.resolve({ path, query }), router.getRoutes());
+  const tags = routeTags.restoreRouteTags([fixed, fixed], [
+    { path: "/quotes", name: "old", query: {} },
+    { path: "/reports", query: { report: "1" } },
+    { path: "/quotes", query: { quote_id: "234", mode: "engineering" } },
+    { path: "/reports", query: { report: "2" } },
+    { path: "/reports", query: { report: "1" } },
+    { path: "/hidden" },
+    { path: "/home", query: { view: "old" } },
+  ], resolve);
+  assert.equal(tags.length, 4);
+  assert.equal(tags[0], fixed);
+  assert.equal(tags[1].name, "quotes");
+  assert.equal(tags[1].query.quote_id, "234");
+  assert.equal(tags[1].query.mode, "engineering");
+  await router.push("/reports?report=2");
+  const activeReport = routeTags.resolveRouteTag(router.currentRoute.value, router.getRoutes());
+  assert.equal(tags.filter(tag => routeTags.matchesRouteTag(tag, activeReport)).length, 1);
+  await router.push("/quotes");
+  const quoteList = routeTags.resolveRouteTag(router.currentRoute.value, router.getRoutes());
+  assert.equal(tags.filter(tag => routeTags.matchesRouteTag(tag, quoteList)).length, 1);
 });
 
 test("首项为顶级页面、单层或多层目录时均可初始化顶部导航", () => {

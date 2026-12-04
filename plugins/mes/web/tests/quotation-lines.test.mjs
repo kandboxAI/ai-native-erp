@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const ts = createRequire(
-  new URL("../../../../web/package.json", import.meta.url),
+  new URL("../../../core/web/package.json", import.meta.url),
 )("typescript");
 const exports = {};
 runInNewContext(
@@ -22,6 +22,22 @@ runInNewContext(
 );
 const { matchesDrawing, pageItems, canSelectAdoption, reviewAdoptions } =
   exports;
+
+test("engineering can keep or deselect a compatible route independently of the reference price", () => {
+  const historical_route = { quotation_line_id: "approved-line", quoted_material: "AL6082" };
+  const compatible = { quoted_material: "", unit_price: 18, historical_route };
+  const changed = { quoted_material: "钢", historical_route };
+  const adopted = { quoted_material: "AL6082", historical_route, adopted_cnc_quote_id: "current" };
+  exports.fillHistoricalRoutes({ status_code: "pending", lines: [compatible, changed, adopted] });
+  assert.equal(compatible.historical_route_line_id, "approved-line");
+  assert.equal(compatible.quoted_material, "AL6082");
+  assert.equal(compatible.unit_price, 18);
+  assert.equal(changed.historical_route_line_id, undefined);
+  assert.equal(adopted.historical_route_line_id, undefined);
+
+  exports.selectHistoricalRoute(compatible, false);
+  assert.equal(compatible.historical_route_line_id, undefined);
+});
 
 test("matching history fills only blank engineering prices and retains an auditable source", () => {
   const reference = {

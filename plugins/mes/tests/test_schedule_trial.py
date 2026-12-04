@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from app.core.exceptions import AppException
 from app.modules.mes import schedule_trial_service as module
 from app.modules.mes.schedule_trial_planning import build_problem, prepare, snapshot_key
-from app.modules.mes.schedule_trial_schemas import TrialScope, TrialSolve
+from app.modules.mes.schedule_trial_schemas import TrialOperationRule, TrialScope, TrialSolve
 from app.modules.mes.schedule_trial_service import service, run_solver
 from app.modules.mes import schedule_trial_planning as planning
 from app.modules.mes.schedule_limits import MAX_STAGES
@@ -72,6 +72,66 @@ def test_real_calendar_expansion_qualification_intersection_and_no_sensitive_sol
     assert task["people"][0]["auto"][0] == (0, 600)
     assert task["machines"][0]["work"][0] == (0, 600)
     assert not any(word in str(problem) for word in ("TEST-P", "测试设备", "姓名", "TEST-ONLY"))
+
+
+def test_outsourced_blank_cutting_and_manual_deburring_follow_confirmed_processes():
+    snapshot, request, _ = fixture()
+    manual_task = snapshot["tasks"][0]
+    manual_task.operation_name_snapshot = "去毛刺"
+    manual_task.sequence_no = 2
+    manual_process, inspection = snapshot["processes"]
+    manual_process.process_name, manual_process.process_no = "去毛刺", "FITTER"
+    manual_process.execution_kind_code, manual_process.is_equipment_required = "manual", False
+    cutting_process = NS(id=uuid4(), process_name="下料", processing_type_code="outsourced", version_no=1,
+                         execution_kind_code="external", is_equipment_required=False)
+    cutting_task = NS(**{**vars(manual_task), "id": uuid4(), "process_id": cutting_process.id,
+                        "operation_name_snapshot": "下料", "sequence_no": 1, "standard_minutes_per_unit": None})
+    snapshot["processes"].append(cutting_process)
+    snapshot["tasks"].insert(0, cutting_task)
+    snapshot["links"] = []
+    machine_rule = request.operation_rules[0]
+    _, issues, _ = build_problem(snapshot, request)
+    assert any("去毛刺" in issue and "工艺档案" in issue for issue in issues)
+    assert not any("缺少匹配工艺、日历和可信可用时段的设备" in issue for issue in issues)
+
+    request.operation_rules = [
+        TrialOperationRule(operation_id=cutting_task.id, version_no=1, kind_key="external", setup_minutes=0,
+            load_minutes=0, unload_minutes=0, is_timing_confirmed=True,
+            external_first_return_at=START + timedelta(hours=1), external_remaining_return_at=START + timedelta(days=1),
+            inspection=dict(process_id=inspection.id, is_equipment_required=False, minutes_per_piece=2)),
+        TrialOperationRule(operation_id=machine_rule.operation_id, version_no=1, kind_key="manual", setup_minutes=0,
+            load_minutes=0, unload_minutes=0, is_timing_confirmed=True),
+    ]
+    problem, issues, _ = build_problem(snapshot, request)
+    assert not issues
+    solved = asyncio.run(run_solver(problem))
+    assert solved["status_code"] in {"OPTIMAL", "FEASIBLE"}
+    for batch in ("first", "remaining"):
+        stages = [stage for stage in solved["segments"] if stage["batch_key"] == batch]
+        cutting = next(stage for stage in stages if stage["operation_id"] == str(cutting_task.id))
+        quality = next(stage for stage in stages if stage["operation_id"] == f"{cutting_task.id}:inspection")
+        manual = next(stage for stage in stages if stage["operation_id"] == str(manual_task.id))
+        assert cutting["kind_key"] == "external_wait" and cutting["person_id"] is None and cutting["equipment_id"] is None
+        assert manual["kind_key"] == "manual" and manual["person_id"] and manual["equipment_id"] is None
+        assert cutting["end"] <= quality["start"] < quality["end"] <= manual["start"]
+
+    first_release = START - timedelta(hours=2)
+    snapshot["gates"] = [NS(work_order_id=manual_task.work_order_id, status_code="released", released_at=first_release)]
+    snapshot["phases"] = [NS(id=uuid4(), work_order_id=task.work_order_id, operation_id=task.id,
+                             production_phase_code="first", status_code="completed")
+                          for task in snapshot["tasks"]]
+    request.operation_rules[0].external_first_return_at = first_release - timedelta(hours=1)
+    problem, issues, _ = build_problem(snapshot, request)
+    assert not issues and problem["orders"][0]["remaining_only"]
+    assert problem["orders"][0]["operations"][0]["external_returns"] == {"remaining": 1440}
+    solved = asyncio.run(run_solver(problem))
+    assert solved["status_code"] in {"OPTIMAL", "FEASIBLE"}
+    assert {stage["batch_key"] for stage in solved["segments"]} == {"remaining"}
+
+    snapshot["qualifications"] = [q for q in snapshot["qualifications"] if q.process_id != manual_process.id]
+    _, issues, _ = build_problem(snapshot, request)
+    assert any("FITTER · 去毛刺" in issue and "生产人员与技能" in issue for issue in issues)
+    assert not any("下料" in issue for issue in issues)
 
 
 @pytest.mark.parametrize("missing", ["calendar", "qualification", "device", "route", "confirmed", "standard", "fact", "count", "unit", "quality", "outsourced", "hidden", "assigned"])

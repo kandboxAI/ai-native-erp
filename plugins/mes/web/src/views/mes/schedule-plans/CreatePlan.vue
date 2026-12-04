@@ -25,6 +25,8 @@ const conditions = ref<
       label: string;
       expected_at: Date | undefined;
       is_confirmed: boolean;
+      source_version_no: number | null;
+      source_expected_at: number;
     }>;
   }>
 >([]);
@@ -83,6 +85,7 @@ function condition(row: ReadinessOrder, key: ReadinessKind) {
 }
 watch([conditions, planName], () => trial.value?.invalidate(), { deep: true });
 function prepared(data: TrialPrepared, scope: TrialScope) {
+  const previous = new Map(conditions.value.map(row => [row.work_order_id, row]));
   selectedOrderIds.value = [];
   batchScope.value = "all";
   batchKind.value = "all";
@@ -94,13 +97,17 @@ function prepared(data: TrialPrepared, scope: TrialScope) {
       const record = data.readiness?.find(
         r => r.work_order_id === order.id && r.readiness_kind_code === key
       );
+      const prior = previous.get(order.id)?.kinds.find(kind => kind.key === key);
+      const sourceVersion = record?.version_no ?? null;
+      const expected = new Date(record?.expected_at ?? scope.start_at);
       return {
         key,
         label: labels[key],
-        expected_at: record
-          ? new Date(record.expected_at)
-          : new Date(scope.start_at),
-        is_confirmed: !!record?.confirmed_at
+        expected_at: prior?.source_version_no === sourceVersion && prior.expected_at?.getTime() !== prior.source_expected_at
+          ? prior.expected_at : expected,
+        is_confirmed: !!record?.confirmed_at,
+        source_version_no: sourceVersion,
+        source_expected_at: expected.getTime()
       };
     })
   }));
@@ -189,7 +196,7 @@ async function openPlan(planId: string) {
               placeholder="统一预计就绪时间"
               aria-label="统一预计就绪时间"
             />
-            <el-button :disabled="!canApplyTime" @click="applyExpectedTime"
+            <el-button type="primary" plain :disabled="!canApplyTime" @click="applyExpectedTime"
               >应用预计时间</el-button
             >
             <el-button

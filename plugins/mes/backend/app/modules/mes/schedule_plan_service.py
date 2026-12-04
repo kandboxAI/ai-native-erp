@@ -10,16 +10,18 @@ from app.auth.scope_filters import resolve_write_org_id
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now, uuid7
 from app.framework.db.session import get_session_context
+from app.modules.user_profile.public import user_display_names
 from .archive_repository import archive_repository
 from .models import MesExecutionEvent, MesWorkOrderEvent
 from .repository import repository as task_repository
 from .schedule_models import (MesOperationScheduleSetting, MesWorkOrderReadiness, MesWorkOrderInspectionSetting,
     MesSchedulePlan, MesSchedulePlanOperation, MesSchedulePlanSegment, MesOperationProductionPhase, MesWorkOrderFirstArticle)
 from .schedule_plan_repository import repository
+from .schedule_plan_risks import project_risks
 from .schedule_trial_repository import repository as sources
 from .schedule_trial_planning import build_problem, snapshot_key, base_issues,resource_fingerprint,frozen_first
 from .schedule_trial_schemas import TrialSolve
-from .schedule_trial_service import authorize, run_solver, format_result
+from .schedule_trial_service import authorize, run_solver, format_result, solver_issues
 
 LIST, MANAGE, APPLY = "mes:schedule:list", "mes:schedule:manage", "mes:schedule:apply"
 
@@ -33,9 +35,72 @@ def item(plan):
     return plan.model_dump(exclude={"input_snapshot","result_snapshot","flex_form","deleted_at","deleted_by","description"})
 
 
+def plan_issues(plan, pairs, problem):
+    issues = plan.result_snapshot.get("issues") or []
+    if issues or plan.status_code != "failed":
+        return issues
+    labels = {
+        "order": {str(row.work_order_id): row.work_order_no_snapshot for row, _, _ in pairs},
+        "operation": {str(row.operation_id): row.operation_name_snapshot for row, _, _ in pairs},
+    }
+    return solver_issues(plan.solver_result_code, problem, labels, plan.window_start_at)
+
+
 def touch(row,user):
     row.version_no+=1
     row.updated_at,row.updated_by=utc_now(),user.user_id
+
+
+def plan_operations(problem):
+    return {op["id"]: op for order in problem.get("orders", []) for op in order["operations"]}
+
+
+def constrain_operations(problem, constraints):
+    operations = plan_operations(problem)
+    starts = {}
+    for identifier, fields in constraints.items():
+        operation = operations.get(identifier)
+        if not operation or operation["kind"] == "external":
+            raise AppException("工序无法在当前方案直接调整，请核对方案范围或委外回厂条件", 422)
+        for field, resource, label in (("equipment", "machines", "设备"), ("person", "people", "人员")):
+            if field not in fields:
+                continue
+            eligible = [candidate for candidate in operation[resource] if candidate["id"] == fields[field]]
+            if not eligible:
+                raise AppException(f"所选{label}与工艺、固定派工、资格或日历不符", 422)
+            operation[resource] = eligible
+        if "start" in fields:
+            starts[identifier] = fields["start"]
+    problem["required_starts"] = starts
+
+
+def primary_starts(pairs, stages):
+    by_id = {row.id: str(row.operation_id) for row, _, _ in pairs}
+    first = {}
+    for stage in stages:
+        if not stage.is_independent_inspection:
+            first.setdefault(by_id[stage.plan_operation_id], stage.planned_start_at)
+    return first
+
+
+def proposed_readiness(body, request, snapshot, now):
+    existing = {(r.work_order_id, r.readiness_kind_code): r.confirmed_at for r in snapshot.get("readiness", [])}
+    started = {task.work_order_id for task in snapshot["tasks"] if task.id in snapshot["facts"]}
+    confirmations = {}
+    ready_times = defaultdict(list)
+    for supplied in body.readiness:
+        key = supplied.work_order_id, supplied.readiness_kind_code
+        previous = existing.get(key)
+        if previous and not supplied.is_confirmed and supplied.work_order_id in started:
+            raise AppException("已实际生产的工单不能在重排时撤回就绪；请先暂停并登记制造异常", 409)
+        confirmed_at = (previous or now) if supplied.is_confirmed else None
+        confirmations[key] = confirmed_at
+        ready_times[supplied.work_order_id].append(confirmed_at or supplied.expected_at)
+    for order in request.order_rules:
+        if order.work_order_id not in ready_times:
+            raise AppException("就绪条件必须对应本次排程的工单", 422)
+        order.ready_at = max(ready_times[order.work_order_id])
+    return confirmations
 
 
 class PlanService:
@@ -51,12 +116,65 @@ class PlanService:
         if row is None: raise AppException("排程方案不存在或无权访问",404)
         return row
 
-    async def detail(self,identifier,user):
+    async def visible_operations(self, session, plan, user):
+        pairs = await repository.operations(session, plan, user, LIST)
+        if len(pairs) != await repository.operation_count(session, plan):
+            raise AppException("方案包含当前无权查看的工单或工序，不能读取部分结果", 403)
+        return pairs
+
+    async def summary(self, identifier, user):
+        async with get_session_context() as session:
+            plan = await self.get(session, identifier, user, LIST)
+            pairs = await self.visible_operations(session, plan, user)
+        order_ids = {str(order.id) for _, _, order in pairs}
+        timing_keys = ("work_order_id", "work_order_no", "first_article_release_at",
+                       "inspection_release_at", "due_at", "shipping_complete", "shipping_release_at")
+        return dict(
+            id=plan.id, plan_no=plan.plan_no, plan_name=plan.plan_name, status_code=plan.status_code,
+            solver_result_code=plan.solver_result_code, window_start_at=plan.window_start_at,
+            window_end_at=plan.window_end_at, confirmed_at=plan.confirmed_at,
+            operation_count=len(pairs), unscheduled_operation_count=sum(not row.is_scheduled for row, _, _ in pairs),
+            issue_count=len(plan_issues(plan, pairs, plan.input_snapshot.get("problem", {}))),
+            completions=[{key: row[key] for key in timing_keys if key in row}
+                         for row in plan.result_snapshot.get("completions", []) if str(row.get("work_order_id")) in order_ids],
+        )
+
+    async def entries(self, identifier, query, user):
+        offset = (query.page - 1) * query.page_size
+        end = offset + query.page_size
+        async with get_session_context() as session:
+            plan = await self.get(session, identifier, user, LIST)
+            pairs = await self.visible_operations(session, plan, user)
+            if query.section == "operations":
+                total = len(pairs)
+                items = [dict(
+                    operation_id=row.operation_id, work_order_id=row.work_order_id,
+                    work_order_no=row.work_order_no_snapshot, operation_name=row.operation_name_snapshot,
+                    sequence_no=task.sequence_no, is_scheduled=row.is_scheduled,
+                    planned_start_at=row.planned_start_at, planned_end_at=row.planned_end_at,
+                    equipment_id=row.equipment_id,
+                ) for row, task, _ in pairs[offset:end]]
+            elif query.section == "segments":
+                operations = {row.id: row for row, _, _ in pairs}
+                segments, total = await repository.segment_page(session, list(operations), offset, query.page_size)
+                items = [dict(
+                    work_order_no=operations[stage.plan_operation_id].work_order_no_snapshot,
+                    operation_name=operations[stage.plan_operation_id].operation_name_snapshot,
+                    operation_id=operations[stage.plan_operation_id].operation_id,
+                    production_phase_code=stage.production_phase_code, segment_type_code=stage.segment_type_code,
+                    piece_no=stage.piece_no, equipment_name=stage.equipment_name_snapshot,
+                    planned_start_at=stage.planned_start_at, planned_end_at=stage.planned_end_at,
+                ) for stage in segments]
+            else:
+                issues = plan_issues(plan, pairs, plan.input_snapshot.get("problem", {}))
+                total = len(issues)
+                items = [dict(message=message[:300], is_truncated=len(message) > 300) for message in issues[offset:end]]
+            return dict(items=items, total=total, page=query.page, page_size=query.page_size)
+
+    async def detail(self,identifier,user, *, review=False):
         async with get_session_context() as session:
             plan=await self.get(session,identifier,user,LIST)
-            pairs=await repository.operations(session,plan,user,LIST)
-            if len(pairs)!=await repository.operation_count(session,plan):
-                raise AppException("方案包含当前无权查看的工单或工序，不能读取部分结果",403)
+            pairs=await self.visible_operations(session,plan,user)
             segments=await repository.segments(session,[r.id for r,_,_ in pairs])
             people = await task_repository.production_person_names(session, {
                 s.production_person_id for s in segments if s.production_person_id
@@ -67,16 +185,52 @@ class PlanService:
             })
             mapping={r.id:(task,order) for r,task,order in pairs}
             risks=[]
+            problem = plan.input_snapshot.get("problem", {})
+            is_current = False
+            options = {}
             if MANAGE in user.permissions and plan.status_code in {"ready","applied"}:
                 request=TrialSolve.model_validate(plan.input_snapshot["request"])
                 current=await sources.snapshot(session,request,user,readonly=False)
-                if plan.status_code=="ready" and snapshot_key(current)!=plan.input_hash:
+                unchanged = snapshot_key(current) == plan.input_hash
+                if plan.status_code=="ready" and not unchanged:
                     risks.append("计算后工单或资源资料已变化，请重新计算后再应用")
                 elif plan.status_code=="applied" and resource_fingerprint(current)!=plan.input_snapshot.get("applied_resource_hash"):
                     risks.append("人员资格、设备、日历或范围外占用已变化，请核对影响并人工发起重排")
                 for row,task,order in pairs:
                     if order.status_code in {"paused","cancelled"}:risks.append(f"{order.work_order_no} 当前暂停或取消，不能继续按原计划执行")
-            return dict(**item(plan),result=plan.result_snapshot,risk_issues=list(dict.fromkeys(risks)),
+                if review and segments and not current["hidden_route"] and {t.id for t in current["tasks"]} == {t.id for _, t, _ in pairs}:
+                    problem, _, labels = build_problem(current, request)
+                    is_current = True
+                    if plan.status_code == "ready" and unchanged and request.start_at >= utc_now():
+                        people_by_party = {str(p.party_id): p for p, _ in current["people"]}
+                        names = await task_repository.production_person_names(session, {p.id for p in people_by_party.values()})
+                        starts = primary_starts(pairs, segments)
+                        options = {
+                            identifier: dict(planned_start_at=starts[identifier],
+                                equipment=[dict(id=e["id"], label=labels["equipment"][e["id"]]) for e in op["machines"]],
+                                people=[dict(id=people_by_party[p["id"]].id,
+                                    label=names[people_by_party[p["id"]].id].full_name
+                                    if people_by_party[p["id"]].id in names else people_by_party[p["id"]].person_no)
+                                    for p in op["people"]])
+                            for identifier, op in plan_operations(problem).items()
+                            if op["kind"] != "external" and identifier in starts
+                        }
+            review_details = {}
+            if review:
+                bookings = await repository.visible_equipment_bookings(
+                    session, plan, {stage.equipment_id for stage in segments if stage.equipment_id},
+                    {order.id for _, _, order in pairs}, user,
+                ) if is_current else []
+                review_details = dict(
+                    risk_detail=project_risks(plan, pairs, segments, equipment_names, problem, utc_now(), is_current, bookings),
+                    adjustment=await self.adjustment_detail(session, plan, pairs, segments, user),
+                    adjustment_options=options,
+                )
+            result = plan.result_snapshot
+            if plan.status_code == "failed" and not result.get("issues"):
+                result = result | {"issues": plan_issues(plan, pairs, problem)}
+            return dict(**item(plan),result=result,risk_issues=list(dict.fromkeys(risks)),
+                **review_details,
                 readiness=[r.model_dump(exclude={"flex_form","description"}) for r in await repository.readiness(session,list({o.id for _,_,o in pairs}),user,LIST)],
                 operations=[dict(**r.model_dump(exclude={"flex_form","description"}),operation_name=r.operation_name_snapshot,
                     work_order_no=r.work_order_no_snapshot) for r,t,o in pairs],
@@ -86,7 +240,156 @@ class PlanService:
                     operation_name=mapping[s.plan_operation_id][0].operation_name_snapshot,
                     work_order_no=mapping[s.plan_operation_id][1].work_order_no) for s in segments])
 
-    async def save_inputs(self,session,body,request,snapshot,user):
+    async def adjustment_detail(self, session, plan, pairs, segments, user):
+        if not plan.supersedes_plan_id or not plan.input_snapshot.get("adjustment_note"):
+            return None
+        previous = await repository.get(session, plan.supersedes_plan_id, user, LIST)
+        if previous is None or previous.org_id != plan.org_id:
+            return None
+        old_pairs = await repository.operations(session, previous, user, LIST)
+        if len(old_pairs) != await repository.operation_count(session, previous):
+            return None
+        old_stages = await repository.segments(session, [row.id for row, _, _ in old_pairs])
+        old_by_operation = {row.operation_id: row for row, _, _ in old_pairs}
+
+        def signatures(stages):
+            grouped = defaultdict(set)
+            snapshots = {}
+            for stage in stages:
+                grouped[stage.plan_operation_id].add((stage.production_phase_code, stage.piece_no, stage.segment_type_code,
+                    stage.process_id, stage.production_person_id, stage.equipment_id, stage.planned_start_at, stage.planned_end_at))
+                if stage.equipment_name_snapshot:
+                    snapshots[stage.plan_operation_id, "equipment", stage.equipment_id] = stage.equipment_name_snapshot
+                if stage.person_no_snapshot:
+                    snapshots[stage.plan_operation_id, "person", stage.production_person_id] = stage.person_no_snapshot
+            return grouped, snapshots
+
+        old_signatures, old_snapshots = signatures(old_stages)
+        new_signatures, new_snapshots = signatures(segments)
+        people = await task_repository.production_person_names(session, {
+            row.production_person_id for rows in (pairs, old_pairs) for row, _, _ in rows if row.production_person_id
+        })
+        devices = await repository.equipment_names(session, plan.org_id, {
+            row.equipment_id for rows in (pairs, old_pairs) for row, _, _ in rows if row.equipment_id
+        })
+
+        def assignment(row, snapshots):
+            person = people.get(row.production_person_id)
+            return dict(start_at=row.planned_start_at, end_at=row.planned_end_at,
+                        equipment_name=snapshots.get((row.id, "equipment", row.equipment_id)) or devices.get(row.equipment_id),
+                        production_person_name=person.full_name if person else snapshots.get((row.id, "person", row.production_person_id)))
+
+        changes = []
+        for row, _, _ in pairs:
+            old = old_by_operation.get(row.operation_id)
+            if old and old_signatures[old.id] != new_signatures[row.id]:
+                changes.append(dict(work_order_no=row.work_order_no_snapshot, operation_name=row.operation_name_snapshot,
+                                    is_requested=str(row.operation_id) == plan.input_snapshot.get("adjustment_operation_id"),
+                                    before=assignment(old, old_snapshots), after=assignment(row, new_snapshots)))
+        actors = await user_display_names(session, {plan.created_by} if plan.created_by else set())
+        return dict(previous_plan_id=previous.id, previous_plan_no=previous.plan_no,
+                    actor_user_id=plan.created_by, actor_name=actors.get(plan.created_by), created_at=plan.created_at,
+                    note=plan.input_snapshot["adjustment_note"], changes=changes)
+
+    async def adjust(self, identifier, body, user):
+        require(user, LIST)
+        require(user, MANAGE)
+
+        async def checked_plan(session, *, lock=False):
+            plan = await self.get(session, identifier, user, MANAGE, lock)
+            if plan.version_no != body.version_no or plan.status_code != "ready":
+                raise AppException("只能调整最新的待确认自动排程方案", 409)
+            request = TrialSolve.model_validate(plan.input_snapshot["request"])
+            authorize(request, user)
+            if request.start_at < utc_now():
+                raise AppException("方案开始时间已过，请重新排程", 409)
+            if lock:
+                await repository.lock_orders(session, request.work_order_ids, user, MANAGE)
+                await repository.lock_tasks(session, request.work_order_ids, user, MANAGE)
+                await archive_repository.lock_organization(session, plan.org_id)
+            pairs = await repository.operations(session, plan, user, MANAGE)
+            if len(pairs) != await repository.operation_count(session, plan):
+                raise AppException("无权调整完整方案", 403)
+            snapshot = await sources.snapshot(session, request, user, readonly=False)
+            if snapshot_key(snapshot) != plan.input_hash:
+                raise AppException("工单、资源或占用已变化，请重新排程后再调整", 409)
+            return plan, request, pairs, snapshot
+
+        async with get_session_context() as session:
+            plan, request, pairs, snapshot = await checked_plan(session)
+            row = next((row for row, _, _ in pairs if row.operation_id == body.operation_id), None)
+            if row is None:
+                raise AppException("工序不在本方案内", 404)
+            problem, issues, labels = build_problem(snapshot, request)
+            if issues:
+                raise AppException("；".join(issues[:8]), 409)
+            operation_id = str(body.operation_id)
+            constraints = deepcopy(plan.input_snapshot.get("manual_constraints", {}))
+            target = constraints.setdefault(operation_id, {})
+            stages = await repository.segments(session, [record.id for record, _, _ in pairs])
+            starts = primary_starts(pairs, stages)
+            changes = []
+            if body.planned_start_at is not None:
+                minutes = (body.planned_start_at - request.start_at).total_seconds() / 60
+                if not minutes.is_integer() or not 0 <= minutes < problem["horizon"]:
+                    raise AppException("开始时间须在方案窗口内并与窗口开始时间按整分钟对齐", 422)
+                target["start"] = int(minutes)
+                changes.append(body.planned_start_at != starts.get(operation_id))
+            if body.equipment_id:
+                target["equipment"] = str(body.equipment_id)
+                changes.append(body.equipment_id != row.equipment_id)
+            if body.production_person_id:
+                person = next((p for p, _ in snapshot["people"] if p.id == body.production_person_id), None)
+                if person is None:
+                    raise AppException("生产人员已停用或不可用于本方案", 422)
+                target["person"] = str(person.party_id)
+                changes.append(body.production_person_id != row.production_person_id)
+            if not any(changes):
+                raise AppException("调整内容与当前方案相同", 422)
+            solver_problem = deepcopy(problem)
+            solver_problem["previous_starts"] = {
+                key: int((start - request.start_at).total_seconds() / 60) for key, start in starts.items()
+            }
+            constrain_operations(solver_problem, constraints)
+
+        raw = await run_solver(solver_problem)
+        if raw["status_code"] not in {"OPTIMAL", "FEASIBLE"}:
+            message = ("求解未在时限内找到可行安排，请调整条件后重试" if raw["status_code"] == "UNKNOWN"
+                       else "本次调整与工序先后、就绪条件、日历或资源占用冲突，请更换时间或资源")
+            raise AppException(message, 409)
+        result = format_result(raw, request, labels, utc_now(), problem)
+        async with get_session_context() as session:
+            previous, _, pairs, _ = await checked_plan(session, lock=True)
+            result["warnings"] = previous.result_snapshot.get("warnings", [])
+            plan = MesSchedulePlan(org_id=previous.org_id, plan_no=f"SP-{uuid7().hex[:24]}",
+                plan_name=previous.plan_name, window_start_at=request.start_at, window_end_at=request.end_at,
+                status_code="ready", solver_result_code=result["status_code"], input_hash=previous.input_hash,
+                solver_version=previous.solver_version, time_limit_seconds=previous.time_limit_seconds,
+                supersedes_plan_id=previous.id, created_by=user.user_id, updated_by=user.user_id,
+                input_snapshot={**previous.input_snapshot, "problem": jsonable_encoder(problem),
+                                "manual_constraints": constraints, "adjustment_note": body.note,
+                                "adjustment_operation_id": operation_id},
+                result_snapshot=jsonable_encoder({key: value for key, value in result.items() if key != "segments"}))
+            repository.add(session, plan)
+            await session.flush()
+            revised_pairs = []
+            for old, task, order in pairs:
+                row = MesSchedulePlanOperation(org_id=plan.org_id, plan_id=plan.id, operation_id=old.operation_id,
+                    work_order_id=old.work_order_id, source_version_no_snapshot=old.source_version_no_snapshot,
+                    operation_name_snapshot=old.operation_name_snapshot, work_order_no_snapshot=old.work_order_no_snapshot,
+                    planned_quantity_snapshot=old.planned_quantity_snapshot, created_by=user.user_id, updated_by=user.user_id)
+                repository.add(session, row)
+                revised_pairs.append((row, task, order))
+            await session.flush()
+            await self.save_result(session, plan, revised_pairs, result, user)
+            previous.status_code = "superseded"
+            previous.is_active = False
+            touch(previous, user)
+            response = item(plan)
+            await session.commit()
+            return response
+
+    async def save_inputs(self,session,body,request,snapshot,user,confirmations):
         tasks={t.id:t for t in snapshot["tasks"]}
         processes={p.id:p for p in snapshot["processes"]}
         changed_orders=set()
@@ -123,7 +426,8 @@ class PlanService:
                 next(r for r in request.order_rules if r.work_order_id==order.id).version_no=order.version_no
         readiness={(r.work_order_id,r.readiness_kind_code):r for r in snapshot.get("readiness",[])}
         for supplied in body.readiness:
-            row=readiness.get((supplied.work_order_id,supplied.readiness_kind_code))
+            key = supplied.work_order_id, supplied.readiness_kind_code
+            row=readiness.get(key)
             if row is None:
                 row=MesWorkOrderReadiness(org_id=body.org_id,work_order_id=supplied.work_order_id,
                     readiness_kind_code=supplied.readiness_kind_code,expected_at=supplied.expected_at,
@@ -131,15 +435,12 @@ class PlanService:
                 repository.add(session,row)
             else: touch(row,user)
             row.expected_at=supplied.expected_at
-            if row.confirmed_at and not supplied.is_confirmed and any(t.id in snapshot["facts"] for t in snapshot["tasks"] if t.work_order_id==row.work_order_id):
-                raise AppException("已实际生产的工单不能在重排时撤回就绪；请先暂停并登记制造异常",409)
-            if supplied.is_confirmed:
-                if not row.confirmed_at: row.confirmed_at,row.confirmed_by=utc_now(),user.user_id
-            else: row.confirmed_at=row.confirmed_by=None
-            readiness[(supplied.work_order_id,supplied.readiness_kind_code)]=row
-        for order in request.order_rules:
-            conditions=[readiness[(order.work_order_id,kind)] for kind in ("material","drawing","program","tool")]
-            order.ready_at=max(r.confirmed_at or r.expected_at for r in conditions)
+            confirmed_at = confirmations[key]
+            if not row.confirmed_at and confirmed_at:
+                row.confirmed_by = user.user_id
+            elif confirmed_at is None:
+                row.confirmed_by = None
+            row.confirmed_at = confirmed_at
         inspections={r.work_order_id:r for r in snapshot.get("inspection_settings",[])}
         for order_id in body.work_order_ids:
             row=inspections.get(order_id)
@@ -164,10 +465,10 @@ class PlanService:
             # 核心路线/事实不满足时不改工程配置，避免将错误输入作为正式参数保存。
             errors=base_issues(snapshot,request)
             if errors:raise AppException("；".join(errors[:8]),409)
-            await self.save_inputs(session,body,request,snapshot,user)
-            snapshot=await sources.snapshot(session,request,user,readonly=False)
-            request.snapshot_key=snapshot_key(snapshot)
+            confirmations = proposed_readiness(body, request, snapshot, utc_now())
             problem,issues,labels=build_problem(snapshot,request)
+            if issues:
+                return dict(status_code="PRECHECK_FAILED", issues=issues, warnings=[], segments=[], completions=[])
             plan=MesSchedulePlan(org_id=body.org_id,plan_no=f"SP-{uuid7().hex[:24]}",plan_name=body.plan_name,
                 window_start_at=body.start_at,window_end_at=body.end_at,status_code="calculating",input_hash=request.snapshot_key,
                 input_snapshot={"protocol_version":1,"request":request.model_dump(mode="json"),"problem":jsonable_encoder(problem),
@@ -187,10 +488,12 @@ class PlanService:
                     created_by=user.user_id,updated_by=user.user_id))
             await session.commit()
         try:
-            raw=dict(status_code="PRECHECK_FAILED",issues=issues,segments=[],completions=[]) if issues else await run_solver(problem)
-            result=raw if issues else format_result(raw,request,labels,utc_now())
-            result["warnings"]=["结果以预计就绪及检验合格为条件；应用后仍检查实际就绪与首件放行。",
-                "方案待人工确认，未应用前不占用正式生产资源。"]
+            raw = await run_solver(problem)
+            result = format_result(raw, request, labels, utc_now(), problem)
+            result["warnings"] = []
+            if result["status_code"] in {"OPTIMAL", "FEASIBLE"}:
+                result["warnings"] = ["结果以预计就绪及检验合格为条件；应用后仍检查实际就绪与首件放行。",
+                    "方案待人工确认，未应用前不占用正式生产资源。"]
             if any(not r.get("shipping_complete") for r in result.get("completions",[])):
                 result["warnings"].append("部分货品未补齐整单齐套范围、出货准备或发货窗口，仅预测检验放行，不能当作出货承诺。")
             async with get_session_context() as session:
@@ -199,6 +502,19 @@ class PlanService:
                 pairs=await repository.operations(session,plan,user,MANAGE)
                 if len(pairs)!=await repository.operation_count(session,plan):raise AppException("计算期间工序权限发生变化",403)
                 if result["status_code"] in {"OPTIMAL","FEASIBLE"}:
+                    await repository.lock_orders(session, body.work_order_ids, user, MANAGE)
+                    await repository.lock_tasks(session, body.work_order_ids, user, MANAGE)
+                    await archive_repository.lock_organization(session, body.org_id)
+                    snapshot = await sources.snapshot(session, request, user, readonly=False)
+                    if snapshot_key(snapshot) != body.snapshot_key:
+                        raise AppException("计算期间工单或资源已变化，请重新读取排程资料", 409)
+                    await self.save_inputs(session, body, request, snapshot, user, confirmations)
+                    snapshot = await sources.snapshot(session, request, user, readonly=False)
+                    request.snapshot_key = plan.input_hash = snapshot_key(snapshot)
+                    plan.input_snapshot = {**plan.input_snapshot, "request": request.model_dump(mode="json")}
+                    result["snapshot_key"] = request.snapshot_key
+                    for row, task, _ in pairs:
+                        row.source_version_no_snapshot = task.version_no
                     await self.save_result(session,plan,pairs,result,user)
                     plan.status_code="ready"
                 else:plan.status_code="failed"

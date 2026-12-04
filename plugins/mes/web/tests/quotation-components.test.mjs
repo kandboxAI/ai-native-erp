@@ -18,14 +18,14 @@ const directory = fileURLToPath(
 );
 const output = await build({
   stdin: {
-    contents: `export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};`,
+    contents: `export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
     resolveDir: directory,
   },
   bundle: true,
   write: false,
   platform: "node",
   format: "cjs",
-  external: ["vue"],
+  external: ["vue", "dayjs"],
   plugins: [
     {
       name: "component-test",
@@ -33,12 +33,13 @@ const output = await build({
         const mocks = {
           "element-plus": `const record=t=>globalThis.__quotationFixture.messages.push(t);export const ElMessage=Object.assign(t=>globalThis.__quotationFixture.toasts.push(t),{error:record,success:record});export const ElMessageBox={confirm:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';},prompt:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';return {value:globalThis.__quotationFixture.promptValue ?? ''};}};`,
           "@pureadmin/utils": `export const isFunction=value=>typeof value==='function';`,
-          "vue-router": `export const useRoute=()=>globalThis.__quotationFixture.route;export const useRouter=()=>({push:async()=>{},replace:async target=>globalThis.__quotationFixture.replacements.push(target)});`,
+          "vue-router": `export const useRoute=()=>globalThis.__quotationFixture.route;export const onBeforeRouteUpdate=guard=>{globalThis.__quotationFixture.routeGuard=guard};export const useRouter=()=>({push:async()=>{},replace:async target=>{const f=globalThis.__quotationFixture;f.replacements.push(target);f.onReplace?.(target);}});`,
           "@/utils/http": `export const http={request:(...args)=>globalThis.__quotationFixture.request(...args)};`,
           "@/utils/auth": `export const getToken=()=>({userId:'test-user'});export const hasPerms=key=>globalThis.__quotationFixture.principal.permissions.includes(key);`,
           "@/store/modules/user": `export const useUserStoreHook=()=>globalThis.__quotationFixture.principal;`,
           "@/utils/todoRefresh": `export const notifyTodosChanged=()=>{};`,
           "cnc-api": `export const request=async()=>globalThis.__quotationFixture.cnc;`,
+          "workbench-api": `export const useWorkbench=()=>globalThis.__quotationFixture.workbench;export const request=(...args)=>globalThis.__quotationFixture.getPartData(...args);export class ApiError extends Error{};export const releaseAssets=()=>{};export const loadEvidenceAssets=async()=>{};export const downloadLink=()=>{};export const jsonOptions=(data,method='POST')=>({method,body:JSON.stringify(data)});export const assetUrl=()=>'';`,
           "empty-component": `export default {};`,
         };
         builder.onResolve(
@@ -55,6 +56,11 @@ const output = await build({
           path: "cnc-api",
           namespace: "mock",
         }));
+        builder.onResolve({ filter: /^\.\/api$/ }, args =>
+          args.importer.replaceAll("\\", "/").endsWith("/quoting/index.vue")
+            ? { path: "workbench-api", namespace: "mock" }
+            : undefined,
+        );
         builder.onResolve({ filter: /^@\/components\// }, () => ({
           path: "empty-component",
           namespace: "mock",
@@ -65,7 +71,7 @@ const output = await build({
         }));
         builder.onLoad({ filter: /\.vue$/ }, (args) => {
           if (
-            !/\/(QuotationPage|CncAdoptionPanel)\.vue$/.test(
+            !/\/(QuotationPage|CncAdoptionPanel|quoting\/index)\.vue$/.test(
               args.path.replaceAll("\\", "/"),
             )
           )
@@ -91,8 +97,8 @@ new Function("require", "module", "exports", output.outputFiles[0].text)(
   module,
   module.exports,
 );
-const { Page, Panel } = module.exports;
-Page.render = Panel.render = () => null;
+const { Page, Panel, Workbench } = module.exports;
+Page.render = Panel.render = Workbench.render = () => null;
 const renderer = createRenderer({
   createElement: (tag) => ({ tag, children: [] }),
   createText: (text) => ({ text }),
@@ -118,6 +124,137 @@ async function flush() {
     await nextTick();
   }
 }
+
+test("engineering reorders, replaces and adds operations before updating a quote", async () => {
+  const route = reactive({ name: "MesQuoting", path: "/mes/quoting", query: {} });
+  const calls = [];
+  const processes = [
+    { id: "cutting", process_no: "GY001", process_name: "下料", processing_type_code: "outsourced" },
+    { id: "qc", process_no: "GY033", process_name: "QC", processing_type_code: "in_house", process_type_code: "inspection" },
+    { id: "fitting", process_no: "GY040", process_name: "去毛刺", processing_type_code: "in_house", process_type_code: "fitting" },
+  ];
+  let current = {
+    id: "part", name: "连接板", version_no: 1, quantity: 4,
+    specs: { is_requirements_confirmed: true }, files: [], analysis: {},
+    operations: [
+      { id: "op1", name: "CNC", process_id: "cnc", process_type_code: "cnc",
+        pricing_mode_code: "hourly", unit_hours: "0.55", hourly_rate: "100",
+        quote_rule_no: "price-cnc", origin_code: "ai", evidence_refs: ["f1"] },
+      { id: "op2", name: "下料", process_id: "cutting", pricing_mode_code: "external",
+        external_weight_basis_code: "net", external_rate: "10" },
+    ],
+  };
+  const workbench = reactive({
+    parts: [], current: null,
+    async refreshList() { this.parts = [current]; },
+    async load() { this.current = clone(current); },
+    $reset() { this.current = null; },
+  });
+  globalThis.__quotationFixture = {
+    route, workbench, messages: [], replacements: [],
+    principal: { permissions: ["mes:quote:manage"] },
+    async getPartData(url, options) {
+      if (url.endsWith("/processes")) return processes;
+      if (url === "/parts/part" && options?.method === "PUT") {
+        const data = JSON.parse(options.body);
+        calls.push({ url, data });
+        current = { ...current, ...data, version_no: current.version_no + 1 };
+        return clone(current);
+      }
+      if (url === "/parts/part") return clone(current);
+      if (url.endsWith("/quote")) calls.push({ url });
+      return {};
+    },
+  };
+  const app = renderer.createApp(Workbench);
+  const component = app.mount({ children: [] });
+  try {
+    await flush();
+    const state = component.$.setupState;
+    state.moveOperation(0, -1);
+    assert.deepEqual(state.form.operations.map(row => row.id), ["op1", "op2"]);
+    state.moveOperation(1, -1);
+    state.selectManufacturingProcess(state.form.operations[1], "qc");
+    state.form.operations[1].hourly_rate = 35;
+    state.form.operations[1].unit_hours = 0.1;
+    state.addOperation("fitting");
+    state.moveOperation(2, -1);
+    assert.equal(state.form.specs.is_requirements_confirmed, false);
+    assert.equal(state.dirty, true);
+    assert.equal(state.editingOperationId, state.form.operations[1].id);
+
+    await state.evaluate();
+    assert.deepEqual(calls.map(call => call.url), ["/parts/part", "/parts/part/quote"]);
+    const [cutting, fitting, qc] = calls[0].data.operations;
+    assert.deepEqual([cutting.process_id, fitting.process_id, qc.process_id], ["cutting", "fitting", "qc"]);
+    assert.equal(cutting.external_weight_basis_code, "net");
+    assert.equal(fitting.unit_hours, null);
+    assert.equal(qc.process_type_code, "inspection");
+    assert.equal(qc.quote_rule_no, null);
+    assert.equal(qc.unit_hours, 0.1);
+    assert.equal(qc.hourly_rate, 35);
+    assert.deepEqual(qc.evidence_refs, []);
+  } finally {
+    app.unmount();
+  }
+});
+
+test("加工询价进入时仅初始化一次，地址中的零件变化只读取新零件", async () => {
+  const route = reactive({ name: "MesQuoting", path: "/mes/quoting", query: {} });
+  const reads = [];
+  const items = [{ id: "first" }, { id: "second" }];
+  const workbench = reactive({
+    parts: [], current: null,
+    async refreshList() { reads.push("list"); this.parts = items; },
+    $reset() { this.current = null; },
+  });
+  const f = globalThis.__quotationFixture = {
+    route, workbench, messages: [], replacements: [],
+    onReplace: target => { route.query = target.query; },
+    async getPartData(url) {
+      reads.push(url);
+      const id = items.find(item => url === `/parts/${item.id}`)?.id;
+      if (id) return { id, name: id, version_no: 1, specs: {}, operations: [], files: [], analysis: {} };
+      if (url.endsWith("/processes")) return [];
+      return {};
+    },
+  };
+  const app = renderer.createApp(Workbench);
+  const component = app.mount({ children: [] });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.messages, []);
+    assert.deepEqual(reads, ["/health", "list", "/parts/first", "/quote-rules", "/parts/first/processes"]);
+    assert.equal(f.replacements.length, 0);
+    assert.equal(route.query.part_id, undefined);
+
+    const state = component.$.setupState;
+    state.dirty = true;
+    f.cancel = true;
+    const next = { query: { part_id: "second" } };
+    assert.equal(await f.routeGuard(next), false);
+    assert.equal(workbench.current.id, "first");
+    assert.equal(state.dirty, true);
+
+    f.cancel = false;
+    assert.equal(await f.routeGuard(next), true);
+    route.query = next.query;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(workbench.current.id, "second");
+    assert.deepEqual(reads.slice(5), ["/parts/second", "/quote-rules", "/parts/second/processes"]);
+    assert.equal(f.replacements.length, 0);
+    assert.equal(state.dirty, false);
+
+    await state.selectPart("first");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(reads.slice(8), ["/parts/first", "/quote-rules", "/parts/first/processes"]);
+    assert.equal(f.replacements.length, 1);
+    assert.equal(route.query.part_id, "first");
+  } finally {
+    app.unmount();
+  }
+});
+
 const number = (index) => `PM-${String(index).padStart(4, "0")}`;
 
 async function fixture(configure = () => {}) {
@@ -344,7 +481,7 @@ async function fixture(configure = () => {}) {
   };
 }
 
-test("engineering page automatically fills matching blank historical prices and preserves existing prices", async () => {
+test("engineering page can save a matching historical route independently from its prices", async () => {
   const reference = {
     quote_no: "BJ-HISTORY",
     revision: 1,
@@ -361,6 +498,10 @@ test("engineering page automatically fills matching blank historical prices and 
   const f = await fixture((state) => {
     state.server.lines[0].historical_reference = reference;
     state.server.lines[3].historical_reference = reference;
+    state.server.lines[3].historical_route = {
+      quotation_line_id: "old-line", quote_no: "BJ-HISTORY", revision: 1,
+      quoted_material: "AL6082", operation_names: ["下料", "加工"],
+    };
   });
   const page = f.page;
   try {
@@ -368,6 +509,13 @@ test("engineering page automatically fills matching blank historical prices and 
     assert.equal(page.draft.lines[3].unit_price, 12.8);
     assert.match(page.draft.lines[3].engineering_note, /BJ-HISTORY/);
     assert.equal(f.server.lines[3].unit_price, null);
+    assert.equal(page.draft.lines[3].historical_route_line_id, "old-line");
+    page.draft.lines[3].unit_price = 13.2;
+    await page.savePrice();
+    const lines = f.calls.find(call => call.url.endsWith("/engineering")).data.lines;
+    assert.equal(lines[3].historical_route_line_id, "old-line");
+    assert.equal(lines[3].unit_price, 13.2);
+    assert.equal(lines[0].historical_route_line_id, undefined);
   } finally {
     f.cleanup();
   }

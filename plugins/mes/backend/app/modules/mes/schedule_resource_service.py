@@ -53,6 +53,13 @@ class ResourceService:
             items = [dict(**data(row), full_name=name) for row, name in rows] if kind == "people" else [data(row) for row in rows]
             return dict(items=items, total=total, page=query.page, page_size=query.page_size)
 
+    async def calendar_page(self, query, user):
+        permission = require(user)
+        async with get_session_context() as session:
+            rows, total = await repository.calendar_page(session, query, user, permission)
+            items = [dict(**data(row), resource_name=name, resource_no=number) for row, name, number in rows]
+            return dict(items=items, total=total, page=query.page, page_size=query.page_size)
+
     async def options(self, org_id, user):
         permission = require(user)
         async with get_session_context() as session:

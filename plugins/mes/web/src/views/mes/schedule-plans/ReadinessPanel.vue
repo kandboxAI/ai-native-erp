@@ -69,7 +69,7 @@ async function save() {
 <template>
   <el-card v-if="rows.length" shadow="never"
     ><h3>实际开工就绪</h3>
-    <p class="muted">
+    <p class="muted readiness-description">
       预计到时不会自动放行。正式方案应用后，可由排产员逐项确认实际就绪；生产开工仍会检查。
     </p>
     <el-form :disabled="!editable || busy" @submit.prevent="save"
@@ -106,5 +106,9 @@ async function save() {
 <style scoped>
 h3 {
   margin-bottom: 16px;
+}
+
+.readiness-description {
+  margin-bottom: 20px;
 }
 </style>

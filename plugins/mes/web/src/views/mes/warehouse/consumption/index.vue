@@ -309,9 +309,9 @@ onMounted(load);
           领料扣库存、退料回原批次，成品入库占用末道合格产出。只有库存记账成功才计入实际消耗；审批中仅占业务额度。
         </p>
       </div>
-      <div v-if="hasPerms('mes:inventory:manage')">
-        <el-button :disabled="busy" @click="create('issue')">生产领料</el-button
-        ><el-button :disabled="busy" @click="create('return')"
+      <div v-if="hasPerms('mes:inventory:manage')" class="erp-page-heading__actions">
+        <el-button type="primary" plain :disabled="busy" @click="create('issue')">生产领料</el-button
+        ><el-button type="primary" plain :disabled="busy" @click="create('return')"
           >生产退料</el-button
         ><el-button type="primary" :disabled="busy" @click="create('receipt')"
           >成品入库</el-button
@@ -321,6 +321,7 @@ onMounted(load);
     <el-card shadow="never"
       ><el-form
         inline
+        class="erp-query-form"
         @submit.prevent="
           page = 1;
           load();

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../../components/RecordTimeColumns.vue";
 import { computed, onMounted, reactive, ref } from "vue";
 import ActionButton from "@/components/ActionButton/index.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
@@ -149,7 +150,7 @@ onMounted(load);
 </script>
 <template>
   <div v-loading="busy" class="mes-page resource-people">
-    <div class="page-heading">
+    <div class="erp-page-heading">
       <div>
         <h2>
           {{
@@ -235,7 +236,8 @@ onMounted(load);
                 row.is_active ? "启用" : "停用"
               }}</el-tag></template
             ></el-table-column
-          ><el-table-column label="操作" width="160"
+          ><RecordTimeColumns />
+          <el-table-column label="操作" width="160"
             ><template #default="{ row }"
               ><el-button
                 link
@@ -300,7 +302,7 @@ onMounted(load);
         ></el-card
       >
       <el-card v-if="person" shadow="never"
-        ><div class="page-heading">
+        ><div class="erp-page-heading">
           <h3>工艺技能资格</h3>
           <ActionButton v-if="canManage" intent="create" @click="openSkill()"
             >添加技能</ActionButton

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import {
   computed,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -17,6 +19,8 @@ import { message, actionMessage } from "@/utils/message";
 import RemoteSelect from "../components/RemoteSelect.vue";
 import ReadinessPanel from "./ReadinessPanel.vue";
 import PlanTimeline from "./PlanTimeline.vue";
+import PlanRiskPanel from "./PlanRiskPanel.vue";
+import PlanAdjustmentPanel from "./PlanAdjustmentPanel.vue";
 import { equipmentLabel, personLabel, stageLabels } from "./timeline";
 import { getMesScheduleOrgOptions } from "@plugins/mes/web/src/api/mes";
 import {
@@ -24,6 +28,7 @@ import {
   schedulePlan,
   schedulePlanCommand,
   type SchedulePlan,
+  type PlanSegment,
   type PlanDetail,
 } from "@plugins/mes/web/src/api/mesSchedulePlans";
 defineOptions({ name: "MesSchedulePlans" });
@@ -44,6 +49,19 @@ const detail = ref<PlanDetail>();
 const search = ref(""),
   segmentPage = ref(1),
   segmentSize = ref(20);
+const timelineSection = ref<HTMLElement>();
+const focusedIds = ref<string[]>([]);
+const focusedAt = ref<string>();
+const timelineOperations = computed(() =>
+  (detail.value?.operations || []).filter(op =>
+    !focusedIds.value.length || focusedIds.value.includes(op.id),
+  ),
+);
+const timelineCompletions = computed(() =>
+  (detail.value?.result.completions || []).filter(completion =>
+    !focusedIds.value.length || timelineOperations.value.some(op => op.work_order_id === completion.work_order_id),
+  ),
+);
 const statuses: Record<string, string> = {
   draft: "待计算",
   calculating: "计算中",
@@ -67,7 +85,8 @@ const color = (status: string) =>
 const time = (value?: string | null) =>
   value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—";
 const segments = computed(() =>
-  (detail.value?.segments || []).filter((row) =>
+  (detail.value?.segments || []).filter(row =>
+    (!focusedIds.value.length || focusedIds.value.includes(row.plan_operation_id)) &&
     `${row.work_order_no} ${row.operation_name} ${equipmentLabel(row)} ${personLabel(row)} ${row.equipment_name_snapshot || ""} ${row.person_no_snapshot || ""}`
       .toLowerCase()
       .includes(search.value.trim().toLowerCase()),
@@ -127,6 +146,12 @@ async function open(id: string) {
   try {
     const r = await schedulePlan(id);
     if (current !== generation) return;
+    if (detail.value?.id !== id) {
+      search.value = "";
+      focusedIds.value = [];
+      focusedAt.value = undefined;
+      segmentPage.value = 1;
+    }
     detail.value = r;
     poll();
   } catch (e) {
@@ -135,6 +160,21 @@ async function open(id: string) {
   } finally {
     if (current === generation) busy.value = false;
   }
+}
+function showPlan(id: string) {
+  return router.push({ path: "/mes/schedule-plans", query: { plan_id: id } });
+}
+
+async function locate(ids: string[], at?: string) {
+  search.value = "";
+  focusedIds.value = ids;
+  focusedAt.value = at;
+  segmentPage.value = 1;
+  await nextTick();
+  timelineSection.value?.scrollIntoView({ block: "start" });
+}
+function locateOrder(id: string) {
+  return locate((detail.value?.operations || []).filter(op => op.work_order_id === id).map(op => op.id));
 }
 async function command(action: "apply" | "cancel") {
   if (!detail.value) return;
@@ -207,7 +247,7 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <div v-loading="busy" class="mes-page schedule-plans">
-    <div class="page-heading">
+    <div class="erp-page-heading">
       <div>
         <h2>
           {{ detail ? `${detail.plan_name} · ${detail.plan_no}` : "排程方案" }}
@@ -216,8 +256,8 @@ onBeforeUnmount(() => {
           保留计算输入与阶段安排；仅确认应用的方案占用正式资源，资料变化后须重新计算。
         </p>
       </div>
-      <div v-if="detail" class="plan-heading-actions">
-        <el-button :disabled="busy" @click="open(detail.id)">刷新状态</el-button
+      <div v-if="detail" class="erp-page-heading__actions">
+        <el-button type="primary" plain :disabled="busy" @click="open(detail.id)">刷新状态</el-button
         ><el-button @click="back">返回列表</el-button>
       </div>
       <ActionButton
@@ -287,7 +327,8 @@ onBeforeUnmount(() => {
             >{{ time(row.window_start_at) }} —
             {{ time(row.window_end_at) }}</template
           ></el-table-column
-        ><el-table-column label="操作" width="110"
+        ><RecordTimeColumns />
+        <el-table-column label="操作" width="110"
           ><template #default="{ row }"
             ><el-button link type="primary" @click="open(row.id)"
               >查看方案</el-button
@@ -387,21 +428,42 @@ onBeforeUnmount(() => {
           ></el-table
         ></el-card
       >
+      <PlanRiskPanel
+        v-if="detail.risk_detail && detail.segments.length"
+        :key="detail.id"
+        :risks="detail.risk_detail"
+        :segments="detail.segments"
+        :start-at="detail.window_start_at"
+        :end-at="detail.window_end_at"
+        @locate="locate"
+        @locate-order="locateOrder"
+      />
+      <PlanAdjustmentPanel
+        :key="detail.id"
+        :plan="detail"
+        :editable="detail.status_code === 'ready' && hasPerms('mes:schedule:manage')"
+        @open="showPlan"
+      />
       <el-card shadow="never"
-        ><h3>排程甘特图</h3>
+        ><h3 ref="timelineSection">排程甘特图</h3>
         <el-form inline class="erp-query-form" @submit.prevent
           ><el-form-item label="搜索"
             ><el-input
               v-model="search"
               clearable
-              placeholder="工单、工序、人员或设备" /></el-form-item></el-form
+              placeholder="工单、工序、人员或设备" /></el-form-item>
+          <el-button v-if="focusedIds.length" @click="focusedIds = []; focusedAt = undefined; segmentPage = 1">
+            清除风险定位
+          </el-button>
+        </el-form
         ><PlanTimeline
-          :key="detail.id"
+          :key="`${detail.id}:${focusedIds.join(',')}`"
           :start-at="detail.window_start_at"
           :end-at="detail.window_end_at"
+          :focus-at="focusedAt"
           :segments="segments"
-          :operations="detail.operations"
-          :completions="detail.result.completions || []"
+          :operations="timelineOperations"
+          :completions="timelineCompletions"
           :search="search"
         /><el-table :data="pageSegments" border class="stage-table"
           ><el-table-column
@@ -442,9 +504,9 @@ onBeforeUnmount(() => {
               time(row.planned_end_at)
             }}</template></el-table-column
           ><el-table-column label="人员姓名" min-width="150">
-            <template #default="{ row }">{{ personLabel(row) }}</template>
+            <template #default="{ row }">{{ personLabel(row as PlanSegment) }}</template>
           </el-table-column><el-table-column label="设备名称" min-width="180">
-            <template #default="{ row }">{{ equipmentLabel(row) }}</template>
+            <template #default="{ row }">{{ equipmentLabel(row as PlanSegment) }}</template>
           </el-table-column><el-table-column label="人员占用" width="120"
             ><template #default="{ row }">{{
               row.person_capacity_units_snapshot === 2
@@ -501,8 +563,4 @@ onBeforeUnmount(() => {
   margin-top: 20px;
 }
 
-.plan-heading-actions {
-  display: flex;
-  gap: 12px;
-}
 </style>

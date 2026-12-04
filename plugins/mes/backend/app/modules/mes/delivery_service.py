@@ -37,8 +37,8 @@ def plain(row, fields):
     return {name: str(value) if isinstance(value := getattr(row, name), Decimal) else value for name in fields}
 
 
-SHIPMENT_FIELDS = ("id", "org_id", "shipment_no", "customer_no_snapshot", "customer_name_snapshot", "business_date", "fulfillment_mode_code", "warehouse_id", "status_code", "version_no", "note", "posted_at", "cancelled_at", "cancellation_reason", "created_at")
-RECONCILIATION_FIELDS = ("id", "org_id", "reconciliation_no", "customer_no_snapshot", "customer_name_snapshot", "period_start", "period_end", "status_code", "version_no", "note", "confirmed_at", "cancelled_at", "cancellation_reason", "created_at")
+SHIPMENT_FIELDS = ("id", "org_id", "shipment_no", "customer_no_snapshot", "customer_name_snapshot", "business_date", "fulfillment_mode_code", "warehouse_id", "status_code", "version_no", "note", "posted_at", "cancelled_at", "cancellation_reason", "created_at", "updated_at")
+RECONCILIATION_FIELDS = ("id", "org_id", "reconciliation_no", "customer_no_snapshot", "customer_name_snapshot", "period_start", "period_end", "status_code", "version_no", "note", "confirmed_at", "cancelled_at", "cancellation_reason", "created_at", "updated_at")
 LINE_FIELDS = ("id", "work_order_id", "product_item_id", "work_order_no_snapshot", "product_item_no_snapshot", "product_item_name_snapshot", "unit_code", "quantity", "unit_price", "amount")
 
 

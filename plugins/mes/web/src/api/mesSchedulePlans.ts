@@ -18,6 +18,7 @@ export type SchedulePlan = {
   window_start_at: string;
   window_end_at: string;
   created_at: string;
+  updated_at?: string;
   confirmed_at?: string | null;
 };
 export type PlanSegment = {
@@ -36,10 +37,89 @@ export type PlanSegment = {
   equipment_name_snapshot: string | null;
   equipment_name?: string | null;
   person_capacity_units_snapshot: number;
+  is_equipment_occupied: boolean;
   is_independent_inspection: boolean;
 };
+type RiskOperation = {
+  plan_operation_id: string;
+  work_order_id: string;
+  work_order_no: string;
+  operation_name: string;
+};
+type RiskEquipment = { equipment_id: string; equipment_name: string };
+export type PlanRisks = {
+  is_current: boolean;
+  bottleneck_percent: number;
+  conflict_total: number;
+  loads: Array<
+    RiskEquipment & {
+      day: string;
+      planned_minutes: number;
+      other_minutes: number;
+      available_minutes: number | null;
+      load_percent: number | null;
+      is_bottleneck: boolean;
+    }
+  >;
+  conflicts: Array<
+    RiskEquipment & {
+      kind: "overlap" | "reserved" | "unknown" | "calendar";
+      start_at: string;
+      end_at: string;
+      operation: RiskOperation;
+      other_operation: RiskOperation | null;
+      visible_sources: Array<Pick<RiskOperation, "work_order_no" | "operation_name">>;
+    }
+  >;
+  delays: Array<{
+    work_order_id: string;
+    work_order_no: string;
+    due_at: string;
+    estimated_at: string;
+    delay_minutes: number;
+    basis: "shipping" | "inspection";
+    operations: Array<Pick<RiskOperation, "plan_operation_id" | "operation_name">>;
+  }>;
+};
+export type PlanAssignment = {
+  start_at: string;
+  end_at: string;
+  equipment_name: string | null;
+  production_person_name: string | null;
+};
+export type PlanAdjustment = {
+  previous_plan_id: string;
+  previous_plan_no: string;
+  actor_user_id: string | null;
+  actor_name: string | null;
+  created_at: string;
+  note: string;
+  changes: Array<{
+    work_order_no: string;
+    operation_name: string;
+    is_requested: boolean;
+    before: PlanAssignment;
+    after: PlanAssignment;
+  }>;
+};
+export type PlanAdjustmentBody = {
+  version_no: number;
+  operation_id: string;
+  note: string;
+  planned_start_at?: string;
+  equipment_id?: string;
+  production_person_id?: string;
+};
+type AdjustmentOption = { id: string; label: string };
 export type PlanDetail = SchedulePlan & {
   risk_issues?: string[];
+  risk_detail?: PlanRisks;
+  adjustment?: PlanAdjustment | null;
+  adjustment_options?: Record<string, {
+    planned_start_at: string;
+    equipment: AdjustmentOption[];
+    people: AdjustmentOption[];
+  }>;
   readiness: Array<
     ReadinessInput & {
       id: string;
@@ -50,6 +130,7 @@ export type PlanDetail = SchedulePlan & {
   result: TrialResult;
   operations: Array<{
     id: string;
+    operation_id: string;
     work_order_id: string;
     work_order_no: string;
     operation_name: string;
@@ -78,7 +159,7 @@ export async function schedulePlans(params: Record<string, unknown>) {
   ).data;
 }
 export async function schedulePlan(id: string) {
-  return (await http.request<ApiResponse<PlanDetail>>("get", `${base}/${id}`))
+  return (await http.request<ApiResponse<PlanDetail>>("get", `${base}/${id}/review`))
     .data;
 }
 export async function savePlanReadiness(
@@ -105,5 +186,13 @@ export async function schedulePlanCommand(
       `${base}/${id}/${action}`,
       { data: { version_no: version, note } },
     )
+  ).data;
+}
+export async function adjustSchedulePlan(id: string, body: PlanAdjustmentBody) {
+  return (
+    await http.request<ApiResponse<SchedulePlan>>("post", `${base}/${id}/adjust`, {
+      data: body,
+      timeout: 120000,
+    })
   ).data;
 }

@@ -12,9 +12,9 @@ from app.core.exceptions import AppException
 from app.modules.masterdata.models import MdPerson
 from app.modules.mes import schedule_resource_service as module
 from app.modules.mes.schedule_resource_service import service, within_calendar
-from app.modules.mes.schedule_resource_schemas import PersonBody, QualificationBody, CalendarBody, CalendarExceptionBody
+from app.modules.mes.schedule_resource_schemas import PersonBody, QualificationBody, CalendarBody, CalendarExceptionBody, CalendarQuery
 from app.modules.mes.workforce_models import MesProductionPerson, MesPersonProcess
-from app.modules.mes.archive_models import MesProcess
+from app.modules.mes.archive_models import MesEquipment, MesProcess
 from app.modules.mes.calendar_models import MesResourceCalendar, MesResourceCalendarPeriod, MesResourceCalendarException
 from app.modules.mes.calendar_windows import effective_windows
 from test_schedule_trial_repository import store
@@ -91,6 +91,43 @@ def test_calendar_updates_keep_old_periods_and_reject_overlapping_dates(state):
     assert state.session.scalar(select(func.count()).select_from(MesResourceCalendarPeriod).where(MesResourceCalendarPeriod.deleted_at.is_(None))) == 3
 
 
+def test_calendar_list_filters_by_visible_resource_identity_before_pagination(state):
+    person = asyncio.run(service.save_calendar(calendar_body(state), state.actor))
+    later = calendar_body(state)
+    state.session.get(MesResourceCalendar, person["id"]).valid_to = date(2030, 11, 12)
+    later.valid_from = date(2030, 11, 12)
+    state.session.commit()
+    second = asyncio.run(service.save_calendar(later, state.actor))
+    machine = MesEquipment(org_id=state.org, created_by=state.user, equipment_no="NC_01", equipment_name="二号车床")
+    state.session.add(machine)
+    state.session.flush()
+    equipment_body = CalendarBody.model_validate(dict(calendar_body(state).model_dump(),
+        production_person_id=None, equipment_id=machine.id, calendar_name="设备正常班"))
+    equipment = asyncio.run(service.save_calendar(equipment_body, state.actor))
+
+    def page(kind, resource_keyword="", **parameters):
+        query = CalendarQuery(resource_kind=kind, resource_keyword=resource_keyword, **parameters)
+        return asyncio.run(service.calendar_page(query, state.actor))
+
+    found = page("person", "  测试员工  ", page_size=1)
+    assert found["total"] == 2 and len(found["items"]) == 1
+    row, = found["items"]
+    assert (row["resource_name"], row["resource_no"]) == ("内存测试员工", "P1")
+    assert {row["id"], page("person", "p1", page=2, page_size=1)["items"][0]["id"]} == {person["id"], second["id"]}
+    assert page("equipment", "车床", keyword="设备正常班")["items"][0]["id"] == equipment["id"]
+    assert page("equipment", "nc_01")["items"][0]["resource_name"] == "二号车床"
+    assert page("person", "车床")["total"] == 0 and page("equipment", "%")["total"] == 0
+    assert page("person", org_id=uuid4())["total"] == 0
+
+    state.actor.permission_scopes[module.LIST] = "self"
+    state.session.get(MesProductionPerson, state.person["id"]).created_by = state.other
+    state.session.commit()
+    restricted = page("person")
+    assert restricted["total"] == 2
+    assert all(item["resource_name"] is None and item["resource_no"] is None for item in restricted["items"])
+    assert page("person", "测试员工")["total"] == 0
+
+
 def test_resource_permissions_and_plugin_state_cannot_be_bypassed(state):
     state.actor.enabled_plugin_keys = []
     with pytest.raises(AppException): asyncio.run(service.save_calendar(calendar_body(state), state.actor))
@@ -106,8 +143,15 @@ def test_resource_http_permissions_and_calendar_validation_before_service(state,
     app.dependency_overrides[get_current_user]=lambda:state.actor
     page=AsyncMock(return_value=dict(items=[],total=0,page=1,page_size=20))
     monkeypatch.setattr(service,"page",page)
+    calendar_page = AsyncMock(return_value=dict(items=[], total=0, page=1, page_size=20))
+    monkeypatch.setattr(service, "calendar_page", calendar_page)
     with TestClient(app) as client:
         assert client.get("/api/mes/schedule-resources/people").status_code==200
+        url = "/api/mes/schedule-resources/calendar-list"
+        assert client.get(url, params={"resource_kind": "person", "resource_keyword": "P1"}).status_code == 200
+        assert calendar_page.call_args.args[0].resource_keyword == "P1"
+        assert client.get(url, params={"resource_kind": "unknown"}).status_code == 422
+        assert url not in client.get("/openapi.json").json()["paths"]
         state.actor.permissions=["mes:schedule_resource:list"]
         assert client.post("/api/mes/schedule-resources/calendars",json={}).status_code==403
         state.actor.permissions.append("mes:schedule_resource:manage")

@@ -27,6 +27,14 @@ export type ExchangeRateReference = {
   reference: string;
 };
 export type QuoteLine = {
+  historical_route_line_id?: string;
+  historical_route?: {
+    quotation_line_id: string;
+    quote_no: string;
+    revision: number;
+    quoted_material: string;
+    operation_names: string[];
+  };
   historical_reference?: {
     quotation_line_id: string;
     quote_no: string;
@@ -66,6 +74,8 @@ export type QuoteLine = {
   }[];
 };
 export type Quote = {
+  created_at?: string;
+  updated_at?: string;
   id?: string;
   customer_order_count?: number;
   org_id?: string;
@@ -186,6 +196,7 @@ export function engineering(quote: Quote) {
     version_no: quote.version_no,
     lines: quote.lines.map((line) => ({
       id: line.id,
+      ...(line.historical_route_line_id ? { historical_route_line_id: line.historical_route_line_id } : {}),
       quoted_material: line.quoted_material,
       weight_kg: line.weight_kg,
       unit_price: line.unit_price,

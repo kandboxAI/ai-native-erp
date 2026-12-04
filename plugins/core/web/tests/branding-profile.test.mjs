@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { getWebBranding, productBrandingHtml } from "../../../../product-branding.mjs";
+
+test("only the active deployment profile publishes its referenced images", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "erp-branding-profile-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const plugin = join(root, "plugins", "mes");
+  const profiles = join(root, "branding", "profiles");
+  const images = join(profiles, "customer");
+  mkdirSync(join(plugin, "miniprogram"), { recursive: true });
+  mkdirSync(images, { recursive: true });
+  const json = (path, value) => writeFileSync(path, JSON.stringify(value));
+  json(join(root, "product-branding.json"), { default: { title: "通用系统" } });
+  writeFileSync(join(plugin, "plugin.toml"), 'key = "mes"\nlayer = "L3"\nfrontend_manifest = "frontend.json"\n');
+  writeFileSync(join(plugin, "miniprogram", "services.ts"), "");
+  json(join(plugin, "frontend.json"), {
+    format_version: 1, web_view_roots: ["mes"], miniapp_pages: [],
+    miniapp_service_provider: "miniprogram/services.ts", branding: { title: "通用 MES" },
+  });
+  json(join(profiles, "customer.json"), {
+    plugin_key: "mes",
+    branding: {
+      title: "客户 MES", logo: "/branding/customer/mark.png", favicon: "/branding/customer/mark.png",
+      sidebar_logo_style: "wordmark",
+      login: { logo: "/branding/customer/logo.webp", background: "/branding/customer/workshop.jpg" },
+    },
+  });
+  for (const name of ["mark.png", "logo.webp", "workshop.jpg", "unused.png"]) {
+    writeFileSync(join(images, name), name);
+  }
+
+  const customer = getWebBranding(["mes"], "customer", root);
+  assert.equal(customer.branding.title, "客户 MES");
+  assert.equal(customer.branding.sidebar_logo_style, "wordmark");
+  assert.deepEqual([...customer.assets.keys()], [
+    "branding/customer/mark.png", "branding/customer/logo.webp", "branding/customer/workshop.jpg",
+  ]);
+  const html = productBrandingHtml(customer.branding).transformIndexHtml.handler(
+    '<title>Default</title><link rel="icon" href="/favicon.ico" />', { base: "/mes/" },
+  );
+  assert.match(html, /<title>客户 MES<\/title>/);
+  assert.match(html, /href="\/mes\/branding\/customer\/mark\.png"/);
+
+  const core = getWebBranding([], "customer", root);
+  assert.equal(core.branding.title, "通用系统");
+  assert.equal(core.branding.sidebar_logo_style, "standard");
+  assert.equal(core.assets.size, 0);
+});

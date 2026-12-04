@@ -195,6 +195,43 @@ def test_scheduled_tasks_are_preserved_or_require_explicit_plan_clearing(monkeyp
         assert order.note == "更新说明"
 
 
+@pytest.mark.parametrize(("refresh", "planned"), [(False, False), (True, False), (True, True)])
+def test_planning_requirement_updates_only_when_requested_for_unplanned_operation(monkeypatch, refresh, planned):
+    from datetime import UTC, datetime
+    from app.modules.mes.archive_binding import archive_service, repo as archive_repo
+    import app.modules.mes.order_service as module
+
+    user, order, task, commits, _ = lifecycle_fixture(monkeypatch)
+    task.process_id = uuid4()
+    task.is_equipment_required_snapshot = True
+    if planned:
+        task.planned_start_at = datetime(2026, 10, 23, 8, tzinfo=UTC)
+    async def item(*args):
+        return SimpleNamespace(id=order.product_item_id, item_no="P1", item_name="产品", unit_code="pcs")
+    async def lock(*args):
+        return None
+    async def dependencies(*args):
+        return []
+    async def reference(*args, **kwargs):
+        return SimpleNamespace(is_active=True, is_equipment_required=False)
+    monkeypatch.setattr(module, "get_active_item", item)
+    monkeypatch.setattr(archive_repo, "lock_organization", lock)
+    monkeypatch.setattr(archive_repo, "dependencies", dependencies)
+    monkeypatch.setattr(archive_service, "reference", reference)
+    body = WorkOrderUpdate(org_id=order.org_id, work_order_no=order.work_order_no, product_item_id=order.product_item_id,
+        planned_quantity=10, version_no=1, refresh_equipment_requirements=refresh,
+        operations=[dict(operation_no="10", operation_name="下料", process_id=task.process_id)])
+
+    if planned:
+        with pytest.raises(AppException, match="工序已有排程"):
+            asyncio.run(order_service.update(order.id, body, user))
+        assert not commits and task.is_equipment_required_snapshot is True
+    else:
+        asyncio.run(order_service.update(order.id, body, user))
+        assert commits == [True] and task.is_equipment_required_snapshot is not refresh
+        assert task.deleted_at is None
+
+
 def test_task_write_locks_parent_before_task_and_rechecks_permission_scope():
     statements = []
     user = actor("mes:production_report:create")

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ActionButton from "@/components/ActionButton/index.vue";
 import {
   computed,
   nextTick,
@@ -7,7 +8,7 @@ import {
   ref,
   watch
 } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import dayjs from "dayjs";
 import {
@@ -31,11 +32,14 @@ import { actionMessage } from "@/utils/message";
 const store = useWorkbench();
 const route = useRoute();
 const router = useRouter();
+const quotingRouteName = route.name;
+const partIdFromQuery = (value: unknown) => typeof value === "string" ? value : "";
 const form = ref<RecordData | null>(null);
 const health = ref<RecordData | null>(null);
 const checkingServices = ref(true);
 const servicesError = ref("");
-const busy = ref(false);
+const pendingActions = ref(0);
+const busy = computed(() => pendingActions.value > 0);
 const selectingMaterial = ref(false);
 const dirty = ref(false);
 const pricingMissing = ref<string[]>([]);
@@ -59,6 +63,8 @@ watch(search, value => {
 });
 const view = ref("drawing");
 const editorTab = ref("requirements");
+const editingOperationId = ref("");
+const MAX_QUOTE_OPERATIONS = 100;
 const detailPanels = ref<string[]>(["details"]);
 const pageIndex = ref(0);
 const selectedEvidence = ref<RecordData | null>(null);
@@ -66,6 +72,8 @@ const highlightedFaces = ref<number[]>([]);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let polling = false;
 let disposed = false;
+let initialized = false;
+let selectionRequest = 0;
 function stopPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
@@ -88,7 +96,9 @@ async function refreshManufacturingProcesses() {
     const rows = await request(`/parts/${id}/processes`);
     if (!Array.isArray(rows)) throw new Error("工艺选项响应格式不正确");
     if (current === processOptionsRequest && part.value?.id === id && !disposed)
-      manufacturingProcesses.value = rows;
+      manufacturingProcesses.value = rows.filter(
+        process => ["in_house", "outsourced"].includes(process.processing_type_code)
+      );
   } catch {
     if (current === processOptionsRequest && !disposed)
       processOptionsError.value = "正式工艺档案读取失败，请刷新后重试";
@@ -104,26 +114,60 @@ watch(
   },
   { immediate: true }
 );
-function processOptions(operation: RecordData) {
-  return manufacturingProcesses.value.filter(
-    p =>
-      p.processing_type_code ===
-      (operation.pricing_mode_code === "external" ? "outsourced" : "in_house")
-  );
+function manufacturingProcessLabel(process: RecordData) {
+  const mode = process.processing_type_code === "outsourced" ? "委外" : "自制";
+  return `${process.process_no} · ${process.process_name}（${mode}）`;
 }
 function clearArchiveBinding(operation: RecordData) {
   operation.process_id = null;
   operation.process_no_snapshot = null;
 }
 function selectManufacturingProcess(operation: RecordData, id: string) {
-  const selected = processOptions(operation).find(p => p.id === id);
-  if (!selected) {
-    clearArchiveBinding(operation);
+  const selected = manufacturingProcesses.value.find(p => p.id === id);
+  if (!canEditOperations.value || !selected || selected.id === operation.process_id)
     return;
-  }
-  operation.process_id = selected.id;
-  operation.process_no_snapshot = selected.process_no;
-  operation.name = selected.process_name;
+  Object.assign(operation, {
+    process_id: selected.id,
+    process_no_snapshot: selected.process_no,
+    name: selected.process_name,
+    process_type_code: selected.process_type_code ?? null,
+    pricing_mode_code: selected.processing_type_code === "outsourced" ? "external" : "hourly",
+    machine: "",
+    quote_rule_no: null,
+    hourly_rate: undefined,
+    unit_hours: undefined,
+    external_rate: undefined,
+    external_minimum_unit: 0,
+    external_price_unit_code: "kg",
+    external_weight_basis_code: "stock",
+    external_area_mm2: undefined,
+    estimate_basis: "",
+    estimate_quantity: null,
+    assumptions: [],
+    origin_code: "manual",
+    source_job_id: null,
+    evidence_refs: [],
+    parameter_sources: {}
+  });
+}
+function addOperation(id: string) {
+  const operations = form.value?.operations;
+  if (!canEditOperations.value || !operations || operations.length >= MAX_QUOTE_OPERATIONS)
+    return;
+  const operation = { id: crypto.randomUUID(), note: "" };
+  selectManufacturingProcess(operation, id);
+  if (!("process_id" in operation)) return;
+  operations.push(operation);
+  editingOperationId.value = operation.id;
+}
+function moveOperation(index: number, offset: -1 | 1) {
+  const operations = form.value?.operations;
+  const target = index + offset;
+  if (!canEditOperations.value || !operations?.[index] || !operations[target])
+    return;
+  const reordered = operations.slice();
+  [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
+  form.value!.operations = reordered;
 }
 const analysis = computed(() => part.value?.analysis || {});
 const pages = computed(() =>
@@ -232,6 +276,9 @@ const materialSelectionFeedback = computed(() => {
 const running = computed(() =>
   ["queued", "running"].includes(part.value?.job?.status_code)
 );
+const canEditOperations = computed(
+  () => hasPerms("mes:quote:manage") && !busy.value && !running.value && !externalChange.value
+);
 const analysisStateLabels: Record<string, string> = {
   completed: "完成",
   partial: "部分完成",
@@ -330,7 +377,7 @@ function operationSummary(operation: RecordData) {
     const byArea = operation.external_price_unit_code === "m2";
     const basis = byArea
       ? "按表面积"
-      : operation.external_weight_method_key === "net"
+      : operation.external_weight_basis_code === "net"
         ? "按净重"
         : "按毛坯重量";
     return `外协 · ${basis} · ${operation.external_rate == null ? "待补单价" : `¥${operation.external_rate}/${byArea ? "m²" : "kg"}`}`;
@@ -398,6 +445,9 @@ watch(
 function applyForm() {
   const data = JSON.parse(JSON.stringify(store.current));
   if (!data) return;
+  if (form.value?.id !== data.id || !data.operations.some(
+    (operation: RecordData) => operation.id === editingOperationId.value
+  )) editingOperationId.value = "";
   for (const key of numericSpecs)
     data.specs[key] =
       data.specs[key] == null ? undefined : Number(data.specs[key]);
@@ -417,8 +467,7 @@ function applyForm() {
 }
 
 async function act(action: () => Promise<void>) {
-  const previousBusy = busy.value;
-  busy.value = true;
+  pendingActions.value++;
   try {
     await action();
   } catch (error) {
@@ -433,7 +482,7 @@ async function act(action: () => Promise<void>) {
       );
     } else ElMessage.error(businessMessage((error as Error).message));
   } finally {
-    busy.value = previousBusy;
+    pendingActions.value--;
   }
 }
 
@@ -547,23 +596,34 @@ async function reloadLatestPart() {
   });
 }
 
-async function selectPart(id: string) {
-  if (disposed) return;
-  if (dirty.value) {
-    try {
-      await ElMessageBox.confirm(
-        "当前修改尚未保存，切换后将放弃这些修改。",
-        "切换零件",
-        { confirmButtonText: "切换", cancelButtonText: "继续编辑" }
-      );
-    } catch {
-      return;
-    }
+async function confirmPartChange() {
+  if (!dirty.value) return true;
+  try {
+    await ElMessageBox.confirm(
+      "当前修改尚未保存，切换后将放弃这些修改。",
+      "切换零件",
+      { confirmButtonText: "切换", cancelButtonText: "继续编辑" }
+    );
+    return true;
+  } catch {
+    return false;
   }
-  stopPolling();
+}
+
+onBeforeRouteUpdate(to => {
+  if (partIdFromQuery(to.query.part_id) !== (part.value?.id ?? ""))
+    return confirmPartChange();
+});
+
+async function selectPart(id: string, updateRoute = true) {
+  if (disposed || (updateRoute && !(await confirmPartChange()))) return;
+  if (disposed) return;
+  const selection = ++selectionRequest;
   await act(async () => {
-    const latest = await request(`/parts/${id}`);
-    if (disposed) return;
+    const { latest, rules } = await readPartSnapshot(id);
+    if (disposed || selection !== selectionRequest) return;
+    stopPolling();
+    quoteRules.value = rules;
     useLatestPart(latest);
     selectedEvidence.value = null;
     highlightedFaces.value = [];
@@ -573,11 +633,10 @@ async function selectPart(id: string) {
       ? "cost"
       : "requirements";
     detailPanels.value = ["details"];
-    await refreshRules();
-    if (disposed) return;
-    await router.replace({ path: "/mes/quoting", query: { part_id: id } });
-    // fullPath 是页面 key；修改 part_id 后旧实例可能已被销毁。
-    if (disposed) return;
+    if (updateRoute && partIdFromQuery(route.query.part_id) !== id) {
+      await router.replace({ path: route.path, query: { ...route.query, part_id: id } });
+    }
+    if (disposed || selection !== selectionRequest) return;
     let pollErrorReported = false;
     pollTimer = setInterval(async () => {
       if (disposed || polling || busy.value || store.current?.id !== id) return;
@@ -602,6 +661,12 @@ async function selectPart(id: string) {
     }, 4000);
   });
 }
+
+watch(() => partIdFromQuery(route.query.part_id), id => {
+  if (!initialized || disposed || route.name !== quotingRouteName) return;
+  const nextId = id || store.parts[0]?.id;
+  if (nextId && nextId !== part.value?.id) void selectPart(nextId, false);
+});
 
 async function removePart(item: RecordData) {
   try {
@@ -636,13 +701,17 @@ async function removePart(item: RecordData) {
         form.value = null;
         applyingForm = false;
         dirty.value = false;
-        await router.replace("/mes/quoting");
       }
       await store.refreshList();
-      if (currentDeleted && store.parts.length)
-        await selectPart(
-          store.parts[Math.max(0, Math.min(index, store.parts.length - 1))].id
-        );
+      if (currentDeleted) {
+        if (store.parts.length) {
+          await selectPart(store.parts[Math.max(0, Math.min(index, store.parts.length - 1))].id);
+        } else {
+          const query = { ...route.query };
+          delete query.part_id;
+          await router.replace({ path: route.path, query });
+        }
+      }
       ElMessage.success("零件已删除，可在“已删除”中恢复");
     });
   } finally {
@@ -1054,11 +1123,12 @@ async function approve() {
 
 onMounted(async () => {
   await act(async () => {
-    await refreshAnalysisServices();
-    await store.refreshList();
+    await Promise.all([refreshAnalysisServices(), store.refreshList()]);
+    if (disposed) return;
+    initialized = true;
+    const id = partIdFromQuery(route.query.part_id) || store.parts[0]?.id;
+    if (id) await selectPart(id, false);
   });
-  const id = String(route.query.part_id || store.parts[0]?.id || "");
-  if (id) await selectPart(id);
 });
 onBeforeUnmount(() => {
   disposed = true;
@@ -1091,11 +1161,11 @@ onBeforeUnmount(() => {
           @click="rulesEditor?.show()"
           >报价规则</el-button
         >
-        <el-button
+        <ActionButton
           v-if="hasPerms('mes:quote:manage')"
-          type="primary"
+          intent="upload"
           @click="createOpen = true"
-          >上传图纸</el-button
+          >上传图纸</ActionButton
         >
       </div>
     </header>
@@ -1888,7 +1958,7 @@ onBeforeUnmount(() => {
                     <p class="field-help">
                       {{
                         analysis.draft.added_operations
-                          ? `已自动填入 ${analysis.draft.added_operations} 道工序，可直接修改或删除。`
+                          ? `已自动填入 ${analysis.draft.added_operations} 道工序，工程可调整顺序和工艺。`
                           : analysis.draft.preserved_operations
                             ? "已保留现有工序及计价参数；本次新建议可在识别依据中查看并采用。"
                             : "暂未生成可用工序，请查看解析结果中的提示。"
@@ -1905,39 +1975,89 @@ onBeforeUnmount(() => {
                   <section class="editor-section">
                     <div class="section-title">
                       <h2>加工工序</h2>
+                      <div v-if="hasPerms('mes:quote:manage')" class="process-editor-tools">
+                        <el-select
+                          :model-value="null"
+                          filterable
+                          :loading="processOptionsLoading"
+                          :disabled="!canEditOperations || form.operations.length >= MAX_QUOTE_OPERATIONS"
+                          placeholder="添加工序"
+                          aria-label="添加工序"
+                          @change="addOperation"
+                        >
+                          <el-option
+                            v-for="process in manufacturingProcesses"
+                            :key="process.id"
+                            :label="manufacturingProcessLabel(process)"
+                            :value="process.id"
+                          />
+                        </el-select>
+                        <el-button
+                          :disabled="!canEditOperations || !form.operations.length"
+                          @click="fillFromRules()"
+                        >按规则补齐</el-button>
+                      </div>
                     </div>
+                    <p v-if="processOptionsError" class="field-help">
+                      {{ processOptionsError }}
+                      <el-button link type="primary" @click="refreshManufacturingProcesses">刷新</el-button>
+                    </p>
                     <div v-if="!form.operations.length" class="inline-empty">
-                      图纸分析完成后自动生成加工工序，可在此修改和完善。
+                      暂无加工工序。可从正式工艺档案添加。
                     </div>
-                    <details
+                    <div
                       v-for="(operation, index) in form.operations"
                       :key="operation.id"
                       class="operation-row"
                     >
-                      <summary class="operation-summary">
-                        <span class="operation-index">{{
-                          Number(index) + 1
-                        }}</span>
-                        <span class="operation-overview">
-                          <strong>{{ operation.name || "未命名工序" }}</strong>
-                          <small>{{ operationSummary(operation) }}</small>
-                        </span>
-                        <b>{{ operationAmount(Number(index)) }}</b>
-                        <span class="operation-expand">编辑</span>
-                      </summary>
-                      <div class="operation-editor">
-                        <div class="operation-name">
-                          <span>{{ Number(index) + 1 }}</span
-                          ><el-input
+                      <div class="operation-heading">
+                        <button
+                          type="button"
+                          class="operation-summary"
+                          :aria-expanded="editingOperationId === operation.id"
+                          @click="editingOperationId = editingOperationId === operation.id ? '' : operation.id"
+                        >
+                          <span class="operation-index">{{ Number(index) + 1 }}</span>
+                          <span class="operation-overview">
+                            <strong>{{ operation.name || "未命名工序" }}</strong>
+                            <small>{{ operationSummary(operation) }}</small>
+                          </span>
+                          <b>{{ operationAmount(Number(index)) }}</b>
+                          <span class="operation-expand">{{
+                            editingOperationId === operation.id ? "收起" : hasPerms("mes:quote:manage") ? "编辑" : "查看"
+                          }}</span>
+                        </button>
+                        <div v-if="hasPerms('mes:quote:manage')" class="operation-order-actions">
+                          <el-button
+                            link
+                            type="primary"
+                            :aria-label="`上移${operation.name}`"
+                            :disabled="!canEditOperations || Number(index) === 0"
+                            @click="moveOperation(Number(index), -1)"
+                          >上移</el-button>
+                          <el-button
+                            link
+                            type="primary"
+                            :aria-label="`下移${operation.name}`"
+                            :disabled="!canEditOperations || Number(index) === form.operations.length - 1"
+                            @click="moveOperation(Number(index), 1)"
+                          >下移</el-button>
+                        </div>
+                      </div>
+                      <el-form
+                        v-if="editingOperationId === operation.id"
+                        class="operation-editor"
+                        :disabled="!canEditOperations"
+                        @submit.prevent
+                      >
+                        <div v-if="!operation.process_id || canEditOperations" class="operation-name">
+                          <el-input
+                            v-if="!operation.process_id"
                             v-model="operation.name"
                             placeholder="工序名称"
-                            @input="clearArchiveBinding(operation)"
-                          /><el-button
-                            link
-                            type="danger"
-                            @click="form.operations.splice(Number(index), 1)"
-                            >删除</el-button
-                          >
+                            @input="clearProcessBinding(operation)"
+                          />
+                          <el-button v-if="canEditOperations" link type="danger" @click="form.operations.splice(Number(index), 1)">删除工序</el-button>
                         </div>
                         <div class="field vertical">
                           <label
@@ -1954,7 +2074,6 @@ onBeforeUnmount(() => {
                           <el-select
                             :model-value="operation.process_id || ''"
                             filterable
-                            clearable
                             :loading="processOptionsLoading"
                             placeholder="选择当前组织的工艺档案"
                             @change="
@@ -1964,7 +2083,7 @@ onBeforeUnmount(() => {
                             <el-option
                               v-if="
                                 operation.process_id &&
-                                !processOptions(operation).some(
+                                !manufacturingProcesses.some(
                                   p => p.id === operation.process_id
                                 )
                               "
@@ -1973,32 +2092,27 @@ onBeforeUnmount(() => {
                               disabled
                             />
                             <el-option
-                              v-for="p in processOptions(operation)"
+                              v-for="p in manufacturingProcesses"
                               :key="p.id"
                               :value="p.id"
-                              :label="`${p.process_no} · ${p.process_name}`"
+                              :label="manufacturingProcessLabel(p)"
                             />
                           </el-select>
-                          <small v-if="processOptionsError" class="field-help"
-                            >{{ processOptionsError }}
-                            <el-button
-                              link
-                              type="primary"
-                              @click="refreshManufacturingProcesses"
-                              >刷新</el-button
-                            ></small
-                          >
+                          <small v-if="canEditOperations" class="field-help">
+                            更换工艺会清空原工时和费率，可手动填写或按规则补齐。
+                          </small>
                         </div>
                         <div class="operation-source">
                           <small>{{
                             operation.origin_code === "ai"
-                              ? "自动初稿 · 可编辑，待工程确认"
+                              ? "AI 工艺初稿"
                               : "人工工序"
                           }}</small
                           ><el-button
                             v-if="operation.evidence_refs?.length"
                             link
                             size="small"
+                            :disabled="false"
                             @click="focusOperation(operation)"
                             >查看依据</el-button
                           >
@@ -2019,7 +2133,7 @@ onBeforeUnmount(() => {
                           />
                         </div>
                         <div
-                          v-if="operation.pricing_mode_code !== 'external'"
+                          v-if="!operation.process_id && operation.pricing_mode_code !== 'external'"
                           class="field vertical"
                         >
                           <label>加工类别</label>
@@ -2037,7 +2151,7 @@ onBeforeUnmount(() => {
                             />
                           </el-select>
                         </div>
-                        <div class="field vertical">
+                        <div v-if="!operation.process_id" class="field vertical">
                           <label>计价方式</label>
                           <el-select
                             v-model="operation.pricing_mode_code"
@@ -2101,7 +2215,7 @@ onBeforeUnmount(() => {
                           <div v-else>
                             <label>计费重量</label>
                             <el-select
-                              v-model="operation.external_weight_method_key"
+                              v-model="operation.external_weight_basis_code"
                             >
                               <el-option label="按毛坯重量" value="stock" />
                               <el-option label="按零件净重" value="net" />
@@ -2192,8 +2306,8 @@ onBeforeUnmount(() => {
                           :autosize="{ minRows: 2, maxRows: 4 }"
                           placeholder="补充加工要求或待确认事项"
                         />
-                      </div>
-                    </details>
+                      </el-form>
+                    </div>
                   </section>
                 </el-tab-pane>
                 <el-tab-pane label="识别依据" name="evidence" lazy>
@@ -2445,12 +2559,12 @@ onBeforeUnmount(() => {
       <main v-else class="welcome">
         <h1>从一份零件图纸开始</h1>
         <p>上传图纸，自动生成报价，再按需修改和完善。</p>
-        <el-button
+        <ActionButton
           v-if="hasPerms('mes:quote:manage')"
-          type="primary"
+          intent="upload"
           size="large"
           @click="createOpen = true"
-          >上传图纸</el-button
+          >上传图纸</ActionButton
         >
       </main>
     </div>
@@ -2529,8 +2643,8 @@ onBeforeUnmount(() => {
         ></el-form
       ><template #footer
         ><el-button @click="createOpen = false">取消</el-button
-        ><el-button type="primary" :loading="busy" @click="createPart"
-          >上传并生成报价</el-button
+        ><ActionButton intent="upload" :loading="busy" @click="createPart"
+          >上传并生成报价</ActionButton
         ></template
       ></el-dialog
     >

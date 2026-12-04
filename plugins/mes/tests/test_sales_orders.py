@@ -161,7 +161,11 @@ def test_customer_order_requires_scoped_review_before_any_production(sales):
     assert reviewed["version_no"] == order["version_no"] + 1
     assert reviewed["events"][0]["action_key"] == "approve"
     assert reviewed["events"][0]["created_by"] == str(sales.order_reviewer.user_id)
-    assert run(service.page(sales.actor, SalesOrderQuery(status_code="approved")))["total"] == 1
+    page = run(service.page(sales.actor, SalesOrderQuery(status_code="approved")))
+    assert page["total"] == 1
+    current = run(service.detail(order["id"], sales.actor))
+    assert page["items"][0]["created_at"] == current["created_at"]
+    assert page["items"][0]["updated_at"] == current["updated_at"]
     with pytest.raises(AppException, match="版本"):
         run(service.approve(order["id"], command, sales.order_reviewer))
     assert len(run(service.release(order["id"], release_body(reviewed, sales), sales.actor))["productions"]) == 1
@@ -429,6 +433,70 @@ def adopted_route(sales, quote, operations):
         return snapshot.id, part_id
 
 
+def test_whole_order_approval_creates_one_draft_batch_and_cannot_duplicate_it(sales):
+    quote = approved(sales)
+    adopted_route(sales, quote, [dict(name="CNC 粗加工", unit_hours="0.125")])
+    second_quote = approved(sales)
+    command = body(quote)
+    command.lines.append(body(second_quote, is_price_confirmed=True, adjustment_reason="客户调整数量")
+        .lines[0].model_copy(update={"quantity": Decimal("6")}))
+    order = run(service.create(command, sales.actor))
+    sales.catalogue[sales.item_id].item_no = "P1"
+    reviewer = NS(**{**vars(sales.actor), "user_id": sales.order_reviewer.user_id,
+        "permissions": [*sales.order_reviewer.permissions, "mes:sales_order:release", "mes:work_order:create"],
+        "permission_scopes": {**sales.actor.permission_scopes, **sales.order_reviewer.permission_scopes}})
+    review = SalesOrderApproval(version_no=order["version_no"], is_auto_generate=True)
+    with pytest.raises(AppException, match="权限"):
+        run(service.approve(order["id"], review, sales.order_reviewer))
+    scoped = NS(**{**vars(reviewer), "permission_scopes": {
+        **reviewer.permission_scopes, "mes:sales_order:release": "self"}})
+    with pytest.raises(AppException, match="无权"):
+        run(service.approve(order["id"], review, scoped))
+
+    result = run(service.approve(order["id"], review, reviewer))
+    assert result["status_code"] == "approved"
+    assert result["remaining_count"] == 0
+    assert result["version_no"] == order["version_no"] + 1
+    assert len(result["productions"]) == 1
+    assert {Decimal(line["quantity"]) for line in result["productions"][0]["lines"]} == {Decimal(10), Decimal(6)}
+    assert {line["status_code"] for line in result["productions"][0]["lines"]} == {"draft"}
+    assert {event["action_key"] for event in result["events"]} == {"approve", "release", "confirm"}
+    with pytest.raises(AppException, match="版本"):
+        run(service.approve(order["id"], review, reviewer))
+    with Session(sales.engine) as session:
+        assert session.scalar(select(func.count()).select_from(MesProductionOrder)) == 1
+        assert session.scalar(select(MesWorkOrderOperation.standard_minutes_per_unit)) == Decimal("7.500")
+
+
+def test_whole_order_approval_rolls_back_and_allows_manual_arrangement(sales, monkeypatch):
+    order = run(service.create(body(approved(sales)), sales.actor))
+    sales.catalogue[sales.item_id].item_no = "P1"
+    reviewer = NS(**{**vars(sales.actor), "permissions": [*sales.actor.permissions, "mes:sales_order:approve"],
+        "permission_scopes": {**sales.actor.permission_scopes, "mes:sales_order:approve": "organization"}})
+    review = SalesOrderApproval(version_no=order["version_no"], is_auto_generate=True)
+    original = module.production.create_production_in_session
+
+    async def fail(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise RuntimeError("工单生成失败")
+
+    monkeypatch.setattr(module.production, "create_production_in_session", fail)
+    with pytest.raises(RuntimeError, match="工单生成失败"):
+        run(service.approve(order["id"], review, reviewer))
+    current = run(service.detail(order["id"], sales.actor))
+    assert current["status_code"] == "confirmed"
+    assert current["version_no"] == order["version_no"]
+    assert current["remaining_count"] == 1
+    assert current["productions"] == []
+    assert "approve" not in {event["action_key"] for event in current["events"]}
+    with Session(sales.engine) as session:
+        assert session.scalar(select(func.count()).select_from(MesProductionOrder)) == 0
+
+    result = approve_order(current, sales)
+    assert result["status_code"] == "approved"
+    assert result["productions"] == []
+
+
 def test_adopted_process_seeds_editable_operations_and_partial_batch_time(sales):
     quote = approved(sales)
     snapshot_id, part_id = adopted_route(sales, quote, [
@@ -565,6 +633,70 @@ def test_engineering_receives_matching_history_without_mutating_saved_quote(sale
     # 不向无工程报价范围的业务人员泄露历史参考价格。
     actor = NS(**{**vars(sales.user), "permission_scopes": {**sales.user.permission_scopes, "mes:quotation:price": "self"}, "user_id": sales.reviewer.user_id})
     assert "historical_reference" not in run(quote_service.detail(current["id"], actor))["lines"][0]
+
+
+def test_reorders_reuse_engineering_history_route_through_work_order_creation(sales):
+    sales.body.lines[0].drawing_revision = "A"
+    previous = approved(sales)
+    with Session(sales.engine) as session:
+        process = MesProcess(org_id=sales.user.org_id, process_no="GY01", process_name="CNC加工", created_by=sales.user.user_id)
+        session.add(process)
+        session.commit()
+        process_id = process.id
+    snapshot_id, part_id = adopted_route(sales, previous, [dict(name="CNC加工", process_id=str(process_id), unit_hours="0.125")])
+    sales.body.lines[0].quantity = Decimal(20)
+    current = submit(sales)
+    line = current["lines"][0]
+    assert not line["historical_reference"]["is_compatible"]
+    assert line["historical_route"]["operation_names"] == ["CNC加工"]
+    assert line["adopted_cnc_quote_id"] is None
+
+    selected = dict(id=line["id"], quoted_material="AL6082", unit_price="13.00",
+                    historical_route_line_id=line["historical_route"]["quotation_line_id"])
+    saved = run(quote_service.engineering(current["id"], EngineeringBody(version_no=current["version_no"], lines=[selected]), sales.user))
+    assert saved["lines"][0]["adopted_cnc_quote_id"] == str(snapshot_id)
+    assert any(event["action_key"] == "reuse_route" and previous["quote_no"] in event["note"] for event in saved["events"])
+    selected.pop("historical_route_line_id")
+    selected["unit_price"] = "13.20"
+    saved = run(quote_service.engineering(current["id"], EngineeringBody(version_no=saved["version_no"], lines=[selected]), sales.user, submit=True))
+    assert saved["lines"][0]["adopted_cnc_quote_id"] == str(snapshot_id)
+    reviewed = run(quote_service.approve(saved["id"], approval(saved), sales.reviewer))
+    quoted = final_approval(reviewed, sales.reviewer)
+    order_body = body(quoted)
+    order_body.lines[0].quantity = Decimal("20")
+    order_body.lines[0].unit_price = Decimal("13.20")
+    order = approve_order(run(service.create(order_body, sales.actor)), sales)
+    actor = NS(**{**vars(sales.actor), "permissions": [p for p in sales.actor.permissions if not p.startswith("mes:quotation:")]})
+    run(service.release(order["id"], release_body(order, sales), actor))
+    with Session(sales.engine) as session:
+        operation = session.scalar(select(MesWorkOrderOperation))
+        assert operation.process_id == process_id
+        assert operation.standard_minutes_per_unit == Decimal("7.500")
+        assert operation.planned_quantity == Decimal(5)
+        assert session.scalar(select(func.count()).select_from(MesQuotationCnc).where(MesQuotationCnc.part_id == part_id)) == 1
+
+
+def test_historical_route_rejects_different_revision_and_hidden_origin(sales):
+    sales.body.lines[0].drawing_revision = "A"
+    previous = approved(sales)
+    adopted_route(sales, previous, [dict(name="CNC加工", unit_hours="0.125")])
+    sales.body.lines[0].drawing_revision = "B"
+    current = submit(sales)
+    assert "historical_route" not in current["lines"][0]
+    line = dict(id=current["lines"][0]["id"], quoted_material="AL6082", unit_price="12.80",
+                historical_route_line_id=previous["lines"][0]["id"])
+    with pytest.raises(AppException, match="历史工艺来源"):
+        run(quote_service.engineering(current["id"], EngineeringBody(version_no=current["version_no"], lines=[line]), sales.user))
+
+    sales.body.lines[0].drawing_revision = "A"
+    current = submit(sales)
+    line["id"] = current["lines"][0]["id"]
+    with Session(sales.engine) as session:
+        session.get(MesQuotation, UUID(previous["id"])).created_by = sales.reviewer.user_id
+        session.commit()
+    actor = NS(**{**vars(sales.user), "permission_scopes": {**sales.user.permission_scopes, "mes:quotation:price": "self"}})
+    with pytest.raises(AppException, match="历史工艺来源"):
+        run(quote_service.engineering(current["id"], EngineeringBody(version_no=current["version_no"], lines=[line]), actor))
 
 
 def test_history_prefers_comparable_quote_and_matches_quantity_tier(sales):

@@ -40,6 +40,7 @@ async function page(path, services, props = {}) {
     []
   );
   const exports = [
+    "calendarPage",
     "resourcePage",
     "resourceDetail",
     "saveResource",
@@ -132,6 +133,7 @@ function resources() {
   return {
     writes,
     person,
+    calendarPage: async () => ({ items: [], total: 0 }),
     resourcePage: async () => ({ items: [], total: 0 }),
     resourceDetail: async () => person,
     saveResource: async (...args) => {
@@ -231,6 +233,49 @@ test("plan Gantt opens on the first work window and expands real stages when zoo
     assert.deepEqual(state.lanes.map(row => row.label), ["P1"]);
     assert.equal(state.lanes[0].tracks.length, 2);
     assert.equal(state.lanes[0].tracks.flat().some(bar => bar.kind === "waiting_unload"), false);
+  } finally {
+    f.stop();
+  }
+});
+
+test("equipment heatmap keeps calendar days aligned and shows only selected equipment stages", async () => {
+  const load = (equipment_id, day, load_percent, extra = {}) => ({
+    equipment_id, equipment_name: equipment_id, day, load_percent,
+    is_bottleneck: load_percent >= 90, planned_minutes: 20,
+    other_minutes: 0, available_minutes: 600, ...extra
+  });
+  const segment = (equipment_id, plan_operation_id, start, end, extra = {}) => ({
+    equipment_id, plan_operation_id, work_order_no: "WO-A", operation_name: "NC车",
+    is_equipment_occupied: true, planned_start_at: `2026-12-${start}+08:00`,
+    planned_end_at: `2026-12-${end}+08:00`, ...extra
+  });
+  const peak = load("NC-4#", "2026-12-03", 92);
+  const f = await page("schedule-plans/PlanLoadHeatmap.vue", {}, {
+    startAt: "2026-12-01T08:00:00+08:00", endAt: "2026-12-05T00:00:00+08:00",
+    bottleneckPercent: 90,
+    loads: [load("MR", "2026-12-01", null, { available_minutes: 0 }), peak,
+      load("NC-4#", "2026-12-04", 0, { planned_minutes: 0 })],
+    segments: [
+      segment("NC-4#", "cross-day", "02T23:45:00", "03T00:10:00"),
+      segment("NC-4#", "cross-day", "03T00:10:00", "03T00:20:00"),
+      segment("MR", "different-device", "03T09:00:00", "03T09:15:00"),
+      segment("NC-4#", "not-occupied", "03T09:00:00", "03T09:20:00", { is_equipment_occupied: false })
+    ]
+  });
+  try {
+    const { state } = f;
+    assert.deepEqual(state.days.map(date => date.day), ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"]);
+    assert.deepEqual(state.rows.map(row => row.name), ["NC-4#", "MR"]);
+    assert.equal(state.selected.load_percent, 92);
+    assert.equal(state.loadTone(state.selected), "critical");
+    assert.equal(state.rows[0].cells[1].load, undefined);
+    assert.deepEqual(state.operations.map(({ id, when }) => ({ id, when })), [{ id: "cross-day", when: "00:00–00:20" }]);
+    state.selection = "NC-4#/2026-12-04";
+    assert.equal(state.loadLabel(state.selected), "0%");
+    assert.deepEqual(state.operations, []);
+    state.selection = "MR/2026-12-01";
+    assert.equal(state.loadLabel(state.selected), "无班次");
+    assert.equal(state.loadLabel(load("MR", "2026-12-02", null, { available_minutes: null })), "待核实");
   } finally {
     f.stop();
   }
@@ -416,6 +461,44 @@ test("person edit carries current version and qualification keeps explicit valid
     f.stop();
   }
 });
+test("calendar tabs reset resource searches and ignore an older tab response", async () => {
+  const mock = resources();
+  const calls = [];
+  let resolvePeople;
+  mock.calendarPage = async query => {
+    calls.push(query);
+    if (query.resource_keyword === "张三") return new Promise(resolve => { resolvePeople = resolve; });
+    return { items: [{ id: query.resource_kind, resource_name: "一号车床", resource_no: "NC-01" }], total: 1 };
+  };
+  const f = await page("resources/calendars/index.vue", mock);
+  try {
+    assert.equal(calls[0].resource_kind, "person");
+    f.state.query.page = 3;
+    f.state.query.org_id = "org";
+    f.state.query.resource_keyword = "张三";
+    const previous = f.state.search();
+    assert.equal(calls.at(-1).page, 1);
+    assert.equal(calls.at(-1).resource_keyword, "张三");
+
+    f.state.listKind = "equipment";
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.at(-1).resource_kind, "equipment");
+    assert.equal(calls.at(-1).org_id, "org");
+    assert.equal(calls.at(-1).resource_keyword, "");
+    resolvePeople({ items: [{ id: "person", resource_name: "张三" }], total: 1 });
+    await previous;
+    assert.equal(f.state.rows[0].resource_name, "一号车床");
+
+    f.state.query.resource_keyword = "NC-01";
+    await f.state.search();
+    assert.equal(calls.at(-1).resource_keyword, "NC-01");
+    await f.state.open();
+    assert.equal(f.state.resourceKind, "equipment");
+  } finally {
+    f.stop();
+  }
+});
+
 test("calendar batch keeps explicit lunch and refuses exceptions before unsaved weekly changes", async () => {
   const mock = resources(),
     f = await page("resources/calendars/index.vue", mock);

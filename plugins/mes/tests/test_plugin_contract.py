@@ -73,17 +73,72 @@ def test_sales_pages_use_catalog_permissions_and_contained_views():
     assert len(permissions) == len(catalog.PERMISSIONS)
 
 
-def test_quotation_catalog_projects_single_tag_to_existing_tenant_menu():
-    from app.framework.catalog import single_tag_menu_paths
+def test_mes_list_detail_menus_project_single_tag_to_existing_tenant_menu():
+    from app.framework.catalog import menu_navigation_meta
     from app.modules.menu.models import SysMenu
     from app.modules.menu.repository import build_tree
 
-    menu = SysMenu(menu_key="MesQuotations", menu_name="询价报价", menu_type_code="menu",
-        path="/mes/quotations", component="mes/quotations/index",
-        flex_form={"route": {"meta": {"keepAlive": True}}})
-    projected, = build_tree([menu], {}, single_tag_paths=single_tag_menu_paths())
-    assert projected["flex_form"]["route"]["meta"] == {"keepAlive": True, "dynamicLevel": 1}
-    assert menu.flex_form["route"]["meta"] == {"keepAlive": True}
+    definitions = {item.key: item for item in catalog.MENUS}
+    for key in ("MesQuotations", "MesQuoting", "MesSalesOrders", "MesWorkOrders", "MesScheduling", "MesSchedulePlans", "MesShipments"):
+        definition = definitions[key]
+        menu = SysMenu(menu_key=key, menu_name=definition.name, menu_type_code="menu",
+            path=definition.path, component=definition.component,
+            flex_form={"route": {"meta": {"keepAlive": True}}})
+        projected, = build_tree([menu], {}, navigation_meta=menu_navigation_meta())
+        expected = {"keepAlive": True, "dynamicLevel": 1}
+        if key == "MesQuoting":
+            expected["reuseOnQueryChange"] = True
+        assert projected["flex_form"]["route"]["meta"] == expected
+        assert menu.flex_form["route"]["meta"] == {"keepAlive": True}
+
+
+def test_mes_deployment_filters_legacy_plugin_menu_and_its_descendants(monkeypatch):
+    from app.framework import deployment
+    from app.modules.menu.models import SysMenu
+    from app.modules.menu.repository import visible_menu_rows
+
+    legacy_menu = SysMenu(menu_key="LegacyArea", menu_name="历史应用", menu_type_code="directory")
+    child = SysMenu(menu_key="CustomLegacyPage", menu_name="历史自定义页面", menu_type_code="menu",
+        parent_id=legacy_menu.id)
+    work_orders = SysMenu(menu_key="MesWorkOrders", menu_name="生产工单", menu_type_code="menu")
+    monkeypatch.setitem(deployment._CORE_MANIFEST, "legacy_menu_owners", {legacy_menu.menu_key: "legacy_plugin"})
+    deployment._menu_owners.cache_clear()
+    try:
+        assert deployment.menu_plugin_owner(legacy_menu.menu_key) == "legacy_plugin"
+        assert visible_menu_rows([legacy_menu, child, work_orders], profile="custom",
+            enabled_plugin_keys={"mes", "inv"}) == [work_orders]
+    finally:
+        deployment._menu_owners.cache_clear()
+
+
+def test_mes_extensions_are_hidden_only_in_the_user_navigation(monkeypatch):
+    from app.modules.menu.models import SysMenu
+    from app.modules.menu.repository import repository as menus
+
+    group = SysMenu(menu_key="MesExtensions", menu_name="制造扩展", menu_type_code="directory",
+        path="/mes/extensions", is_visible=True)
+    child = SysMenu(menu_key="MesEquipment", menu_name="设备集成", menu_type_code="menu",
+        parent_id=group.id, path="/mes/equipment", component="mes/capability/index", is_visible=True)
+    other = SysMenu(menu_key="MesWorkOrders", menu_name="生产工单", menu_type_code="menu",
+        path="/mes/work-orders", component="mes/work-orders/index", is_visible=True)
+
+    async def rows(*args):
+        return [group, child, other]
+
+    async def permissions(*args):
+        return {}
+
+    monkeypatch.setattr(menus, "authorized_rows_for_user", rows)
+    monkeypatch.setattr(menus, "_all_alive", rows)
+    monkeypatch.setattr(menus, "_permission_keys", permissions)
+    actor = user()
+    actor.enabled_plugin_keys = ["mes"]
+    hidden, visible = asyncio.run(menus.tree_for_user(None, actor))
+    assert hidden["menu_key"] == "MesExtensions" and not hidden["is_visible"]
+    assert hidden["children"][0]["path"] == "/mes/equipment"
+    assert visible["menu_key"] == "MesWorkOrders" and visible["is_visible"]
+    assert asyncio.run(menus.tree(None, actor))[0]["is_visible"]
+    assert group.is_visible and child.is_visible
 
 
 def test_cnc_and_sales_catalog_entries_survive_merge_with_distinct_permissions():

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ActionButton from "@/components/ActionButton/index.vue";
+import RecordTimeColumns from "./RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { computed, onMounted, reactive, ref } from "vue";
 import { hasPerms } from "@/utils/auth";
@@ -209,12 +211,12 @@ onMounted(load);
       <template #header
         ><div class="archive-header">
           <h2>{{ title }}</h2>
-          <el-button v-if="canManage" type="primary" @click="edit()"
-            >新增{{ title }}</el-button
+          <ActionButton v-if="canManage" intent="create" @click="edit()"
+            >新增{{ title }}</ActionButton
           >
         </div></template
       >
-      <el-form inline @submit.prevent="search"
+      <el-form inline class="erp-query-form" @submit.prevent="search"
         ><el-form-item
           ><el-input
             v-model="keyword"
@@ -293,6 +295,7 @@ onMounted(load);
             }}</el-tag></template
           ></el-table-column
         >
+        <RecordTimeColumns />
         <el-table-column v-if="canManage" label="操作" width="90"
           ><template #default="{ row }"
             ><el-button link type="primary" @click="edit(row as ArchiveRecord)"
@@ -397,8 +400,8 @@ onMounted(load);
                   form.is_equipment_required = value
                     ? ['machine', 'machine_inspection'].includes(value)
                     : null;
-                  if (value === 'external')
-                    form.processing_type_code = 'outsourced';
+                  if (value)
+                    form.processing_type_code = value === 'external' ? 'outsourced' : 'in_house';
                 }
               "
               ><el-option

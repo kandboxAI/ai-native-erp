@@ -38,7 +38,29 @@ class SchedulePlanQuery(PageParams):
     status_code: str | None = Field(default=None, max_length=64)
 
 
+class SchedulePlanEntriesQuery(BaseModel):
+    section: Literal["operations", "segments", "issues"] = Field(
+        description="operations 工序安排，segments 逐件阶段，issues 失败或校验原因"
+    )
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=10, ge=1, le=20)
+
+
 class SchedulePlanCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version_no: int = Field(ge=1)
     note: str = Field(min_length=1, max_length=500)
+
+
+class SchedulePlanAdjustment(SchedulePlanCommand):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    operation_id: UUID
+    planned_start_at: AwareDatetime | None = None
+    equipment_id: UUID | None = None
+    production_person_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def has_adjustment(self):
+        if not (self.planned_start_at or self.equipment_id or self.production_person_id):
+            raise ValueError("请填写新的开始时间、设备或人员")
+        return self

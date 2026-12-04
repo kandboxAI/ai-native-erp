@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ActionButton from "@/components/ActionButton/index.vue";
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -410,12 +412,12 @@ watch(() => route.query.production_order_id, search);
           @click="router.push('/mes/sales-orders')"
           >客户订单</el-button
         >
-        <el-button
-          type="primary"
+        <ActionButton
+          intent="create"
           @click="repairOnly ? (sourceVisible = true) : newProject()"
           >{{
             repairOnly ? "＋ 从原工单生成返修" : "＋ 新增生产工单"
-          }}</el-button
+          }}</ActionButton
         >
       </div>
     </div>
@@ -437,12 +439,12 @@ watch(() => route.query.production_order_id, search);
             :key="view.name"
             :value="view.name"
             :label="view.name" /></el-select
-        ><el-button @click="saveView">保存当前视图</el-button
+        ><el-button type="primary" plain @click="saveView">保存当前视图</el-button
         ><el-button v-if="selectedView" link type="danger" @click="removeView"
           >删除视图</el-button
         >
       </div>
-      <el-form inline class="filters" @submit.prevent="search">
+      <el-form inline class="erp-query-form" @submit.prevent="search">
         <el-form-item label="搜索"
           ><el-input
             v-model="filters.keyword"
@@ -593,7 +595,8 @@ watch(() => route.query.production_order_id, search);
                     mesWorkOrderStatusLabel(item)
                   }}</el-tag></template
                 ></el-table-column
-              ><el-table-column label="操作" min-width="265"
+              ><RecordTimeColumns />
+              <el-table-column label="操作" min-width="265"
                 ><template #default="{ row: item }"
                   ><OrderActions
                     :order="item"
@@ -657,11 +660,7 @@ watch(() => route.query.production_order_id, search);
               {{ row.product_count }} 款</small
             ></template
           ></el-table-column
-        ><el-table-column label="创建时间" min-width="170"
-          ><template #default="{ row }">{{
-            formatMesDate(row.created_at)
-          }}</template></el-table-column
-        >
+        ><RecordTimeColumns />
         <el-table-column label="项目操作" min-width="235" fixed="right"
           ><template #default="{ row }"
             ><el-button
@@ -768,7 +767,8 @@ watch(() => route.query.production_order_id, search);
           prop="creator_name"
           label="创建人"
           min-width="110"
-        /><el-table-column label="操作" min-width="265" fixed="right"
+        /><RecordTimeColumns />
+        <el-table-column label="操作" min-width="265" fixed="right"
           ><template #default="{ row }"
             ><OrderActions
               :order="row"

@@ -198,10 +198,13 @@ async function fixture(component = Order, props = {}, options = {}) {
     if (method === "post") {
       if (f.failPost) throw Error("暂时失败");
       if (url.endsWith("/approve")) {
+        const automatic = options.data.is_auto_generate;
         f.currentOrder = {
           ...f.currentOrder,
           status_code: "approved",
           version_no: options.data.version_no + 1,
+          remaining_count: automatic ? 0 : f.currentOrder.remaining_count,
+          productions: automatic ? [{ production_order_id: "generated" }] : [],
         };
         return { code: 0, data: f.currentOrder };
       }
@@ -549,6 +552,8 @@ test("confirmation requires order review before opening or submitting production
       id: "order",
       version_no: 1,
       status_code: "confirmed",
+      remaining_count: 1,
+      productions: [],
       lines: [{ id: "a", remaining_quantity: "10", unit_name_snapshot: "件" }],
     };
     await assert.rejects(state.startRelease(), /审核/);
@@ -557,11 +562,42 @@ test("confirmation requires order review before opening or submitting production
       f.calls.some(call => call.url.endsWith("/production-defaults") || call.url.endsWith("/release")),
       false,
     );
+    state.openApproval();
+    state.autoGenerate = false;
     await state.approveOrder();
     assert.equal(state.order.status_code, "approved");
-    assert.deepEqual(f.calls.find(call => call.url.endsWith("/approve")).data, { version_no: 1 });
+    assert.deepEqual(f.calls.find(call => call.url.endsWith("/approve")).data, {
+      version_no: 1,
+      is_auto_generate: false,
+    });
     await state.startRelease();
     assert.equal(state.releaseOpen, true);
+  } finally {
+    stop();
+  }
+});
+
+test("whole-order approval defaults to automatic generation without submitting a second request", async () => {
+  const { f, state, stop } = await fixture();
+  try {
+    state.order = f.currentOrder = {
+      id: "order",
+      version_no: 1,
+      status_code: "confirmed",
+      remaining_count: 1,
+      productions: [],
+    };
+    state.openApproval();
+    assert.equal(state.autoGenerate, true);
+    await state.approveOrder();
+    assert.deepEqual(f.calls.find(call => call.url.endsWith("/approve")).data, {
+      version_no: 1,
+      is_auto_generate: true,
+    });
+    assert.equal(state.order.productions[0].production_order_id, "generated");
+    assert.equal(state.order.remaining_count, 0);
+    assert.equal(state.approvalOpen, false);
+    assert.equal(f.calls.some(call => call.url.endsWith("/release")), false);
   } finally {
     stop();
   }

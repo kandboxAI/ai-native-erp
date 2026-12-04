@@ -93,7 +93,7 @@ watch(
             ><el-tag :type="mesStatusType(mesWorkOrderStatusKey(detail))">{{
               mesWorkOrderStatusLabel(detail)
             }}</el-tag
-            ><el-button @click="load">刷新</el-button>
+            ><el-button type="primary" plain @click="load">刷新</el-button>
           </div>
         </div>
         <el-descriptions :column="3" border

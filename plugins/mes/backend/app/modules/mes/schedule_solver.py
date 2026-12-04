@@ -160,6 +160,11 @@ def solve_trial(data):
 
     if not completions:
         return dict(status_code="PRECHECK_FAILED", issues=["没有完整的可排工单"], segments=[])
+    for operation_id, start in data.get("required_starts", {}).items():
+        stages = [s["start"] for s in segments if s["operation_id"] == operation_id]
+        if not stages:
+            return dict(status_code="INFEASIBLE", segments=[], completions=[])
+        model.add_min_equality(start, stages)
     for intervals in machine_intervals.values():
         model.add_no_overlap(intervals)
     for identifier, intervals in person_intervals.items():

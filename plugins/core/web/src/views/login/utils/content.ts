@@ -18,7 +18,7 @@ export interface LoginContent {
 export const defaultLoginContent: LoginContent = {
   schoolName: __PRODUCT_BRANDING__.login.school_name,
   englishName: __PRODUCT_BRANDING__.login.english_name,
-  logo: __PRODUCT_BRANDING__.logo,
+  logo: __PRODUCT_BRANDING__.login.logo || __PRODUCT_BRANDING__.logo,
   tagline: __PRODUCT_BRANDING__.login.tagline,
   steps: __PRODUCT_BRANDING__.login.steps,
   campusImage: __PRODUCT_BRANDING__.login.background,

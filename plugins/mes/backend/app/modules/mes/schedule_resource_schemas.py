@@ -13,6 +13,13 @@ class ResourceQuery(PageParams):
     process_id: UUID | None = None
 
 
+class CalendarQuery(PageParams):
+    org_id: UUID | None = None
+    resource_kind: Literal["person", "equipment"]
+    keyword: str | None = Field(default=None, max_length=100)
+    resource_keyword: str | None = Field(default=None, max_length=100)
+
+
 class ResourceBody(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     org_id: UUID
