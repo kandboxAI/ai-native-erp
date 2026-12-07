@@ -15,6 +15,10 @@
 
 微信小程序开发构建可将 `WEIXIN_APPID` 放在小程序目录的 `.env.local` 中。未配置时使用测试号 `touristappid`，用于本地模拟器。发布构建要求填写实际 AppID。使用微信登录时，后端还需配置对应的 `WECHAT_MINIAPP_APPID` 和 `WECHAT_MINIAPP_SECRET`。
 
+管理端可在 `plugins/core/web/.env.local` 选择 `ERP_BRANDING_PROFILE`，部署构建也可用进程环境变量指定。同名客户图片放在 `branding/profiles/<名称>/`，在配置中使用 `/branding/<名称>/<文件名>` 引用。只提供当前生效配置引用的 PNG、WebP、JPEG 或 ICO 文件。`branding.login.logo` 可使用适合登录页的横版图，`branding.logo` 和 `branding.favicon` 可使用紧凑图标。交付客户环境时一并提供对应的配置文件和图片目录，重启前端开发服务或重新构建即可生效。
+
+侧栏使用四周有留白的横版字标时，可设置 `branding.sidebar_logo_style` 为 `wordmark`，放大侧栏中的字标。默认值为 `standard`。
+
 ## 使用者：配置 MES
 
 | 文件 | 用途 |

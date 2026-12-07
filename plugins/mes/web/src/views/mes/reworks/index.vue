@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { onMounted, reactive, ref } from "vue";
 import {
@@ -82,7 +83,7 @@ onMounted(load);
       按原始报工查看返工数量，可拆分安排独立返修工单。返工数量是工序事实，不能跨工序相加作为成品数量。
     </p>
     <el-card shadow="never">
-      <el-form inline @submit.prevent="search">
+      <el-form inline class="erp-query-form" @submit.prevent="search">
         <el-form-item label="搜索"
           ><el-input
             v-model="filters.keyword"
@@ -160,6 +161,7 @@ onMounted(load);
             formatMesDate(row.reported_at)
           }}</template></el-table-column
         >
+        <RecordTimeColumns hide-updated />
         <el-table-column
           v-if="
             hasPerms('mes:work_order:create') && hasPerms('mes:work_order:list')

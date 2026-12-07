@@ -9,13 +9,12 @@ import {
 } from "vue";
 import type { tagsViewsType } from "../types";
 import { useRoute, useRouter } from "vue-router";
-import { resolveRouteTag } from "@/router/routeTag";
+import { matchesRouteTag, resolveRouteTag } from "@/router/routeTag";
 import { transformI18n, $t } from "@/plugins/i18n";
 import { responsiveStorageNameSpace } from "@/config";
 import { useSettingStoreHook } from "@/store/modules/settings";
 import { useMultiTagsStoreHook } from "@/store/modules/multiTags";
 import {
-  isEqual,
   isBoolean,
   storageLocal,
   toggleClass,
@@ -115,30 +114,7 @@ export function useTags() {
 
   function conditionHandle(item, previous, next) {
     const currentTag = resolveRouteTag(route, router.getRoutes());
-    if (currentTag && currentTag.path !== route.path)
-      return currentTag.path === item.path ? previous : next;
-    const currentName = route.name || "";
-    const itemName = item.name || "";
-
-    // 固定工作区页签也代表其内部的待办、收藏等查询视图。
-    if (item.meta?.fixedTag && currentName === itemName) return previous;
-
-    if (isBoolean(route?.meta?.showLink) && route?.meta?.showLink === false) {
-      if (Object.keys(route.query).length > 0) {
-        return currentName === itemName &&
-          isEqual(route.params, item.params || {}) &&
-          isEqual(route.query, item.query || {})
-          ? previous
-          : next;
-      } else {
-        return currentName === itemName &&
-          isEqual(route.params, item.params || {})
-          ? previous
-          : next;
-      }
-    } else {
-      return currentName === itemName ? previous : next;
-    }
+    return currentTag && matchesRouteTag(item, currentTag) ? previous : next;
   }
 
   const isFixedTag = computed(() => {

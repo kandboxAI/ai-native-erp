@@ -19,7 +19,8 @@ def test_list_returns_ordered_minimal_progress_without_per_row_requests(monkeypa
     user = actor("mes:work_order:list")
     project = SimpleNamespace(id=uuid4(), org_id=user.org_id, version_no=1, note=None,
         production_order_no="PO-1", project_name="项目", customer_id=None,
-        customer_no_snapshot="C1", customer_name_snapshot="客户", created_at=service_module.utc_now())
+        customer_no_snapshot="C1", customer_name_snapshot="客户", created_at=service_module.utc_now(),
+        updated_at=service_module.utc_now())
     orders = [MesWorkOrder(org_id=user.org_id, work_order_no=f"MO-{i}", product_item_id=uuid4(),
         product_item_no_snapshot="P1", product_item_name_snapshot="产品", unit_code="pcs",
         planned_quantity=10, production_order_id=project.id, status_code="released", priority_code="normal") for i in range(2)]
@@ -56,6 +57,8 @@ def test_list_returns_ordered_minimal_progress_without_per_row_requests(monkeypa
     monkeypatch.setattr(repository, "execution_summaries", summaries)
     method = service.list_production_orders if project_view else service.list_work_orders
     result = asyncio.run(method(MesWorkOrderListQuery(), user))
+    if project_view:
+        assert result["items"][0]["updated_at"] == project.updated_at.isoformat()
     children = result["items"][0]["orders"] if project_view else result["items"]
     progress = children[0]["operation_progress"]
     assert result["total"] == 27 and len(queries) == 1

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { onMounted, reactive, ref } from "vue";
 import {
@@ -135,7 +136,7 @@ onMounted(load);
       <p>查看执行进度。已应用排程方案的工序按方案执行；未排程的工序下单后可手动派工。</p>
     </div>
     <el-card shadow="never">
-      <el-form inline @submit.prevent="search"
+      <el-form inline class="erp-query-form" @submit.prevent="search"
         ><el-form-item label="搜索"
           ><el-input
             v-model="filters.keyword"
@@ -223,6 +224,7 @@ onMounted(load);
             formatMesDate(row.due_at)
           }}</template></el-table-column
         >
+        <RecordTimeColumns />
         <el-table-column label="操作" width="145" fixed="right"
           ><template #default="{ row }"
             ><el-button link type="primary" @click="inspect(row.id)"

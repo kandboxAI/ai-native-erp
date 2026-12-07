@@ -114,6 +114,7 @@ export type MesWorkOrder = {
 
 export type MesTask = {
   id: string;
+  created_at?: string | null;
   work_order_id: string;
   work_order_status_code?: string;
   org_id: string;
@@ -227,6 +228,7 @@ export type MesTaskDetail = MesTask & {
 };
 
 export type MesReport = {
+  created_at?: string | null;
   reporter_name?: string | null;
   note?: string | null;
   id: string;
@@ -346,6 +348,7 @@ export type MesReportChange = Omit<
   replacement_report_id?: string;
   wf_instance_id?: string;
   created_at: string;
+  updated_at?: string;
   created_by: string;
 };
 export const createMesReportChange = (id: string, data: MesReportChangeBody) =>
@@ -481,6 +484,8 @@ export const getMesScheduleResources = (params: MesScheduleParams = {}) =>
   >("get", "/api/mes/schedule-resources", { params: listQueryParams(params) });
 
 export type MesProcessTemplate = {
+  created_at?: string;
+  updated_at?: string;
   product_option?: MesOption;
   is_product_active?: boolean;
   id?: string;
@@ -513,7 +518,17 @@ export const saveMesProcessTemplate = (data: MesProcessTemplate) =>
     data.id
       ? `/api/mes/process-templates/${data.id}`
       : "/api/mes/process-templates",
-    { data },
+    {
+      data: {
+        org_id: data.org_id,
+        template_no: data.template_no,
+        template_name: data.template_name,
+        product_item_id: data.product_item_id,
+        version_no: data.version_no,
+        is_active: data.is_active,
+        operations: data.operations,
+      },
+    },
   );
 export const getMesProcessTemplateOptions = (
   params: Parameters<typeof getMesProcessTemplates>[0] & {
@@ -572,6 +587,7 @@ export const getMesDrawingHistory = (id: string, page = 1) =>
   );
 
 export type MesRework = {
+  created_at?: string | null;
   id: string;
   report_no: string;
   work_order_id: string;
@@ -712,6 +728,7 @@ export type MesProductionOrder = {
   released_count: number;
   completed_count: number;
   created_at: string;
+  updated_at?: string;
   orders: MesWorkOrder[];
 };
 export function getMesProductionOrders(params: MesListParams) {
@@ -766,7 +783,7 @@ export function updateMesProductionOrder(
     { data: { ...data, products: data.products.map(withoutDrawingDraft) } },
   );
 }
-export function updateMesWorkOrder(id: string, data: MesOrderDefinition) {
+export function updateMesWorkOrder(id: string, data: MesOrderDefinition & { refresh_equipment_requirements?: boolean }) {
   return http.request<ApiResponse<{ work_order_id: string }>>(
     "put",
     `/api/mes/work-orders/${id}`,

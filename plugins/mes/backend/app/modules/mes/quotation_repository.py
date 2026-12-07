@@ -1,4 +1,4 @@
-from sqlalchemy import select, func, or_, and_, delete, case
+from sqlalchemy import select, func, or_, and_, delete, case, tuple_
 from sqlalchemy.orm import aliased
 from uuid import UUID
 from app.auth.scope_filters import scoped_conditions
@@ -7,6 +7,22 @@ from app.framework.db.models import utc_now
 from .quotation_models import MesQuotation as Quote, MesQuotationLine as Line, MesQuotationFile as File, MesQuotationCnc as Cnc, MesQuotationEvent as Event
 from .archive_models import MesCustomer
 from .quotation_models import MesQuotationPriceTier as Tier
+from .cnc.models import CncQuote
+
+
+def same_route_requirements(source, target):
+    return and_(
+        source.org_id == target.org_id,
+        *(func.lower(func.trim(getattr(source, key))) == func.lower(func.trim(getattr(target, key)))
+          for key in ("drawing_no", "customer_material", "unit_name")),
+        func.trim(source.drawing_revision) == func.trim(target.drawing_revision),
+        func.trim(source.surface_treatment) == func.trim(target.surface_treatment),
+    )
+
+
+def has_cnc_source(line, snapshot):
+    return select(Cnc.id).where(Cnc.line_id == line.id, Cnc.part_id == snapshot.part_id,
+        Cnc.org_id == line.org_id, Cnc.deleted_at.is_(None)).correlate(line, snapshot).exists()
 
 
 class QuotationRepository:
@@ -41,6 +57,35 @@ class QuotationRepository:
             ).subquery()
         rows = (await session.execute(select(ranked).where(ranked.c.rank == 1))).mappings().all()
         return {row["line_id"]: dict(row) for row in rows}
+
+    async def historical_routes(self, session, quote_id, user, selections=None):
+        previous, item = aliased(Quote), aliased(Line)
+        statement = select(Line.id.label("line_id"), item.id.label("quotation_line_id"),
+            previous.quote_no, previous.revision, item.quoted_material,
+            CncQuote.id.label("snapshot_id"), CncQuote.inputs_snapshot,
+            func.row_number().over(partition_by=Line.id,
+                order_by=(previous.updated_at.desc(), previous.id.desc(), item.sequence_no)).label("rank")
+            ).select_from(Quote).join(Line, Line.quotation_id == Quote.id)
+        statement = statement.join(previous, and_(previous.org_id == Quote.org_id,
+            previous.customer_id == Quote.customer_id, previous.id != Quote.id))
+        statement = statement.join(item, and_(item.quotation_id == previous.id, same_route_requirements(item, Line)))
+        statement = statement.join(CncQuote, and_(CncQuote.id == item.adopted_cnc_quote_id,
+            CncQuote.org_id == item.org_id, has_cnc_source(item, CncQuote)))
+        statement = statement.where(Quote.id == quote_id, Line.org_id == Quote.org_id, Line.deleted_at.is_(None),
+            func.trim(Line.drawing_revision) != "",
+            previous.status_code == "quoted", item.deleted_at.is_(None), func.trim(item.quoted_material) != "",
+            CncQuote.inputs_snapshot["operations"][0]["name"].as_string().is_not(None),
+            *scoped_conditions(Quote, user, "mes:quotation:list"), *scoped_conditions(Quote, user, "mes:quotation:price"),
+            *scoped_conditions(previous, user, "mes:quotation:list"), *scoped_conditions(previous, user, "mes:quotation:price"))
+        if selections is not None:
+            statement = statement.where(tuple_(Line.id, item.id).in_(list(selections.items())))
+        else:
+            current = func.lower(func.trim(Line.quoted_material))
+            statement = statement.where(Line.adopted_cnc_quote_id.is_(None),
+                or_(current == "", current == func.lower(func.trim(item.quoted_material))))
+        ranked = statement.subquery()
+        rows = (await session.execute(select(ranked).where(ranked.c.rank == 1))).mappings().all()
+        return {row["line_id"]: row for row in rows}
 
     async def customer_order_count(self, session, quote_id, user):
         from .sales_order_models import MesSalesOrder as Order, MesSalesOrderLine as OrderLine

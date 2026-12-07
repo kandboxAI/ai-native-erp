@@ -154,7 +154,8 @@ class ProductionService:
         operations = await repo.template_operations(session, row.id)
         return dict(id=str(row.id), org_id=str(row.org_id), template_no=row.template_no, template_name=row.template_name,
                     product_item_id=str(row.product_item_id) if row.product_item_id else None, version_no=row.version_no,
-                    is_active=row.is_active, operations=[dict(process_id=str(op.process_id) if op.process_id else None, equipment_id=str(op.equipment_id) if op.equipment_id else None,
+                    is_active=row.is_active, created_at=row.created_at, updated_at=row.updated_at,
+                    operations=[dict(process_id=str(op.process_id) if op.process_id else None, equipment_id=str(op.equipment_id) if op.equipment_id else None,
                     requirement_id=str(op.requirement_id) if op.requirement_id else None, operation_no=op.operation_no, operation_name=op.operation_name,
                     standard_minutes_per_unit=float(op.standard_minutes_per_unit) if op.standard_minutes_per_unit is not None else None,
                     operation_description=op.operation_description, work_center_name=op.work_center_name,
@@ -249,7 +250,7 @@ class ProductionService:
                     work_order_no=order.work_order_no, operation_name=task.operation_name_snapshot, product_item_name=order.product_item_name_snapshot,
                     rework_quantity=float(report.rework_quantity), allocated_quantity=float(allocated),
                     pending_quantity=float(max(0, report.rework_quantity - allocated)), unit_name=order.unit_code,
-                    reported_at=report.reported_at.isoformat(),
+                    reported_at=report.reported_at.isoformat(), created_at=report.created_at.isoformat(),
                     repairs=[dict(id=str(row.id), work_order_no=row.work_order_no, planned_quantity=float(row.planned_quantity),
                         good_quantity=float(row.good_quantity), status_code=row.status_code,
                         operation_count=repair_counts.get(row.id, 0)) for row in assigned if row.id in visible]))

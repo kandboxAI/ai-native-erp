@@ -28,6 +28,7 @@ const IFrame = () => import("@/layout/frame.vue");
 
 // 动态路由
 import { getAsyncRoutes } from "@/api/routes";
+import { resolveRouteTag, restoreRouteTags } from "./routeTag";
 
 const PAGE_NOT_FOUND_ROUTE_NAME = "PageNotFound" as const;
 
@@ -199,26 +200,17 @@ function handleAsyncRoutes(routeList) {
     ...routerArrays,
     ...usePermissionStoreHook().flatteningRoutes.filter(v => v?.meta?.fixedTag)
   ];
-  const workspacePaths = new Set(["/welcome", "/workbench", "/assistant"]);
   const cachedTags = useMultiTagsStoreHook().getMultiTagsCache
     ? useMultiTagsStoreHook().multiTags || []
     : [];
-  const singleTagPaths = new Set(
-    router
-      .getRoutes()
-      .filter(route => route.meta.dynamicLevel === 1)
-      .map(route => route.path)
-  );
-  const latestCachedTag = new Map(cachedTags.map(tag => [tag.path, tag]));
-  useMultiTagsStoreHook().handleTags("equal", [
-    ...fixedTags,
-    ...cachedTags.filter(
-      tag =>
-        !workspacePaths.has(tag.path) &&
-        !fixedTags.some(fixed => fixed.path === tag.path) &&
-        (!singleTagPaths.has(tag.path) || latestCachedTag.get(tag.path) === tag)
-    )
-  ]);
+  const registered = router.getRoutes();
+  const workspaces = new Set(["/welcome", "/workbench", "/assistant"]);
+  useMultiTagsStoreHook().handleTags("equal", restoreRouteTags(
+    fixedTags,
+    cachedTags,
+    tag => workspaces.has(tag.path) ? undefined :
+      resolveRouteTag(router.resolve({ path: tag.path, query: tag.query }), registered)
+  ));
   addPathMatch();
 }
 

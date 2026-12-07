@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ActionButton from "@/components/ActionButton/index.vue";
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { onMounted, ref } from "vue";
 import draggable from "vuedraggable/src/vuedraggable";
@@ -146,15 +148,15 @@ onMounted(load);
           定义可复用的工序顺序和说明。选用时复制到工单，后续修订不修改已有工单。
         </p>
       </div>
-      <el-button
+      <ActionButton
         v-if="hasPerms('mes:process_template:manage')"
-        type="primary"
+        intent="create"
         @click="edit()"
-        >新增模板</el-button
+        >新增模板</ActionButton
       >
     </div>
     <el-card shadow="never"
-      ><el-form inline @submit.prevent="search"
+      ><el-form inline class="erp-query-form" @submit.prevent="search"
         ><el-form-item label="搜索"
           ><el-input
             v-model="keyword"
@@ -197,7 +199,8 @@ onMounted(load);
               row.is_active ? "可选用" : "已停用"
             }}</el-tag></template
           ></el-table-column
-        ><el-table-column label="操作" width="110"
+        ><RecordTimeColumns />
+        <el-table-column label="操作" width="110"
           ><template #default="{ row }"
             ><el-button link type="primary" @click="edit(row)">{{
               hasPerms("mes:process_template:manage") ? "查看 / 修订" : "查看"

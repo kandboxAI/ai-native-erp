@@ -94,6 +94,8 @@ class OrderService:
                 raise _conflict("不能变更工单组织或返修来源")
             from .inventory_service import inventory_service
             editable = order.status_code in {"draft", "released"} and not await repository.history_exists(session, order.id) and not await inventory_service.has_history(session, order.id)
+            if body.refresh_equipment_requirements and not editable:
+                raise _conflict("工单已锁定生产配置，不能同步工艺档案的设备要求")
             manufacturing = ("material_name_snapshot", "heat_treatment_snapshot", "surface_treatment_snapshot", "process_requirement_snapshot", "outsourced_due_at")
             if not editable and any(field in body.model_fields_set and getattr(body, field) != getattr(order, field, None) for field in manufacturing):
                 raise _conflict("已有执行记录，不能更改材料、处理要求或外协交期")
@@ -135,7 +137,12 @@ class OrderService:
                     if operation.assigned_user_id and not await repository.is_active_assignee(session, operation.assigned_user_id, order.org_id):
                         raise AppException("派工人员不存在、已停用或不可访问工单组织")
                 old = await repository.work_order_operations(session, order.id)
-                bindings = await prepare_operations(session, body.operations, order.org_id, old)
+                bindings = await prepare_operations(session, body.operations, order.org_id, old,
+                    refresh_equipment_requirements=body.refresh_equipment_requirements)
+                if body.refresh_equipment_requirements:
+                    for operation, binding in zip(body.operations, bindings, strict=True):
+                        if binding.get("is_equipment_required_snapshot") is False and (operation.equipment_id or operation.workstation_name):
+                            raise _conflict(f"工序 {operation.operation_no}（{operation.operation_name}）不占本厂设备，请先清除指定的设备和工作站")
                 def configuration(row, existing):
                     return (row.operation_no, row.operation_name_snapshot if existing else row.operation_name,
                         row.planned_quantity if existing else row.planned_quantity or body.planned_quantity,
@@ -145,8 +152,15 @@ class OrderService:
                         getattr(row, "process_id", None), getattr(row, "equipment_id", None), getattr(row, "requirement_id", None),
                         getattr(row, "standard_minutes_per_unit", None))
                 changed = body.product_item_id != order.product_item_id or body.planned_quantity != order.planned_quantity or [configuration(row, True) for row in old] != [configuration(row, False) for row in body.operations]
-                if changed and any(row.planned_start_at is not None for row in old):
+                refreshed = []
+                if not changed and body.refresh_equipment_requirements:
+                    refreshed = [(row, binding["is_equipment_required_snapshot"]) for row, binding in zip(old, bindings, strict=True)
+                                 if "is_equipment_required_snapshot" in binding
+                                 and binding["is_equipment_required_snapshot"] != row.is_equipment_required_snapshot]
+                if (changed and any(row.planned_start_at is not None for row in old)) or any(row.planned_start_at is not None for row, _ in refreshed):
                     raise _conflict("工序已有排程，请先清空这些工序的计划时间，再调整产品、数量或工序配置")
+                for row, equipment_required in refreshed:
+                    row.is_equipment_required_snapshot = equipment_required
                 order.work_order_no, order.product_item_id = body.work_order_no, item.id
                 order.product_item_no_snapshot, order.product_item_name_snapshot, order.unit_code = item.item_no, item.item_name, item.unit_code
                 order.planned_quantity = body.planned_quantity
@@ -182,7 +196,10 @@ class OrderService:
                 task.priority_code = body.priority_code
                 task.version_no += 1
                 task.updated_at, task.updated_by = utc_now(), user.user_id
-            repository.add(session, touch(order, user, "updated", note="变更生产配置" if editable else "变更交期、优先级或说明", previous=order.status_code))
+            note = "变更生产配置" if editable else "变更交期、优先级或说明"
+            if body.refresh_equipment_requirements:
+                note = "变更生产配置并核对工艺档案设备要求"
+            repository.add(session, touch(order, user, "updated", note=note, previous=order.status_code))
             await session.commit()
             return {"id": str(order.id), "work_order_id": str(order.id)}
 

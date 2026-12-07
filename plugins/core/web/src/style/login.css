@@ -55,6 +55,15 @@
   height: 72px;
   object-fit: contain;
 }
+.login-wordmark {
+  mix-blend-mode: multiply;
+}
+.school-logo.login-wordmark {
+  max-width: 40%;
+}
+.login-compact-wordmark {
+  display: none;
+}
 .school-name {
   color: #12184c;
   font-family: "STKaiti", "KaiTi", serif;
@@ -409,6 +418,22 @@
   }
   .login-form {
     max-width: 440px;
+  }
+}
+@media (max-width: 800px) and (min-height: 561px) {
+  .login-heading-branded {
+    position: relative;
+    padding-inline-end: 110px;
+  }
+  .login-compact-wordmark {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    display: block;
+    width: 104px;
+    height: 42px;
+    object-fit: contain;
+    object-position: right center;
   }
 }
 @media (max-height: 740px) {

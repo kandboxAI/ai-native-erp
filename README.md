@@ -11,6 +11,7 @@
 | 浏览器运行 ERP | 按本文第 1～4 节操作 |
 | ERP＋DSH 桌面联调 | ERP 运行后，继续第 5 节 |
 | 打包 ERP＋DSH 安装包 | 第 6 节及[完整桌面指南](plugins/core/docs/desktop-packaging.md) |
+| 在服务器发布桌面客户端下载 | [上传安装包并发布下载清单](plugins/core/docs/desktop-packaging.md#管理端工作台下载入口) |
 | 维护数据库、接入业务插件 | [数据库维护](plugins/core/docs/database-workflow.md)、[插件接入](plugins/core/docs/business-plugin-integration.md) |
 | 小程序开发、服务端智能体等扩展 | [开发上手](plugins/core/docs/developer-quickstart.md)、[AI 元数据与网关](plugins/core/docs/harness-sync.md) |
 

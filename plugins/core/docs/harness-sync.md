@@ -6,6 +6,10 @@
 
 `stage` 区分 `route`（路由或租户开通）、`policy`（只读客户端、写接口未开放或静态目录过期）、`permission`（功能权限）、`approval`（写入确认失效）、`business`（业务接口返回失败）及 `response`（响应契约不符）。`reason` 提供固定原因标识；权限失败附带要求的权限组与未持有的权限项，`any` 组只需满足其中一项。业务接口的具体错误正文仍不复制到日志。预期的“等待用户确认”409 不作为失败输出。需要重启后端后复现，历史失败不会补记；本日志改动无需迁移或重建索引。
 
+Harness `/api/harness/api` 用 `MAX_UPSTREAM_RESPONSE_BYTES` 限制业务读取响应（2 MiB），用 `MAX_TOOL_RESPONSE_BYTES` 限制返回给工具的 JSON 响应（45,000 字节）。超限时的原因分别是 `upstream_response_too_large` 和 `tool_response_too_large`，投影策略超限使用 `response_projection_limit`。`LLM_GATEWAY_*` 管理调用模型的配额、请求体和输出 token。排程等明细查询按业务 API 提供的摘要和分页读取。
+
+MES 排程查询先用 `GET /api/mes/schedule-plans` 按方案编号搜索，从结果取方案 UUID。`GET /api/mes/schedule-plans/{identifier}` 向智能体返回摘要。用 `GET /api/mes/schedule-plans/{identifier}/entries` 按 `section=operations`、`segments` 或 `issues` 分页读取工序、逐件阶段或失败原因。更新后要同步 HTTP 快照，启用了检索索引的租户还需发布新索引。
+
 EDU 统一包将 hr/ar/fac/tkt 提供器及受控表、接口归入 edu，保留原领域名称。当前教育部署的快照分组为 core、inv、edu，不再按四个内部模块分别维护。已安装实例需完成 EDU 升级并重新同步/发布索引；旧索引不代表新的归属已就绪。详见归并说明（开发仓库/插件中的 `edu-consolidation.md`，未随纯底座分发）。
 
 已有分片仅因归属变化需调整时，可在 plugins/core/backend/ 离线执行 `python -m app.integrations.harness_catalog_cli repartition --plugin <新key>`。它只重新分配已有结构证据，缺字段或证据冲突则拒绝生成，不代替数据库同步；接口快照用原 `harness_http_cli sync`。

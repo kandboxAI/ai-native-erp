@@ -46,6 +46,8 @@ import { formatTime } from "@/utils/datetime";
 import { useAiPageContextStore } from "@/store/modules/aiPageContext";
 import type { AiQuestionContext } from "@/utils/aiPageContext";
 import {
+  askDesktopAssistant,
+  continueDesktopAssistant,
   desktopAssistantPath,
   registerDesktopAssistant
 } from "@/utils/desktopAssistant";
@@ -63,11 +65,6 @@ const props = withDefaults(
 );
 const isHome = computed(() => props.surface === "home");
 const branding = __PRODUCT_BRANDING__;
-
-const emit = defineEmits<{
-  /** 本机智能体对话面板打开或关闭。 */
-  assistantStateChange: [open: boolean];
-}>();
 
 type WorkbenchTab = "todos" | "messages" | "announcements" | "favorites";
 
@@ -95,9 +92,6 @@ const isAgentRoute = computed(
     props.surface === "assistant" &&
     route.path === desktopAssistantPath
 );
-watch(assistantOpen, open => emit("assistantStateChange", open), {
-  immediate: true
-});
 const assistantPrompt = ref("");
 const menuSearchOpen = ref(false);
 const today = new Date();
@@ -241,13 +235,30 @@ async function openDesktopDsh(
   }
 }
 
-async function submitDesktopPrompt() {
-  const prompt = assistantPrompt.value.trim();
-  if (!isErpDesktop || !prompt) return;
-  if (await openDesktopDsh("chat", prompt, assistantContext.value)) {
+async function submitDesktopPrompt(prompt: string) {
+  try {
+    await askDesktopAssistant(router, prompt, assistantContext.value);
+    // 智能体页的请求处理器负责保留发送失败的问题，便于重试。
+    if (isAgentRoute.value) return;
     assistantPrompt.value = "";
     assistantContext.value = undefined;
+  } catch {
+    ElMessage.error("智能体暂时无法打开，请稍后重试");
   }
+}
+
+async function resumeDesktopConversation() {
+  try {
+    await continueDesktopAssistant(router);
+  } catch {
+    ElMessage.error("智能体暂时无法打开，请稍后重试");
+  }
+}
+
+function retryDesktopAssistant() {
+  return assistantPrompt.value
+    ? submitDesktopPrompt(assistantPrompt.value)
+    : resumeDesktopConversation();
 }
 window.addEventListener("resize", syncAssistantBounds);
 window.addEventListener("scroll", syncAssistantBounds, true);
@@ -794,7 +805,7 @@ useTodoRefresh(() => void loadInbox());
         <div ref="assistantSurface" class="desktop-assistant-surface">
           <div v-if="assistantError" class="desktop-assistant-error">
             <p>{{ assistantError }}</p>
-            <button type="button" @click="openDesktopDsh('recent')">
+            <button type="button" @click="retryDesktopAssistant">
               重试
             </button>
           </div>
@@ -934,11 +945,20 @@ useTodoRefresh(() => void loadInbox());
                 AI 建议附来源，重要操作由你确认。
               </p>
               <div class="desktop-dsh-links">
-                <button type="button" @click="openDesktopDsh('recent')">
+                <button type="button" @click="resumeDesktopConversation">
                   <IconifyIconOnline icon="ri:history-line" />
                   继续最近会话
                 </button>
               </div>
+            </div>
+            <div v-else class="desktop-download-entry">
+              <RouterLink :to="{ name: 'DesktopClientDownload' }">
+                下载桌面版
+                <IconifyIconOnline
+                  icon="ri:arrow-right-up-line"
+                  aria-hidden="true"
+                />
+              </RouterLink>
             </div>
           </div>
         </section>
@@ -1635,6 +1655,29 @@ useTodoRefresh(() => void loadInbox());
   gap: 8px;
   width: 100%;
   min-width: 0;
+}
+
+.desktop-download-entry {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.desktop-download-entry a {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  min-height: 22px;
+  color: var(--el-color-primary);
+  font-size: 13px;
+}
+
+.desktop-download-entry a:hover {
+  text-decoration: underline;
+}
+
+.desktop-download-entry a:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
 }
 
 .desktop-dsh-question {

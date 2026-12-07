@@ -20,7 +20,6 @@ type ModuleCard = {
 
 const router = useRouter();
 const permissionStore = usePermissionStoreHook();
-const assistantOpen = ref(false);
 const applicationsVisible = ref(false);
 
 const moduleCards: ModuleCard[] = [
@@ -96,10 +95,8 @@ function openModule(item: ModuleCard) {
 
 <template>
   <main class="application-home">
-    <section
-      :class="['application-shell', { 'assistant-open': assistantOpen }]"
-    >
-      <PersonalWorkbench @assistant-state-change="assistantOpen = $event">
+    <section class="application-shell">
+      <PersonalWorkbench>
         <template #common-business>
           <header class="common-business-heading">
             <h2><IconifyIconOnline icon="ri:box-3-line" />常用业务</h2>
@@ -183,11 +180,6 @@ function openModule(item: ModuleCard) {
   width: min(1760px, calc(100% - 64px));
   padding: clamp(24px, 4vh, 42px) 0 36px;
   margin: 0 auto;
-}
-
-.application-shell.assistant-open {
-  width: calc(100% - 12px);
-  padding: 6px 0;
 }
 
 .common-business-heading {

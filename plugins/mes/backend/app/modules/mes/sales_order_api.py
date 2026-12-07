@@ -57,7 +57,12 @@ async def update(identifier: UUID, body: SalesOrderEdit, user=Depends(require_pe
 @router.post("/{identifier}/approve")
 async def approve(identifier: UUID, body: SalesOrderApproval,
         user=Depends(require_permissions([LIST, "mes:sales_order:approve"]))):
-    return success_response(await service.approve(identifier, body, user), "客户订单审核通过")
+    try:
+        result = await service.approve(identifier, body, user)
+    except IntegrityError as error:
+        raise AppException("审核发生冲突，请刷新后核对订单和生产安排", 409) from error
+    message = "已审核并生成生产工单，待工程复核" if body.is_auto_generate else "客户订单审核通过"
+    return success_response(result, message)
 
 
 @router.post("/{identifier}/release")

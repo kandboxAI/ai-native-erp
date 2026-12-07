@@ -2,12 +2,13 @@ import { getPluginsList } from "./build/plugins.ts";
 import postcssConfig from "./postcss.config.js";
 import { readDeployment } from "../../../deployment.mjs";
 import {
-  getProductBranding,
+  getWebBranding,
   loginStepIcons,
   productBrandingHtml
 } from "../../../product-branding.mjs";
 import remixIcons from "@iconify/json/json/ri.json" with { type: "json" };
 import { deploymentViews } from "./build/deploymentViews.ts";
+import { brandingAssets } from "./build/brandingAssets.ts";
 import { pluginDependencies } from "./build/pluginDependencies.ts";
 import { pluginWebSourceRoots } from "../../../plugin-sources.mjs";
 import { include, exclude } from "./build/optimize.ts";
@@ -22,10 +23,10 @@ import {
 
 export default async ({ mode }: ConfigEnv): Promise<UserConfigExport> => {
   const deployment = readDeployment();
-  const branding = getProductBranding(deployment.plugins);
   const { VITE_CDN, VITE_PORT, VITE_COMPRESSION, VITE_PUBLIC_PATH } =
     wrapperEnv(loadEnv(mode, root));
   const agentRuntimeEnv = loadEnv(mode, root, "");
+  const { branding, assets } = getWebBranding(deployment.plugins, agentRuntimeEnv.ERP_BRANDING_PROFILE);
   const agentRuntimeApiTarget =
     agentRuntimeEnv.VITE_AGENT_RUNTIME_API_TARGET || "http://127.0.0.1:8000";
   const apiBaseUrl =
@@ -88,6 +89,7 @@ export default async ({ mode }: ConfigEnv): Promise<UserConfigExport> => {
     },
     plugins: [
       pluginDependencies(pluginWebSourceRoots(deployment.plugins)),
+      brandingAssets(assets),
       productBrandingHtml(branding),
       deploymentViews(deployment.plugins),
       ...(await getPluginsList(VITE_CDN, VITE_COMPRESSION))

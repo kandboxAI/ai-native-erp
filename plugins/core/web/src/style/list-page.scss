@@ -3,6 +3,46 @@
   margin-bottom: 20px;
 }
 
+.erp-page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 20px;
+
+  > :first-child {
+    flex: 1 1 16rem;
+    min-width: 0;
+  }
+
+  h2,
+  h3 {
+    margin: 0;
+  }
+
+  p {
+    margin: 6px 0 0;
+    color: var(--el-text-color-secondary);
+  }
+
+  > .el-button,
+  > .erp-page-heading__actions {
+    margin-inline-start: auto;
+  }
+}
+
+.erp-page-heading__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+
+  > .el-button + .el-button {
+    margin-left: 0;
+  }
+}
+
 .el-form--inline:not(.el-form--label-top) {
   display: flex;
   flex-wrap: wrap;

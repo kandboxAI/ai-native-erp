@@ -2,6 +2,8 @@ import { http } from "@/utils/http/index";
 import type { ApiResponse, MesPage, MesOption } from "./mes";
 export type ResourceRow = {
   id: string;
+  created_at?: string;
+  updated_at?: string;
   org_id: string;
   version_no: number;
   is_active: boolean;
@@ -17,6 +19,11 @@ export type ResourceRow = {
   qualifications?: Qualification[];
   periods?: CalendarPeriod[];
   exceptions?: CalendarException[];
+};
+export type CalendarResourceKind = "person" | "equipment";
+export type CalendarListRow = ResourceRow & {
+  resource_name: string | null;
+  resource_no: string | null;
 };
 export type Qualification = {
   id: string;
@@ -80,6 +87,22 @@ export async function resourcePage(
     await http.request<ApiResponse<MesPage<ResourceRow>>>(
       "get",
       `${base}/${kind}`,
+      { params },
+    )
+  ).data;
+}
+export async function calendarPage(params: {
+  org_id?: string;
+  resource_kind: CalendarResourceKind;
+  keyword: string;
+  resource_keyword: string;
+  page: number;
+  page_size: number;
+}) {
+  return (
+    await http.request<ApiResponse<MesPage<CalendarListRow>>>(
+      "get",
+      `${base}/calendar-list`,
       { params },
     )
   ).data;

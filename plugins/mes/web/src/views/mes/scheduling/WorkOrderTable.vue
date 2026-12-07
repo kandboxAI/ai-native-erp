@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import { computed, ref } from "vue";
 import type { MesTask } from "@plugins/mes/web/src/api/mes";
 import { formatMesDate } from "../shared";
@@ -182,6 +183,7 @@ defineExpose({ clearSelection: () => table.value?.clearSelection() });
         formatMesDate(row.first.due_at)
       }}</template></el-table-column
     >
+    <RecordTimeColumns />
     <el-table-column label="操作" :width="editable ? 190 : 110" fixed="right">
       <template #default="{ row }">
         <el-button type="primary" link @click="expand(row as ScheduleWorkOrder)"

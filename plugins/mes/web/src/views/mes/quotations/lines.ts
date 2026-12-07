@@ -27,6 +27,29 @@ export function fillHistoricalPrices(quote: Quote) {
   }
 }
 
+export function canReuseHistoricalRoute(line: QuoteLine) {
+  const source = line.historical_route;
+  return !!source && (!line.quoted_material.trim() ||
+    line.quoted_material.trim().toLowerCase() === source.quoted_material.trim().toLowerCase());
+}
+
+export function selectHistoricalRoute(line: QuoteLine, selected: boolean) {
+  const source = line.historical_route;
+  if (!selected || !source || !canReuseHistoricalRoute(line)) {
+    line.historical_route_line_id = undefined;
+    return;
+  }
+  if (!line.quoted_material.trim()) line.quoted_material = source.quoted_material;
+  line.historical_route_line_id = source.quotation_line_id;
+}
+
+export function fillHistoricalRoutes(quote: Quote) {
+  if (!["pending", "pricing"].includes(quote.status_code)) return;
+  for (const line of quote.lines) {
+    if (!line.adopted_cnc_quote_id && canReuseHistoricalRoute(line)) selectHistoricalRoute(line, true);
+  }
+}
+
 export const matchesDrawing = (line: QuoteLine, keyword: string) =>
   line.drawing_no
     .toLocaleLowerCase()

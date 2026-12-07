@@ -1,9 +1,11 @@
 from uuid import UUID
 from sqlalchemy import select, func, or_
+from sqlalchemy.orm import aliased
 from app.auth.scope_filters import scoped_conditions
 from app.core.exceptions import AppException
 from .sales_order_models import MesSalesOrder as Order, MesSalesOrderLine as Line, MesSalesProduction as Batch, MesSalesAllocation as Allocation, MesSalesOrderEvent as Event
-from .quotation_models import MesQuotation as Quote, MesQuotationLine as QuoteLine, MesQuotationCnc
+from .quotation_models import MesQuotation as Quote, MesQuotationLine as QuoteLine
+from .quotation_repository import has_cnc_source, same_route_requirements
 from .cnc.models import CncQuote
 from .models import MesWorkOrder, MesProductionOrder
 
@@ -21,15 +23,23 @@ class SalesOrderRepository:
 
     async def adopted_process(self, session, order, source, user):
         """仅投影有权安排生产的订单所引用的已采用工艺；不暴露核价金额或人员信息。"""
+        original, original_line = aliased(Quote), aliased(QuoteLine)
+        historical_source = (select(original_line.id).select_from(original_line)
+            .join(original, original.id == original_line.quotation_id)
+            .where(original.id != Quote.id, original.org_id == Quote.org_id, original.customer_id == Quote.customer_id,
+                original.status_code.in_(("quoted", "voided")), original.deleted_at.is_(None),
+                original_line.org_id == original.org_id, original_line.deleted_at.is_(None),
+                original_line.adopted_cnc_quote_id == CncQuote.id, has_cnc_source(original_line, CncQuote),
+                same_route_requirements(original_line, QuoteLine),
+                func.lower(func.trim(original_line.quoted_material)) == func.lower(func.trim(QuoteLine.quoted_material)))
+            .correlate(Quote, QuoteLine, CncQuote).exists())
         row = (await session.execute(select(QuoteLine.adopted_cnc_quote_id, CncQuote.inputs_snapshot)
             .select_from(Line).join(Order, Order.id == Line.order_id)
             .join(QuoteLine, QuoteLine.id == Line.quotation_line_id)
             .join(Quote, Quote.id == QuoteLine.quotation_id)
             .outerjoin(CncQuote, (CncQuote.id == QuoteLine.adopted_cnc_quote_id)
                 & (CncQuote.org_id == Order.org_id)
-                & select(MesQuotationCnc.id).where(MesQuotationCnc.line_id == QuoteLine.id,
-                    MesQuotationCnc.part_id == CncQuote.part_id, MesQuotationCnc.org_id == Order.org_id,
-                    MesQuotationCnc.deleted_at.is_(None)).correlate(QuoteLine, CncQuote, Order).exists())
+                & or_(has_cnc_source(QuoteLine, CncQuote), historical_source))
             .where(Line.id == source.id, Line.order_id == order.id, Line.org_id == Order.org_id,
                 Line.deleted_at.is_(None), QuoteLine.org_id == Order.org_id, QuoteLine.deleted_at.is_(None),
                 Quote.org_id == Order.org_id, Quote.deleted_at.is_(None), Quote.status_code == "quoted",

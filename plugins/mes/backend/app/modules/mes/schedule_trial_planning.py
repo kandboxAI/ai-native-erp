@@ -5,10 +5,13 @@ from decimal import Decimal, ROUND_CEILING
 from hashlib import sha256
 import json
 from math import ceil, floor
+from zoneinfo import ZoneInfo
 
 from .calendar_windows import effective_windows
 from .schedule_limits import MAX_STAGES, MAX_RESOURCE_WINDOW_COMBINATIONS
 from .schedule_capacity import capacity_issues
+
+LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
 
 def snapshot_key(snapshot):
@@ -71,7 +74,8 @@ def prepare(snapshot, scope):
             execution_kind_code=getattr(processes.get(t.process_id),"execution_kind_code",None),
             process_id=str(t.process_id) if t.process_id else None, standard_minutes_per_unit=t.standard_minutes_per_unit,
             is_quality_required=t.is_quality_required, status_code=t.status_code) for t in tasks[o.id]]) for o in snapshot["orders"]],
-        processes=[dict(id=str(p.id), process_name=p.process_name, execution_kind_code=getattr(p,"execution_kind_code",None),
+        processes=[dict(id=str(p.id), process_name=p.process_name, process_no=getattr(p,"process_no",None),
+            execution_kind_code=getattr(p,"execution_kind_code",None),
             is_equipment_required=getattr(p,"is_equipment_required",None)) for p in snapshot["processes"]],
         issues=base_issues(snapshot, scope))
 
@@ -87,6 +91,7 @@ def resource_fingerprint(snapshot):
 
 def base_issues(snapshot, scope):
     issues = []
+    processes = {process.id: process for process in snapshot["processes"]}
     if set(scope.work_order_ids) != {o.id for o in snapshot["orders"]} or snapshot["hidden_route"]:
         issues.append("工单或完整工序路线不在当前排程管理范围内，请重新选择")
     for order in snapshot["orders"]:
@@ -119,13 +124,27 @@ def base_issues(snapshot, scope):
                 issues.append(f"{title}：存在执行或报工事实，不重新安排首件")
             if task.planned_quantity != order.planned_quantity:
                 issues.append(f"{title}：工序数量与交付数量不同，请先核对，不自动换算")
-            process = next((p for p in snapshot["processes"] if p.id == task.process_id), None)
+            process = processes.get(task.process_id)
+            workstation = (getattr(task, "workstation_name_snapshot", None) or "").strip()
+            if not process or process.processing_type_code not in {"in_house", "outsourced"}:
+                issues.append(f"{title}：请在工单工序选用本组织启用的自制或委外工艺档案")
+                continue
             execution_kind = getattr(process, "execution_kind_code", None)
-            if not execution_kind and getattr(process, "processing_type_code", None) == "outsourced":
-                issues.append(f"{title}：请在工艺档案中确认排程执行类别为“委外（不占本厂机器）”")
-            elif execution_kind != "external" and (not task.standard_minutes_per_unit or task.standard_minutes_per_unit <= 0):
+            if (process.processing_type_code == "outsourced") != (execution_kind == "external"):
+                issues.append(f"{title}：请在工艺档案中核对加工类型和排程执行类别。委外工艺请选择“委外（不占本厂机器）”")
+                continue
+            if not execution_kind:
+                issues.append(f"{title}：请先在工艺档案确认排程执行类别")
+                continue
+            if execution_kind != "external" and (not task.standard_minutes_per_unit or task.standard_minutes_per_unit <= 0):
                 issues.append(f"{title}：缺少单件标准工时")
-            if not task.equipment_id and (getattr(task, "workstation_name_snapshot", None) or "").strip():
+            requires_machine = execution_kind in {"machine", "machine_inspection"}
+            source_required = getattr(task, "is_equipment_required_snapshot", None)
+            if source_required is not None and source_required != requires_machine:
+                issues.append(f"{title}：工单旧设备要求与当前工艺档案不同，请修订工单工序后重新读取")
+            if not requires_machine and (task.equipment_id or workstation):
+                issues.append(f"{title}：当前工艺不占用本厂设备，请到工单工序清除已指定的设备或工作站")
+            elif requires_machine and not task.equipment_id and workstation:
                 issues.append(f"{title}：已指定工作站但尚未关联正式设备，请先核对设备限制")
     return issues
 
@@ -252,7 +271,9 @@ def build_problem(snapshot, request):
                 else:
                     reason = "本组织没有可排程的生产人员，请核对人员档案"
             elif not has_qualification:
-                reason = "人员在排程窗口内没有该工艺的有效资格，请核对技能及有效期"
+                process = processes.get(process_id)
+                entry = " · ".join(filter(None, [getattr(process, "process_no", None), getattr(process, "process_name", None)]))
+                reason = f"排程窗口内缺少{f'“{entry}”' if entry else '该工艺'}的有效人员资格，请在「生产人员与技能」维护工艺及有效期"
             elif not has_qualified_window:
                 reason = ("工作时段与该工艺的资格有效期不重合" if has_work_window
                     else "有该工艺资格的人员在本次排程窗口内没有可用工作时段，请核对工作日历和请假例外")
@@ -264,13 +285,13 @@ def build_problem(snapshot, request):
             issues.append(f"{label}：缺少匹配工艺、日历和可信可用时段的设备")
         return people, machines
 
-    def inspection_operation(config, identifier):
+    def inspection_operation(config, identifier, label):
         process=processes.get(config.process_id)
         if not process or process.processing_type_code!="in_house" or getattr(process,"execution_kind_code",None) not in {"inspection","machine_inspection"}:
             issues.append("检验必须选择工艺档案中已明确的有效检验工艺，不能以加工资格代替")
         if process and getattr(process,"is_equipment_required",None) is not config.is_equipment_required:
             issues.append("检验设备要求须与正式工艺定义一致")
-        people,machines=candidates(config.process_id,machine_required=config.is_equipment_required)
+        people,machines=candidates(config.process_id,machine_required=config.is_equipment_required,label=label)
         return dict(id=identifier,process_id=str(config.process_id),kind="machine" if config.is_equipment_required else "inspection",
             is_inspection=True,run=int(config.minutes_per_piece.to_integral_value(rounding=ROUND_CEILING)),
             setup=0,load=0,unload=0,two=False,lunch=False,people=people,machines=machines)
@@ -285,6 +306,9 @@ def build_problem(snapshot, request):
             continue
         if rule.version_no != order.version_no or not rule.is_readiness_confirmed:
             issues.append(f"{order.work_order_no}：请核对最新版本，并确认材料、图纸、程序及刀具的最早就绪时间")
+        ready_minute = max(0, minutes(rule.ready_at, True))
+        if ready_minute >= horizon:
+            issues.append(f"{order.work_order_no}：预计就绪时间已到达或超过窗口结束，请核对就绪时间或延长排程窗口")
         operations = []
         for task in [t for t in snapshot["tasks"] if t.work_order_id == order.id]:
             labels["operation"][str(task.id)] = task.operation_name_snapshot
@@ -300,8 +324,10 @@ def build_problem(snapshot, request):
             declared=getattr(process,"execution_kind_code",None)
             if (process.processing_type_code=="outsourced") != (op.kind_key=="external"):
                 issues.append(f"{task.operation_name_snapshot}：委外/自制属性与执行类别不一致，请先维护工艺档案")
+                continue
             if not declared or declared!=op.kind_key:
                 issues.append(f"{task.operation_name_snapshot}：请先在工艺档案明确排程执行类别，工单不能自行把加工资格当检验资格或改为人工绕开设备")
+                continue
             required=op.kind_key in {"machine","machine_inspection"}
             source_required=getattr(task,"is_equipment_required_snapshot",None)
             if getattr(process,"is_equipment_required",None) is not required or (source_required is not None and source_required is not required):
@@ -324,15 +350,29 @@ def build_problem(snapshot, request):
                 setup=op.setup_minutes, load=op.load_minutes, unload=op.unload_minutes, two=op.supervision_key == "two_machines",
                 lunch=op.is_lunch_auto_allowed, people=people, machines=machines)
             if op.kind_key=="external":
-                if int(order.planned_quantity)>1 and not op.external_remaining_return_at:
-                    issues.append(f"{task.operation_name_snapshot}：缺少剩余批量预计回厂时间")
-                operation["external_returns"]={"first":minutes(op.external_first_return_at,True),
-                    "remaining":minutes(op.external_remaining_return_at,True) if op.external_remaining_return_at else horizon}
-                if any(not 0<=v<=horizon for v in operation["external_returns"].values()):issues.append("委外预计回厂须在本次窗口内")
+                batches = []
+                if not released:
+                    batches.append(("first", "首件预计回厂", op.external_first_return_at))
+                if int(order.planned_quantity) > 1:
+                    batches.append(("remaining", "剩余批量预计回厂", op.external_remaining_return_at))
+                operation["external_returns"] = {}
+                title = f"{order.work_order_no} / {task.operation_name_snapshot}"
+                for key, name, at in batches:
+                    if at is None:
+                        issues.append(f"{title}：请填写{name}时间")
+                        continue
+                    offset = minutes(at, True)
+                    operation["external_returns"][key] = offset
+                    if at < origin or offset >= horizon:
+                        real_time = at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
+                        issues.append(f"{title}：{name} {real_time} 不在排程窗口内或未留出回厂检验时间，请核对日期或调整排程窗口")
+                    elif offset < ready_minute:
+                        issues.append(f"{title}：{name}早于工单预计最晚就绪时间，请核对委外日期和工单就绪条件")
             if op.inspection:
                 qa_id=f"{task.id}:inspection"
-                operation["after_inspection"]=inspection_operation(op.inspection,qa_id)
                 labels["operation"][qa_id]=f"{task.operation_name_snapshot} · 回厂检验" if op.kind_key=="external" else f"{task.operation_name_snapshot} · 工序放行"
+                operation["after_inspection"] = inspection_operation(op.inspection, qa_id,
+                    f"{order.work_order_no} / {labels['operation'][qa_id]}")
                 segment_count+=max(1,int(order.planned_quantity))*4
             operations.append(operation)
             if released:operation["setup"]=0
@@ -349,7 +389,7 @@ def build_problem(snapshot, request):
                 issues.append("首件/最终检验必须选用有效自制检验工艺，并具有真实资格及日历")
             if inspector and getattr(inspector,"is_equipment_required",None) is not request.inspection.is_equipment_required:
                 issues.append("检验机器需求须与工艺档案一致，不能省略三坐标等已确认的检验设备")
-            inspection = inspection_operation(request.inspection,"first_inspection")
+            inspection = inspection_operation(request.inspection, "first_inspection", f"{order.work_order_no} / 独立首件及最终检验")
         group_key=str(order.production_order_id) if rule.delivery_mode_key=="whole_project" and getattr(order,"production_order_id",None) else str(order.id)
         shipping_complete=rule.shipping_preparation_minutes is not None and bool(rule.shipping_windows) and (rule.delivery_mode_key=="individual" or getattr(order,"production_order_id",None) not in snapshot.get("incomplete_projects",set()))
         if any(w.start_at<origin or w.end_at>end for w in rule.shipping_windows):issues.append("出货时段须在本次排程窗口内")
@@ -357,7 +397,7 @@ def build_problem(snapshot, request):
             remaining_only=bool(released),first_actual_release=minutes(released,False) if released else None,
             shipping_complete=shipping_complete,shipping_preparation=rule.shipping_preparation_minutes,
             shipping_windows=[(minutes(w.start_at,True),minutes(w.end_at,False)) for w in rule.shipping_windows],
-            ready=max(0, minutes(rule.ready_at, True)), due=minutes(order.due_at, False) if order.due_at else 0,
+            ready=ready_minute, due=minutes(order.due_at, False) if order.due_at else 0,
             operations=operations, inspection=inspection))
         if inspection:
             segment_count += max(1, int(order.planned_quantity)) * 4
@@ -372,4 +412,6 @@ def build_problem(snapshot, request):
     labels["operation"].update(first_inspection="首件全路线检验", final_inspection="剩余批量最终检验")
     previous={str(t.id):max(0,minutes(t.planned_start_at,True)) for t in snapshot["tasks"] if getattr(t,"planned_start_at",None)}
     return dict(horizon=horizon, orders=orders, reservations=reservations,previous_starts=previous,
+        equipment_windows={str(identifier): value["work"] for identifier, value in equipment_windows.items()},
+        unknown_equipment_ids=sorted(unknown_machines),
         time_limit_seconds=request.time_limit_seconds), list(dict.fromkeys(issues)), labels

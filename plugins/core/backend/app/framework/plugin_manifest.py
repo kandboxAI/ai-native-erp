@@ -202,6 +202,9 @@ def _validate_branding(branding: object, path: Path) -> None:
         elif key in asset_fields:
             if not asset(value):
                 fail()
+        elif key == "sidebar_logo_style":
+            if value not in ("standard", "wordmark"):
+                fail()
         elif key == "login":
             if not isinstance(value, dict):
                 fail()

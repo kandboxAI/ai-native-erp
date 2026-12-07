@@ -193,6 +193,61 @@ Intel macOS 改为 `--arch x64`。当前 Harness 的 macOS 本地无签名分支
 
 正式签名由 ERP 打包命令增加 `--signed`，并使用已部署的 HTTPS 后端。Windows 的 EV/签名工具配置、macOS 的签名证书及公证配置，按 Harness 的平台打包文档准备。签名、上传、更新服务和公开发布分别完成；本文不把本地未签名产物当成正式可分发版本。
 
+### 管理端工作台下载入口
+
+网页工作台的「下载桌面版」在打开页面时读取管理端部署前缀下的 `assistant-releases.json`。各客户维护自己的安装包和版本清单，页面品牌来自管理端品牌配置。发布新客户端只更新服务器上的安装包和清单，刷新下载页即可看到，无需重新构建前端、重启后端或重载 Nginx。
+
+**每次发布**
+
+1. 将已验收的安装包完整上传到服务器发布目录的 `downloads/`。路径使用实际部署目录，文件名使用英文、数字、点、横线或下划线，建议带版本号。
+2. 在服务器的 ERP 仓库根目录执行以下命令。将 `<发布目录绝对路径>` 和 `<安装包文件名>` 替换为实际值，并填写安装包版本。
+
+   ```sh
+   python3 scripts/publish_erp_client.py --root '<发布目录绝对路径>' \
+     --version 1.0.0 --platform win_x64 --file '<安装包文件名>' \
+     --note '首个正式版本'
+   ```
+
+3. 刷新下载页，选择发布的版本并验证安装包能下载。管理端若部署在子路径，用 `/<部署前缀>/assistant-releases.json` 和 `/<部署前缀>/downloads/<安装包文件名>` 验证响应。
+
+服务器只需 Python 3.9 或以上版本的标准库。发布账号须能写入发布目录，Nginx 运行账号须能读取清单和安装包。平台为 `win_x64`、`mac_arm64` 或 `mac_x64`。同版本可分次发布各平台，命令合并平台入口并保留历史版本。新版本排在首位，作为下载页默认版本。`--note` 可多次填写，`--released-at` 可指定 `YYYY-MM-DD`。
+
+**首次部署与前端更新**
+
+如果前端部署会整目录覆盖 `dist`，将发布目录独立存放，避免前端构建带来的空清单覆盖线上记录。已有线上清单和安装包可迁移到该目录。首次配置 Nginx 时，将以下示例中的 `/path/to/client-releases` 替换为发布目录的绝对路径。管理端部署在子路径时，为两个 `location` 加上同一前缀。
+
+```nginx
+location = /assistant-releases.json {
+    alias /path/to/client-releases/assistant-releases.json;
+    default_type application/json;
+    add_header Cache-Control "no-store" always;
+}
+
+location ^~ /downloads/ {
+    alias /path/to/client-releases/downloads/;
+    autoindex off;
+}
+```
+
+首次修改 Nginx 配置后，用 `nginx -t` 检查，再按服务器部署方式重载（如 `sudo systemctl reload nginx`）。后续将安装包上传到该发布目录的 `downloads/`，发布命令的 `--root` 指向同一发布目录。
+
+**清单格式**
+
+```json
+{
+  "releases": [
+    {
+      "version": "1.0.0",
+      "released_at": "2026-12-01",
+      "notes": ["首个正式版本"],
+      "downloads": { "win_x64": "downloads/erp-client-1.0.0.exe" }
+    }
+  ]
+}
+```
+
+清单也兼容 HTTPS 安装包地址或以 `/` 开头的本站路径。命令生成的 `downloads/安装包文件名` 会按管理端部署前缀解析。未提供对应平台安装包时，页面显示「暂未提供」。
+
 ## 5. 独立 DSH 与组合包的区别
 
 独立 DSH 在未设置 `ERP_DEV_URL`、`ERP_DIST_DIR`、`ERP_API_URL`、`DSH_ERP_BRANDING` 的新终端运行。仍在 **Harness 根目录**先安装依赖、执行 `pnpm build:artifacts`，然后 `pnpm dev:desktop`；使用自己的模型/身份配置，不加载 ERP 页面。

@@ -42,6 +42,18 @@ export default {
       }
     },
     {
+      path: "/client-download",
+      name: "DesktopClientDownload",
+      component: () => import("@/views/about/ClientDownload.vue"),
+      meta: {
+        title: "下载桌面版",
+        hiddenTag: true,
+        icon: "ri:download-2-line",
+        hideSidebar: true,
+        showLink: false
+      }
+    },
+    {
       // 保留旧地址，按内容进入首页或工作台。
       path: "/personal-workbench",
       name: "PersonalWorkbench",

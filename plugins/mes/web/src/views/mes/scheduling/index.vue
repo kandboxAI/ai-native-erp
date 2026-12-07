@@ -494,7 +494,7 @@ onBeforeUnmount(() => {
         <h2>生产排程</h2>
         <p class="muted">选择货品工单进行自动排程，展开查看和调整各道工序。</p>
       </div>
-      <el-button @click="load">刷新</el-button>
+      <el-button type="primary" plain @click="load">刷新</el-button>
     </div>
     <el-card shadow="never" class="filter-card">
       <el-radio-group v-model="view" @change="changeView"
@@ -504,7 +504,7 @@ onBeforeUnmount(() => {
           >设备时间轴</el-radio-button
         ></el-radio-group
       >
-      <el-form inline class="filters" @submit.prevent="search">
+      <el-form inline class="filters erp-query-form" @submit.prevent="search">
         <el-form-item label="组织"
           ><RemoteSelect
             v-model="filters.org_id"
@@ -901,7 +901,7 @@ onBeforeUnmount(() => {
       <p>
         调整未开始工序的计划时间与设备；清空时间表示取消安排。任一工序冲突时整批不保存。
       </p>
-      <div class="sequence-toolbar">
+      <div class="sequence-toolbar erp-query-form">
         <el-date-picker
           v-model="sequenceStart"
           type="datetime"
@@ -1068,7 +1068,6 @@ h2 {
   flex-wrap: wrap;
   gap: 10px;
   align-items: center;
-  margin-bottom: 16px;
 }
 
 .equipment-panel {

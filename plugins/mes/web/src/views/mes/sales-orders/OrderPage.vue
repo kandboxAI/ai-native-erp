@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import { actionMessage } from "@/utils/message";
 import { computed, ref, watch, onDeactivated, onBeforeUnmount } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -7,6 +8,7 @@ import { hasPerms } from "@/utils/auth";
 import ListPagination from "@/components/ListPagination/index.vue";
 import ActionButton from "@/components/ActionButton/index.vue";
 import RemoteSelect from "../components/RemoteSelect.vue";
+import CustomerOrderApproval from "./CustomerOrderApproval.vue";
 import CustomerOrderEdit from "./CustomerOrderEdit.vue";
 import {
   DISCOUNTS,
@@ -75,6 +77,8 @@ const customerPo = ref(""),
   note = ref("");
 const requestKey = ref(crypto.randomUUID());
 const releaseKey = ref(crypto.randomUUID());
+const approvalOpen = ref(false);
+const autoGenerate = ref(true);
 const releaseOpen = ref(false);
 const editOpen = ref(false);
 const unitNames = ref<Record<string, string>>({});
@@ -121,11 +125,20 @@ const canCreate = computed(
   () => hasPerms("mes:sales_order:manage") && hasPerms("mes:quotation:list"),
 );
 const canApprove = computed(() => hasPerms("mes:sales_order:approve"));
+const PRODUCTION_BATCH_LIMIT = 100;
+const canArrangeProduction = computed(
+  () => hasPerms("mes:sales_order:release") && hasPerms("mes:work_order:create"),
+);
+const automaticApprovalUnavailable = computed(() => {
+  if (!canArrangeProduction.value) return "当前账号缺少下达生产需求或创建生产工单权限。";
+  const pending = order.value?.remaining_count ?? 0;
+  if (!pending) return "当前订单没有待安排的货品。";
+  if (pending > PRODUCTION_BATCH_LIMIT)
+    return `待安排货品超过 ${PRODUCTION_BATCH_LIMIT} 项，请在审核后分批安排。`;
+  return "";
+});
 const canRelease = computed(
-  () =>
-    order.value?.status_code === "approved" &&
-    hasPerms("mes:sales_order:release") &&
-    hasPerms("mes:work_order:create"),
+  () => order.value?.status_code === "approved" && canArrangeProduction.value,
 );
 let generation = 0;
 let sourceRequest = 0,
@@ -231,6 +244,7 @@ async function changeCustomer(id?: string) {
 async function load() {
   const token = ++generation;
   order.value = undefined;
+  approvalOpen.value = false;
   releaseOpen.value = false;
   editOpen.value = false;
   choices.value = {};
@@ -288,6 +302,7 @@ watch(
 );
 onDeactivated(() => {
   generation++;
+  approvalOpen.value = false;
   releaseOpen.value = false;
 });
 onBeforeUnmount(() => {
@@ -425,22 +440,26 @@ async function confirmOrder() {
   });
   order.value = result;
 }
+function openApproval() {
+  if (order.value?.status_code !== "confirmed" || !canApprove.value) return;
+  autoGenerate.value = !automaticApprovalUnavailable.value && order.value.productions.length === 0;
+  approvalOpen.value = true;
+}
 async function approveOrder() {
   const current = order.value;
-  if (current?.status_code !== "confirmed" || !canApprove.value) return;
+  if (!approvalOpen.value || current?.status_code !== "confirmed" || !canApprove.value) return;
+  if (autoGenerate.value && automaticApprovalUnavailable.value)
+    throw Error(automaticApprovalUnavailable.value);
   const token = generation;
-  await ElMessageBox.confirm(
-    "请核对客户、货品、成交数量、单价和承诺交期。审核通过后，该订单可以生成生产工单。",
-    "审核客户订单",
-    { type: "warning", confirmButtonText: "审核通过" },
-  );
-  if (token !== generation) return;
+  const generate = autoGenerate.value;
   const result = await orderRequest<CustomerOrder>(`/${current.id}/approve`, "post", {
     version_no: current.version_no,
+    is_auto_generate: generate,
   });
   if (token !== generation) return;
   order.value = result;
-  ElMessage.success("客户订单审核通过");
+  approvalOpen.value = false;
+  ElMessage.success(generate ? "已审核并生成生产工单，待工程复核" : "客户订单审核通过");
 }
 async function startRelease() {
   if (!canRelease.value) throw Error("客户订单审核通过后才能安排生产");
@@ -455,7 +474,7 @@ async function startRelease() {
     .value!.lines.filter((line) => Number(line.remaining_quantity) > 0)
     .map((source, index) => ({
       source,
-      selected: index < 100,
+      selected: index < PRODUCTION_BATCH_LIMIT,
       quantity: Number(source.remaining_quantity),
       product_item_id: "",
       unit: "",
@@ -505,8 +524,8 @@ async function release() {
   const token = generation;
   const { id, version_no } = order.value!;
   const rows = releaseRows.value.filter((row) => row.selected);
-  if (rows.length > 100)
-    throw Error("每张生产工单最多安排 100 项货品，请分批勾选");
+  if (rows.length > PRODUCTION_BATCH_LIMIT)
+    throw Error(`每张生产工单最多安排 ${PRODUCTION_BATCH_LIMIT} 项货品，请分批勾选`);
   if (
     !rows.length ||
     rows.some(
@@ -592,7 +611,7 @@ async function back() {
           {{
             isNew
               ? "先选择客户，再从该客户的已审核报价中选货，确认成交与交付日期。"
-              : "客户订单确认后需审核，审核通过后可分批生成生产工单。"
+              : "审核时可选择整单生成生产工单，或审核后分批安排。"
           }}
         </p>
       </div>
@@ -907,7 +926,7 @@ async function back() {
       <section v-if="releaseOpen && !editOpen" class="sales-order-panel">
         <h3>本次生产安排</h3>
         <p>
-          货品和单位自动带入；未建档的货品在确认生成工单时建立档案。每次最多 100
+          货品和单位自动带入，未建档的货品在确认生成工单时建立档案。每次最多 {{ PRODUCTION_BATCH_LIMIT }}
           项，已采用的报价工艺自动带入，工程复核后下单。
         </p>
         <el-table :data="releaseRows" border
@@ -1087,7 +1106,7 @@ async function back() {
           <el-button
             v-if="order.status_code === 'confirmed' && canApprove"
             type="primary"
-            @click="run(approveOrder)"
+            @click="openApproval"
             >审核</el-button
           >
           <el-button
@@ -1179,6 +1198,7 @@ async function back() {
             label="待安排项数"
             width="120"
           />
+          <RecordTimeColumns />
           <el-table-column v-if="canApprove" label="操作" width="88" fixed="right">
             <template #default="{ row }">
               <el-button
@@ -1202,6 +1222,15 @@ async function back() {
         />
       </section>
     </template>
+    <CustomerOrderApproval
+      v-model="approvalOpen"
+      v-model:auto-generate="autoGenerate"
+      :order-no="order?.order_no"
+      :customer-name="order?.customer_name_snapshot"
+      :busy="busy"
+      :unavailable-reason="automaticApprovalUnavailable"
+      @approve="run(approveOrder)"
+    />
   </main>
 </template>
 

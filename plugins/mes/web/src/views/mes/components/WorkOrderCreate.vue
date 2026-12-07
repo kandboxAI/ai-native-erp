@@ -60,6 +60,7 @@ const emit = defineEmits<{
 }>();
 const formRef = ref<FormInstance>();
 const saving = ref(false);
+const refreshEquipmentRequirements = ref(false);
 const drawingFiles = ref<ProductDrawing[]>([]);
 const drawingRevision = ref("");
 function drawingRemoved(file: ProductDrawing) {
@@ -102,6 +103,7 @@ const required = (label: string) => ({
   trigger: "change",
 });
 watch(visible, (value) => {
+  refreshEquipmentRequirements.value = false;
   if (props.purpose !== "configure") releaseProductDrawings(drawingFiles.value);
   drawingFiles.value = [];
   if (value) {
@@ -250,6 +252,7 @@ async function submit(publish = false) {
         ? await updateMesWorkOrder(props.initialOrder.id, {
             ...payload,
             version_no: props.initialOrder.version_no,
+            refresh_equipment_requirements: operationStep.value && refreshEquipmentRequirements.value,
           })
         : await createMesWorkOrder(payload);
     message(
@@ -440,6 +443,9 @@ async function submit(publish = false) {
       </section>
       <p v-else>图纸与模型请在工单详情的“工单图纸”中维护。</p>
       <WorkOrderOperations v-if="operationStep" :editor="operationsEditor" />
+      <el-checkbox v-if="operationStep && purpose === 'edit' && !configurationLocked" v-model="refreshEquipmentRequirements">
+        保存时同步当前工艺档案的设备要求
+      </el-checkbox>
       <p class="publish-note">
         {{
           operationStep

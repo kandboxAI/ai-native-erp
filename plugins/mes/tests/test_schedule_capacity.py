@@ -1,6 +1,8 @@
 """明显无解的产能诊断；不扩大资源能力，不访问数据库。"""
-from app.modules.mes.schedule_capacity import available_minutes, capacity_issues
-from test_schedule_solver import op, order, inspection
+from datetime import datetime, timezone
+
+from app.modules.mes.schedule_capacity import available_minutes, capacity_issues, route_blockers
+from test_schedule_solver import op, order, inspection, solve
 
 
 def issues(value):
@@ -57,3 +59,36 @@ def test_external_work_only_checks_its_independent_inspection_not_factory_proces
     value = order(quantity=2,operations=[external]);value["inspection"] = None
     result = issues(value)
     assert len(result) == 1 and "独立检验" in result[0] and "1200分钟" in result[0]
+
+
+def test_first_route_release_must_precede_remaining_outsource_return():
+    def external(identifier, first, remaining):
+        return dict(id=identifier, process_id=identifier, kind="external", people=[], machines=[],
+            external_returns={"first": first, "remaining": remaining}, after_inspection=inspection())
+
+    blank = external("blank", 60, 150)
+    surface = external("surface", 180, 400)
+    work = order(quantity=4, operations=[blank, op(run=10), surface]); work["inspection"] = None
+    problem = dict(orders=[work])
+    labels = {"order": {"order": "TEST-4"}, "operation": {"blank": "下料", "surface": "拉丝"}}
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    assert solve([work])["status_code"] == "INFEASIBLE"
+    result = route_blockers(problem, labels, start)
+    assert len(result) == 1 and "TEST-4 / 下料 / 剩余批量" in result[0]
+    assert "10:30" in result[0] and "11:01" in result[0]
+
+    blank["external_returns"]["remaining"] = 240
+    assert solve([work])["status_code"] == "OPTIMAL"
+    assert not route_blockers(problem, labels, start)
+
+
+def test_route_reports_continuous_window_shortage_even_with_enough_total_minutes():
+    windows = [[0, 18], [30, 48]]
+    task = op(run=20, kind="manual", machines=[], people=[dict(id="p", work=windows, auto=windows)])
+    work = order(operations=[task]); work["inspection"] = None
+    labels = {"order": {"order": "TEST-4"}, "operation": {"op": "去毛刺"}}
+    assert not capacity_issues([work], labels)
+    assert solve([work])["status_code"] == "INFEASIBLE"
+    result = route_blockers(dict(orders=[work]), labels, datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert len(result) == 1 and "去毛刺" in result[0] and "连续 20 分钟" in result[0]

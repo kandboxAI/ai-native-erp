@@ -24,6 +24,7 @@ export type ExceptionCase = {
   resolved_at?: string;
   closed_at?: string;
   created_at: string;
+  updated_at?: string;
   version_no: number;
   is_overdue: boolean;
   allowed_actions: ExceptionAction[];
