@@ -29,7 +29,16 @@ type UploadTicket = {
 };
 
 /** 上传场景由后端登记，例如 courseware、physical_exam_attachment。 */
-export async function uploadFile(file: File, scene: string): Promise<FileItem> {
+export async function uploadFile(
+  file: File,
+  scene: string,
+  contentType?: string,
+): Promise<FileItem> {
+  const mime =
+    contentType ||
+    resolveUploadMime(file, PHOTO_TYPES) ||
+    file.type ||
+    "application/octet-stream";
   const bytes = new Uint8Array(await file.arrayBuffer());
   const ticket = await http.request<DataResult<UploadTicket>>(
     "post",
@@ -38,7 +47,7 @@ export async function uploadFile(file: File, scene: string): Promise<FileItem> {
       data: {
         scene,
         file_name: file.name,
-        content_type: file.type || "application/octet-stream",
+        content_type: mime,
         file_size: file.size,
         content_md5: contentMd5(bytes)
       }
@@ -80,6 +89,37 @@ type SelectedFile = {
 
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
+export const DOCUMENT_AND_IMAGE_TYPES = [
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+];
+
+const EXT_MIME: Record<string, string> = {
+  pdf: "application/pdf",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+};
+
+/** 部分浏览器选文件时 type 为空，按扩展名回填已允许的 MIME。 */
+export function resolveUploadMime(
+  file: File,
+  allowed: string[] = DOCUMENT_AND_IMAGE_TYPES,
+): string | null {
+  const allowedSet = new Set(allowed);
+  const direct = (file.type || "").toLowerCase();
+  if (direct && allowedSet.has(direct)) return direct;
+  const ext = file.name.includes(".")
+    ? file.name.split(".").pop()!.toLowerCase()
+    : "";
+  const inferred = EXT_MIME[ext];
+  if (inferred && allowedSet.has(inferred)) return inferred;
+  return null;
+}
+
 /**
  * el-upload 的文件列表 → 文件 ID：已保存的文件（response.id，来自后端附件）原样保留，新选的校验后直传。
  * 默认按照片校验（JPEG、PNG、WebP，单张 2MB）；业务表单只提交返回的 ID。
@@ -91,10 +131,8 @@ export async function uploadSelectedFiles(
 ): Promise<string[]> {
   for (const file of files) {
     const saved = (file.response as { id?: string } | undefined)?.id;
-    if (
-      !saved &&
-      (!file.raw || file.raw.size > maxBytes || !types.includes(file.raw.type))
-    ) {
+    const mime = file.raw ? resolveUploadMime(file.raw, types) : null;
+    if (!saved && (!file.raw || file.raw.size > maxBytes || !mime)) {
       throw new Error(
         `文件“${file.name}”须为 ${types.map(t => t.split("/")[1].toUpperCase()).join("、")}，且不超过 ${Math.round(maxBytes / 1024 / 1024)}MB`
       );
@@ -103,7 +141,15 @@ export async function uploadSelectedFiles(
   const ids: string[] = [];
   for (const file of files) {
     const saved = (file.response as { id?: string } | undefined)?.id;
-    ids.push(saved || (await uploadFile(file.raw as File, scene)).id);
+    if (saved) {
+      ids.push(saved);
+      continue;
+    }
+    const raw = file.raw as File;
+    const mime = resolveUploadMime(raw, types)!;
+    const id = (await uploadFile(raw, scene, mime)).id;
+    file.response = { id };
+    ids.push(id);
   }
   return ids;
 }

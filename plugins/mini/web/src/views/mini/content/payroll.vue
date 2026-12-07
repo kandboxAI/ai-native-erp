@@ -8,6 +8,10 @@ import { getFileUrl, type FileItem } from "@/api/systemFile";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 import { contentMd5 } from "@/utils/md5";
 import {
+  DOCUMENT_AND_IMAGE_TYPES,
+  resolveUploadMime,
+} from "@/api/systemFile";
+import {
   useSampleApi,
   deleteSampleRecord,
   selfEmployeeApi,
@@ -125,26 +129,24 @@ function addSoftwareItem() {
   softwareDraft.value.items.push(emptySoftwareItem());
 }
 
-async function buildSoftwareFileDescriptions(
-  files: UploadUserFile[],
-): Promise<SelfInvoiceFile[]> {
-  const allowed = [
-    "application/pdf",
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-  ];
+async function buildSoftwareFileDescriptions(files: UploadUserFile[]): Promise<{
+  descriptions: SelfInvoiceFile[];
+  sources: UploadUserFile[];
+}> {
   const max = 20 * 1024 * 1024;
   const descriptions: SelfInvoiceFile[] = [];
+  const sources: UploadUserFile[] = [];
   for (const file of files) {
     if (!file.raw) continue;
-    if (!allowed.includes(file.raw.type) || file.raw.size > max) {
+    const content_type = resolveUploadMime(file.raw, DOCUMENT_AND_IMAGE_TYPES);
+    if (!content_type || file.raw.size > max) {
       throw new Error(`文件「${file.name}」须为 PDF/JPG/PNG/WebP，且不超过 20MB`);
     }
+    sources.push(file);
     const bytes = new Uint8Array(await file.raw.arrayBuffer());
     descriptions.push({
       file_name: file.name,
-      content_type: file.raw.type,
+      content_type,
       file_size: file.raw.size,
       content_md5: contentMd5(bytes),
     });
@@ -152,7 +154,7 @@ async function buildSoftwareFileDescriptions(
   if (!descriptions.length) {
     throw new Error("请至少上传一份扣款截图或 invoice");
   }
-  return descriptions;
+  return { descriptions, sources };
 }
 
 async function submitSoftwareCreate() {
@@ -166,9 +168,8 @@ async function submitSoftwareCreate() {
   }
   softwareSaving.value = true;
   try {
-    const fileDescs = await buildSoftwareFileDescriptions(
-      softwareEvidenceFiles.value,
-    );
+    const { descriptions: fileDescs, sources: evidenceSources } =
+      await buildSoftwareFileDescriptions(softwareEvidenceFiles.value);
     const request_key = crypto.randomUUID().replace(/-/g, "");
     const prepared = await selfEmployeeApi.prepareSoftwareClaim({
       request_key,
@@ -194,7 +195,7 @@ async function submitSoftwareCreate() {
     );
     for (let i = 0; i < tickets.length; i++) {
       const ticket = tickets[i];
-      const raw = softwareEvidenceFiles.value[i]?.raw;
+      const raw = evidenceSources[i]?.raw;
       if (!raw) continue;
       const bytes = new Uint8Array(await raw.arrayBuffer());
       const response = await fetch(ticket.upload.url, {

@@ -54,18 +54,11 @@ const invoiceOptions = {
   types: ["application/pdf", "image/jpeg", "image/png", "image/webp"],
 };
 async function uploadInvoices() {
-  const ids: string[] = [];
-  for (const file of invoiceFiles.value) {
-    const [id] = await uploadSelectedFiles(
-      [file],
-      "mini_invoice",
-      invoiceOptions,
-    );
-    // 单据保存失败时复用已完成上传，避免重试产生重复附件。
-    file.response = { id };
-    ids.push(id);
-  }
-  return ids;
+  return uploadSelectedFiles(
+    invoiceFiles.value,
+    "mini_invoice",
+    invoiceOptions,
+  );
 }
 async function openInvoice(file: FileItem) {
   const result = await getFileUrl(file.id);
@@ -502,7 +495,8 @@ async function submitForm() {
       !!claim.employee_id &&
       !!claim.subject.trim() &&
       !!claim.occurred_on &&
-      positive(claim.amount),
+      positive(claim.amount) &&
+      invoiceFiles.value.length > 0,
     fixed:
       !!fixed.account_id &&
       !!fixed.cost_name.trim() &&
@@ -1667,6 +1661,7 @@ watchFormOrganization(
               v-model:file-list="invoiceFiles"
               :auto-upload="false"
               :limit="50"
+              multiple
               accept=".pdf,.jpg,.jpeg,.png,.webp"
             >
               <el-button>选择发票</el-button>
@@ -1801,6 +1796,7 @@ watchFormOrganization(
         v-model:file-list="invoiceFiles"
         :auto-upload="false"
         :limit="50 - (attachmentClaim.attachments?.length || 0)"
+        multiple
         accept=".pdf,.jpg,.jpeg,.png,.webp"
         :disabled="saving"
       >
