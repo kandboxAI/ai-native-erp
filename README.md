@@ -223,6 +223,8 @@ python scripts/package_erp_client.py --suite mes --version 1.0.0 --harness-root 
 
 macOS 本地无签名包、正式签名和独立 DSH 打包的区别，见[完整桌面指南](plugins/core/docs/desktop-packaging.md)。打包不包括后端部署，也不上传发布。
 
+同一台电脑安装多个业务客户端时，见[套件身份和打包配置](plugins/core/docs/desktop-packaging.md#31-准备套件与工具)。
+
 ## 7. 常见问题
 
 | 现象 | 处理 |

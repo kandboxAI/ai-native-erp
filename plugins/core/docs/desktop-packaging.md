@@ -2,6 +2,8 @@
 
 本指南区分浏览器 ERP、组合桌面开发、组合安装包和独立 DSH。组合安装包内置 ERP 管理端与本地 DSH，后端、数据库和 Redis 单独部署；开发桌面则加载正在运行的 Vite。
 
+同一台电脑需要安装多个业务客户端时，为每个套件配置独立的 `app_id`，见[准备套件与工具](#31-准备套件与工具)。
+
 ## 1. 源码、版本与环境
 
 准备 ERP 源码和发行说明所列版本的配套 Harness 源码。
@@ -92,23 +94,30 @@ Harness 的开发状态位于 `apps/desktop/.desktop-build/`，运行环境位�
 
 ### 3.1 准备套件与工具
 
-本文以已安装并选择的 MES 套件为例。在 **ERP 根目录**：
+先确认当前分支包含目标套件的源码和 `suite.toml`。在 **ERP 根目录**选择本次要打包的套件，命令会更新 `deployment.json` 并补齐插件依赖。本文以 MES 套件为例。
 
 ```powershell
 python scripts/erp.py use mes --replace
 ```
 
-套件根插件须有 `suite.toml` 的 `[desktop]`：
+在 `plugins/<套件键>/suite.toml` 的 `[desktop]` 中填写显示名称、应用 ID 和产物前缀。以下为 MES 客户端的配置。
 
 ```toml
 [desktop]
-product_name = "MES 智能助手"
+product_name = "MES智能助手"
 app_id = "org.ai-native-erp.mes"
 artifact_prefix = "mes-erp"
 icon = "desktop/icon.png"
 ```
 
-`icon` 是所属插件内的 PNG 相对路径，正方形、至少 256 像素；省略时使用 DSH 默认图标。首次公开发布前将应用 ID 改成发布者自己的反向域名，后续保持稳定。助手名由 ERP 品牌合并器提供，标题 `DSH_CLIENT_TITLE` 使用 `product_name`。
+| 配置项 | 填写方式 |
+| --- | --- |
+| `app_id` | 使用发布者的反向域名。同机并存的客户端各用一个 ID，例如 MES 用 `org.ai-native-erp.mes`。同一客户端升级时沿用原 ID。 |
+| `product_name` | 使用便于区分的应用名称，显示在主窗口和安装器。 |
+| `artifact_prefix` | 以小写英文字母开头，只用小写英文字母、数字和连字符，例如 `mes-erp`。 |
+| `icon` | 可选。填写相对于套件插件目录的 PNG 路径，图标须为至少 256×256 的正方形。省略时使用 DSH 默认图标。 |
+
+助手名由 ERP 品牌合并器提供，标题 `DSH_CLIENT_TITLE` 使用 `product_name`。
 
 套件名称和图标同时用于原生主窗口、聊天侧栏及安装器；本地未签名构建的侧栏默认分支也必须读取这些配置。发布前核对 Harness 构建记录中的 `DSH_CLIENT_TITLE`、`DSH_CLIENT_ERP_BRAND` 和图标摘要 `DSH_CLIENT_BRAND_ICON`，避免仅修改安装器品牌而让页面仍显示旧名称。更新 Harness 源码后重新打包并安装，旧安装包不会自动变化。
 
@@ -176,9 +185,15 @@ python scripts/package_erp_client.py --suite mes --version 1.0.0 --harness-root 
 
 脚本构建 ERP 管理端，检查 `dist/index.html`，调用 Harness 预检和完整打包，任一步失败立即停止。前端已按当前源码构建时可加 `--skip-web-build`。版本使用语义版本、不含 `+build`；安装包版本独立于业务插件和 Harness 的版本。上一节已清除打包终端的 `ERP_DEV_URL`，使安装包使用内嵌前端。
 
+同一客户端发新版时提高 `--version`。`--harness-root` 指向已支持套件隔离的 Harness 源码目录。打其他套件时，先用 `scripts/erp.py use` 选择该套件，再传入对应的 `--suite`。
+
+切换分支、套件或部署组合后，重新构建管理端再打包。复用 `dist` 前须确认它来自本次选择的分支和部署组合。
+
 预期产物目录：Harness 的 `apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/`；完整阶段日志位于 `.desktop-build/packaging-runs/`。命令不部署后端、不上传发布；得到文件后仍需进行安装验收。
 
 本机 `127.0.0.1` 地址会指向安装包使用者自己的电脑，只用于同机后端测试。分发给其他使用者时改为已部署的 HTTPS 后端根地址；后端的数据库、Redis、模型凭据和网络可达性由服务部署负责。
+
+多个客户端可以使用同一个 `--api-url`，该服务须加载并开通各客户端所需插件。使用两套独立的本机后端时，可以分别监听 `8000` 和 `8001`，打包时分别传对应地址。
 
 ## 4. macOS 与正式发布
 
