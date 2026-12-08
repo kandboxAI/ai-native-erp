@@ -41,7 +41,7 @@ export const listItemCategories = (
 export const listItemCategoryOptions = () =>
   http.request<
     ApiResponse<{
-      items: { id: string; category_name: string; parent_id?: string | null }[];
+      items: { id: string; category_name: string; parent_id?: string | null; unit_weight_required_codes?: string[] }[];
     }>
   >("get", "/api/inventory_product_category/options");
 
@@ -81,6 +81,7 @@ export type Item = {
   specification?: string | null;
   unit_code: string;
   sub_unit_code?: string | null;
+  unit_weight_kg?: Decimalish | null;
   unit_price?: Decimalish | null;
   default_supplier_id?: string | null;
   default_supplier_name?: string | null;
@@ -104,6 +105,7 @@ export type ItemBody = {
   specification?: string | null;
   unit_code: string;
   sub_unit_code?: string | null;
+  unit_weight_kg?: Decimalish | null;
   unit_price?: Decimalish | null;
   default_supplier_id?: string | null;
   is_asset_managed?: boolean;

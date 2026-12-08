@@ -1,6 +1,6 @@
 # AI Native ERP（MIT）
 
-行业无关的 ERP 底座，可组合库存（inv）、制造（MES）等业务插件，并与配套 DeepSeek Harness（DSH）组成桌面客户端。管理端基于 vue-pure-admin，保留 [MIT 声明](plugins/core/web/LICENSE)；本项目授权范围见 [LICENSE_SCOPE.md](LICENSE_SCOPE.md)。
+行业无关的 ERP 底座，可组合库存（inv）、制造（MES）、教育（EDU）等业务插件，并与配套 DeepSeek Harness（DSH）组成桌面客户端。管理端基于 vue-pure-admin，保留 [MIT 声明](plugins/core/web/LICENSE)；本项目授权范围见 [LICENSE_SCOPE.md](LICENSE_SCOPE.md)。
 
 本文命令适用于下列 `plugins/core/` 源码布局。纯底座导出器仍输出旧布局，发布前需适配并单独验收，见[开源发布](plugins/core/docs/open-source-release.md#1-生成候选发行物)。
 
@@ -9,12 +9,16 @@
 | 目标 | 操作入口 |
 | --- | --- |
 | 浏览器运行 ERP | 按本文第 1～4 节操作 |
+| 设置客户的系统名称、Logo 和登录页 | [客户品牌配置](#客户品牌配置) |
+| 教育管理、招生教务与学生事务 | [EDU 教育套件](plugins/edu/README.md) |
 | 企业知识库、个人资料与共享协作 | [知识库插件部署与使用](plugins/knowledge/docs/README.md) |
 | ERP＋DSH 桌面联调 | ERP 运行后，继续第 5 节 |
 | 打包 ERP＋DSH 安装包 | 第 6 节及[完整桌面指南](plugins/core/docs/desktop-packaging.md) |
 | 在服务器发布桌面客户端下载 | [上传安装包并发布下载清单](plugins/core/docs/desktop-packaging.md#管理端工作台下载入口) |
 | 维护数据库、接入业务插件 | [数据库维护](plugins/core/docs/database-workflow.md)、[插件接入](plugins/core/docs/business-plugin-integration.md) |
 | 小程序开发、服务端智能体等扩展 | [开发上手](plugins/core/docs/developer-quickstart.md)、[AI 元数据与网关](plugins/core/docs/harness-sync.md) |
+
+已有部署拉取本次 EDU 接入后，重启后端前请按目标租户审阅并升级 core 和已加载的 inv 模型。新装 EDU 及数据库操作见 [EDU 接入说明](plugins/edu/docs/edu-plugin-integration.md)。
 
 core 隐式必装，`deployment.json` 只声明业务插件。纯底座发行物与含 MES 的组合源码范围不同，以收到的插件目录及清单为准。桌面安装包包含 ERP 管理端和本地 DSH 运行时；ERP 后端、PostgreSQL、Redis 仍需单独运行。
 
@@ -184,6 +188,35 @@ pnpm dev
 后端可通过 [存活检查](http://127.0.0.1:8000/healthz) 和 [就绪检查](http://127.0.0.1:8000/readyz) 检查；仅 `/healthz` 成功不代表数据库、Redis 和业务表均就绪。
 
 若选择 MES，管理员进入 **系统管理 → 平台配置 → 应用管理 → MES 制造套件 → 启用整套**。等待 inv/MES 就绪后重新登录；普通用户还需分配权限。正常开通不自动生成演示业务数据，空列表是正常状态。
+
+### 客户品牌配置
+
+客户品牌按 ERP 部署统一配置。每个客户使用一个品牌配置文件，名称以小写字母开头，可包含小写字母、数字和下划线。将 `plugin_key` 填为当前部署已加载且声明了 `frontend.json` 的插件键，例如 `mes`、`edu` 或 `inv`。部署包含多个插件时，选其中一个作为品牌来源，ERP 前端共用同一套品牌。
+
+1. 在仓库根目录创建 `branding/profiles/customer_demo.json`。
+
+   ```json
+   {
+     "plugin_key": "mes",
+     "branding": {
+       "title": "示例客户管理平台",
+       "logo": "/branding/customer_demo/logo.png",
+       "favicon": "/branding/customer_demo/favicon.ico",
+       "login": {
+         "school_name": "示例客户",
+         "subtitle": "业务管理平台"
+       }
+     }
+   }
+   ```
+
+2. 把文件中引用的图片放在 `branding/profiles/customer_demo/`。`title` 是网页标题，`logo` 用于侧栏，`favicon` 用于浏览器标签图标，`login.school_name` 用于登录页显示客户名称。需要单独设置登录页 Logo 或工作台横版 Logo 时，可添加 `branding.login.logo` 或 `branding.header_logo`。图片支持 PNG、WebP、JPEG 和 ICO。 [品牌字段说明](plugins/core/docs/business-plugin-reference.md#11-通用外壳中的业务扩展)
+3. 在 `plugins/core/web/.env.local` 添加 `ERP_BRANDING_PROFILE=customer_demo`，重启前端开发服务。正式部署在 `plugins/core/web/` 执行 `pnpm build`，发布生成的 `dist/`。构建环境也可以直接设置 `ERP_BRANDING_PROFILE`。
+
+网页品牌在构建时确定。不同客户各用一份构建产物，换品牌无需执行数据库迁移。`branding/profiles/` 和 `.env.local` 已被 Git 忽略，客户素材随各自的部署资料管理。 [插件运行配置](plugins/core/docs/plugin-configuration.md#发布配置与部署配置)
+
+- **微信小程序**使用同一品牌配置中的 `miniapp_logo`、`miniapp_assistant_avatar` 和 `assistant_name`。图片使用小程序静态路径或平台允许的 HTTPS 地址，构建时通过进程环境变量 `ERP_BRANDING_PROFILE` 选择配置。 [小程序品牌配置](plugins/core/docs/business-plugin-reference.md#11-通用外壳中的业务扩展)
+- **桌面客户端**在客户私有打包目录的 `plugins/<套件键>/suite.toml` 中设置 `[desktop]` 下的 `product_name` 和 `icon`。图标使用相对于套件目录的 PNG 路径，至少为 256×256 的正方形。 [桌面打包配置](plugins/core/docs/desktop-packaging.md#31-准备套件与工具)
 
 ## 5. 运行 ERP＋DSH 桌面
 

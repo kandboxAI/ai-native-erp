@@ -77,6 +77,8 @@ class MenuDef:
     previous_components: tuple[str, ...] = ()
     # 自动补授新菜单时额外要求角色已拥有其中一个权限；不增加接口权限或替代手工菜单授权。
     auto_grant_permissions_any: tuple[str, ...] = ()
+    auto_grant_on_create: bool = True
+    previous_paths: tuple[str, ...] = ()
     # 仅替换明确声明的历史默认权限、路由元数据和跳转；保留租户自定义值。
     previous_permission_keys: tuple[str, ...] = ()
     previous_route_meta: dict[str, tuple] = field(default_factory=dict)
@@ -364,3 +366,7 @@ def crud_permissions(resource: str, label: str, module_code: str, *, actions: tu
     """常用的增删改查导出权限。"""
     names = {"list": "查询", "detail": "查看", "create": "新增", "update": "修改", "delete": "删除", "export": "导出", "import": "导入"}
     return [PermissionDef(f"{resource}:{action}", f"{names.get(action, action)}{label}", module_code) for action in actions]
+
+
+def menu_previous_paths() -> dict[str, tuple[str, ...]]:
+    return {item.key: item.previous_paths for item in collect_catalog().menus if item.previous_paths}

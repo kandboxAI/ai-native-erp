@@ -31,7 +31,7 @@ def iter_plugin_routers(profile: str | None = None):
 
     seen: set[str] = set()
     for manifest in loaded_plugin_manifests(profile):
-        for reference in manifest.routers:
+        for reference in (*manifest.routers, *manifest.public_routers):
             if reference in seen:
                 raise ValueError(f"能力包重复声明路由：{reference}")
             seen.add(reference)
@@ -39,7 +39,9 @@ def iter_plugin_routers(profile: str | None = None):
             router = getattr(import_module(import_path), attribute)
             if not isinstance(router, APIRouter):
                 raise TypeError(f"能力包 {manifest.key} 的 {reference} 不是 APIRouter")
-            guarded = APIRouter(dependencies=[Depends(require_plugin_enabled(manifest.key))])
+            # Public routers validate their own link credentials and tenant state.
+            dependencies = [Depends(require_plugin_enabled(manifest.key))] if reference in manifest.routers else []
+            guarded = APIRouter(dependencies=dependencies)
             guarded.include_router(router, tags=[f"plugin:{manifest.key}", f"module:{import_path.split('.')[2]}"])
             yield guarded
 

@@ -34,11 +34,18 @@ from app.core.exceptions import AppException
 
 RelatedScopeBuilder = Callable[[Any, AuthenticatedUser], Any]
 _RELATED_SCOPE_BUILDERS: dict[str, RelatedScopeBuilder] = {}
+_RELATED_PERMISSION_SCOPE_BUILDERS: dict[tuple[str, str], RelatedScopeBuilder] = {}
 
 
-def register_related_scope(table_name: str, builder: RelatedScopeBuilder) -> None:
-    """登记某张表在 related 数据范围下的过滤条件（由业务模块在导入时调用）。"""
-    _RELATED_SCOPE_BUILDERS[table_name] = builder
+def register_related_scope(
+    table_name: str, builder: RelatedScopeBuilder, *, permission_keys: tuple[str, ...] = (),
+) -> None:
+    """登记关联范围；可限定具体权限，其他权限沿用该表的默认提供器。"""
+    if permission_keys:
+        for permission_key in permission_keys:
+            _RELATED_PERMISSION_SCOPE_BUILDERS[table_name, permission_key] = builder
+    else:
+        _RELATED_SCOPE_BUILDERS[table_name] = builder
 
 
 # ───────── 软删除 ─────────
@@ -152,8 +159,11 @@ def _self_scope_condition(table_model, current_user: AuthenticatedUser):
     return false() if column is None else column == current_user.user_id
 
 
-def _related_scope_condition(table_model, current_user: AuthenticatedUser):
-    builder = _RELATED_SCOPE_BUILDERS.get(getattr(table_model, "__tablename__", ""))
+def _related_scope_condition(table_model, current_user: AuthenticatedUser, permission_key=None):
+    table_name = getattr(table_model, "__tablename__", "")
+    builder = _RELATED_PERMISSION_SCOPE_BUILDERS.get((table_name, permission_key))
+    if builder is None:
+        builder = _RELATED_SCOPE_BUILDERS.get(table_name)
     return false() if builder is None else builder(table_model, current_user)
 
 
@@ -183,7 +193,7 @@ def table_scope_condition(
     if resolved == DATA_SCOPE_ALL:
         return None
     if resolved == DATA_SCOPE_RELATED:
-        return _related_scope_condition(table_model, current_user)
+        return _related_scope_condition(table_model, current_user, permission_key)
     if resolved == DATA_SCOPE_SELF:
         return _self_scope_condition(table_model, current_user)
     if resolved == DATA_SCOPE_DEPARTMENT:

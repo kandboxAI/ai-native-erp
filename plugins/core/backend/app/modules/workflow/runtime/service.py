@@ -10,7 +10,9 @@ from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from app.modules.workflow.definition.repository import repository as definition_repository
-from app.modules.workflow.integration.registry import WorkflowHookContext, dispatch_hook, get_business_adapter
+from app.modules.workflow.integration.registry import (
+    WorkflowHookContext, WorkflowTaskDecision, dispatch_hook, get_business_adapter, task_decision_provider,
+)
 from app.modules.workflow.models import WfCcRecord, WfDefinition, WfDefinitionVersion, WfInstance, WfTask
 from app.modules.workflow.notification import build_workflow_event_payload, emit_workflow_event, send_notification
 from app.modules.workflow.runtime.assignee_resolver import (
@@ -557,11 +559,53 @@ class WorkflowRuntimeService:
         ))
         return task, instance, version, workflow, candidates
 
-    async def advance_task(self, *, task_id: UUID, comment: str | None, current_user: AuthenticatedUser) -> dict[str, Any]:
+    async def _complete_next_approval(
+        self, session: AsyncSession, *, instance: WfInstance, workflow, ready_tasks: list[ReadyUserTask],
+        assignees: list[AssigneeSpec], node_id: str, current_user: AuthenticatedUser,
+    ) -> AssigneeSpec | None:
+        # 合并办理只适用于紧接着的单人审批，且提交人本身有权办理。
+        if len(ready_tasks) != 1:
+            return None
+        ready = ready_tasks[0]
+        if ready.task_key.rsplit("__", 1)[-1] != node_id:
+            return None
+        spec = assignee_spec_for_task(assignees, ready.task_key)
+        if spec is None or spec.approval_mode != "single" or spec.cc:
+            return None
+        source_type, source_value = spec.assignees[0]
+        candidates = await self._resolve_user_ids(
+            session, instance=instance, assignee_type=source_type, assignee_value=source_value, runtime_data=ready.data,
+        )
+        if not can_act_on_task(current_user.permissions, current_user.user_id, TASK_PENDING, set(candidates),
+                               assignee_type_code=source_type, assignee_value=source_value):
+            return None
+        complete_user_task(workflow, ready.spiff_task_no, variables={"outcome": "approve"})
+        return spec
+
+    async def advance_task(self, *, task_id: UUID, comment: str | None, current_user: AuthenticatedUser,
+                           attachment_ids: list[UUID] | None = None) -> dict[str, Any]:
         """同意。会签（all）需全部候选人同意后才推进。"""
         async with get_session_context() as session:
             task, instance, version, workflow, candidates = await self._load_task_for_action(session, task_id, current_user)
-            runtime_repository.add_action(
+            provider = task_decision_provider(get_business_adapter(instance.business_type_code), task)
+            decision = await provider(session, instance, current_user) if provider else WorkflowTaskDecision()
+            if not decision.can_approve:
+                raise AppException("无权同意该任务", status_code=403)
+            if decision.evidence:
+                if not attachment_ids:
+                    raise AppException("请上传并提交凭证", status_code=422)
+                from app.modules.file.service import service as files
+
+                # 凭证绑定和审批推进共用事务，驳回重提后使用新的审批实例。
+                await files.bind(
+                    session, attachment_ids, user=current_user, org_id=instance.org_id,
+                    scene_code=decision.evidence.scene_code, business_type_code=decision.evidence.business_type_code,
+                    business_id=instance.business_id, business_sub_id=instance.id,
+                )
+                comment = f"{decision.evidence.approval_comment}。{comment}" if comment else decision.evidence.approval_comment
+            elif attachment_ids:
+                raise AppException("该审批操作不接收凭证", status_code=422)
+            approval_action = runtime_repository.add_action(
                 session,
                 instance=instance,
                 task_id=task.id,
@@ -592,7 +636,17 @@ class WorkflowRuntimeService:
 
             spiff_no = UUID(str(task.spiff_task_no))
             runtime_data = get_task_data(workflow, spiff_no)
-            complete_user_task(workflow, spiff_no, variables={"outcome": "approve"})
+            ready_tasks = complete_user_task(workflow, spiff_no, variables={"outcome": "approve"})
+            assignees = extract_user_task_assignees(version.bpmn_xml or "")
+            if decision.evidence and decision.evidence.skip_next_node_id:
+                combined = await self._complete_next_approval(
+                    session, instance=instance, workflow=workflow, ready_tasks=ready_tasks, assignees=assignees,
+                    node_id=decision.evidence.skip_next_node_id, current_user=current_user,
+                )
+                if combined is not None:
+                    comment = f"{comment}。已一并完成{combined.task_name}"
+                    approval_action.comment = comment
+                    approval_action.payload = {**approval_action.payload, "combined_task_key": combined.task_key}
             now = utc_now()
             task.status_code = "completed"
             task.outcome_code = OUTCOME_APPROVED
@@ -604,7 +658,7 @@ class WorkflowRuntimeService:
             task.updated_by = current_user.user_id
             session.add(task)
 
-            spec = assignee_spec_for_task(extract_user_task_assignees(version.bpmn_xml or ""), task.task_key)
+            spec = assignee_spec_for_task(assignees, task.task_key)
             if spec is not None:
                 await self._create_cc_records_for_task(
                     session, instance=instance, task=task, spec=spec, user_id=current_user.user_id,
@@ -657,6 +711,9 @@ class WorkflowRuntimeService:
         """驳回：结束流程，业务单回到可修改状态，修改后可重新发起。"""
         async with get_session_context() as session:
             task, instance, _version, workflow, _ = await self._load_task_for_action(session, task_id, current_user)
+            provider = task_decision_provider(get_business_adapter(instance.business_type_code), task)
+            if provider and not (await provider(session, instance, current_user)).can_reject:
+                raise AppException("无权驳回该任务", status_code=403)
             now = utc_now()
             task.status_code = "completed"
             task.outcome_code = OUTCOME_REJECTED

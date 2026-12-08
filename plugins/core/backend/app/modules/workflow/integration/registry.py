@@ -9,12 +9,15 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from uuid import UUID
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.auth.schemas import AuthenticatedUser
+
+if TYPE_CHECKING:
+    from app.modules.workflow.models import WfInstance, WfTask
 
 
 @dataclass
@@ -62,6 +65,34 @@ class BusinessOwnerDef:
     resolve: BusinessOwnerResolver
 
 
+@dataclass(frozen=True)
+class WorkflowApprovalEvidence:
+    scene_code: str
+    business_type_code: str
+    title: str
+    confirmation: str
+    approval_comment: str
+    max_count: int
+    submit_label: str | None = None
+    skip_next_node_id: str | None = None
+
+    def form(self) -> dict[str, Any]:
+        return {"scene_code": self.scene_code, "title": self.title, "confirmation": self.confirmation,
+                "max_count": self.max_count, "submit_label": self.submit_label}
+
+
+@dataclass(frozen=True)
+class WorkflowTaskDecision:
+    can_approve: bool = True
+    can_reject: bool = True
+    evidence: WorkflowApprovalEvidence | None = None
+
+
+TaskDecisionProvider = Callable[
+    [AsyncSession, "WfInstance", AuthenticatedUser], Awaitable[WorkflowTaskDecision]
+]
+
+
 @dataclass
 class WorkflowBusinessAdapter:
     business_type_code: str
@@ -88,6 +119,12 @@ class WorkflowBusinessAdapter:
     # 待办卡片的关键事实，由业务提供，避免底座识别行业字段。
     todo_summary: Callable[[AsyncSession, UUID], Awaitable[str | None]] | None = None
     avatar: Callable[[AsyncSession, UUID], Awaitable[str | None]] | None = None
+    # 业务声明专用审批页；未声明时继续使用通用审批弹窗。
+    approval_web_path: str | None = None
+    approval_miniapp_path: str | None = None
+    allow_direct_start: bool = True
+    task_decisions: dict[str, TaskDecisionProvider] = field(default_factory=dict)
+    approval_evidence_items: Callable[[AsyncSession, WfInstance, AuthenticatedUser], Awaitable[list[dict[str, Any]]]] | None = None
 
     def may_start(self, user: AuthenticatedUser) -> bool:
         permissions = (self.start_permission,) + self.start_permissions
@@ -103,6 +140,10 @@ def register_business_adapter(adapter: WorkflowBusinessAdapter) -> None:
 
 def get_business_adapter(business_type_code: str) -> WorkflowBusinessAdapter | None:
     return BUSINESS_ADAPTERS.get(business_type_code)
+
+
+def task_decision_provider(adapter: WorkflowBusinessAdapter | None, task: WfTask) -> TaskDecisionProvider | None:
+    return adapter.task_decisions.get(task.task_key.rsplit("__", 1)[-1]) if adapter else None
 
 
 def business_owner_def(business_type_code: str, key: str) -> BusinessOwnerDef | None:

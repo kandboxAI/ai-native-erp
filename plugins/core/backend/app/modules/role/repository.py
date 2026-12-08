@@ -39,6 +39,27 @@ def is_builtin_admin(role: SysRole) -> bool:
     return bool(role.is_builtin) and role.data_scope_code == DATA_SCOPE_ALL
 
 
+async def ensure_business_role(session, *, role_no, role_name, permission_keys, actor_id=None):
+    """可信租户开通契约：创建仅有指定权限的业务接收角色；不复用被额外提权的同编码角色。"""
+    from app.core.exceptions import AppException
+    role = (await session.execute(select(SysRole).where(SysRole.role_no == role_no, SysRole.deleted_at.is_(None)))).scalars().first()
+    permissions = (await session.execute(select(SysPermission).where(SysPermission.permission_key.in_(permission_keys), SysPermission.deleted_at.is_(None)))).scalars().all()
+    if {p.permission_key for p in permissions} != set(permission_keys):
+        raise AppException('业务接收权限尚未初始化', 409)
+    if role is None:
+        role = SysRole(role_no=role_no, role_name=role_name, data_scope_code='self', is_active=True, created_by=actor_id, updated_by=actor_id)
+        session.add(role)
+        await session.flush()
+    have = set((await session.execute(select(SysRolePermission.permission_id).where(SysRolePermission.role_id == role.id))).scalars().all())
+    if not role.is_active or have - {p.id for p in permissions}:
+        raise AppException('业务接收角色已停用或配置了额外权限，请管理员核对', 409)
+    for p in permissions:
+        if p.id not in have:
+            session.add(SysRolePermission(role_id=role.id, permission_id=p.id, created_by=actor_id, updated_by=actor_id))
+    await session.flush()
+    return role
+
+
 def _alive_user_count():
     return (
         select(func.count())

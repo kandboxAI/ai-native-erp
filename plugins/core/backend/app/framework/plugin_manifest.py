@@ -20,8 +20,8 @@ _VERSION = re.compile(r"\d+(?:\.\d+){1,2}\Z")
 _REQUIREMENT = re.compile(r"([a-z][a-z0-9_]*)(?:>=(\d+(?:\.\d+){1,2}))?\Z")
 _CORE_MODULE_NAMES = frozenset(json.loads(Path(__file__).with_name("core_manifest.json").read_text(encoding="utf-8"))["module_names"])
 _CORE_TABLE_PREFIXES = ("auth_", "sys_", "wf_", "ntf_", "file_", "doc_", "kb_", "ai_", "int_", "audit_")
-_FIELDS = frozenset({"key", "name", "layer", "version", "requires", "module_codes", "module_names", "table_prefixes", "routers", "menu_keys", "miniapp_menu_keys", "migration_location", "migration_base", "ai_skill_keys", "ai_providers", "ai_context_providers", "frontend_manifest", "package_files", "replaces", "source_layout", "configuration"})
-_REQUIRED = _FIELDS - {"menu_keys", "miniapp_menu_keys", "migration_location", "migration_base", "ai_skill_keys", "ai_providers", "ai_context_providers", "frontend_manifest", "package_files", "replaces", "source_layout", "configuration"}
+_FIELDS = frozenset({"key", "name", "layer", "version", "requires", "module_codes", "module_names", "table_prefixes", "routers", "public_routers", "menu_keys", "miniapp_menu_keys", "migration_location", "migration_base", "ai_skill_keys", "ai_providers", "ai_context_providers", "frontend_manifest", "package_files", "replaces", "source_layout", "configuration"})
+_REQUIRED = _FIELDS - {"public_routers", "menu_keys", "miniapp_menu_keys", "migration_location", "migration_base", "ai_skill_keys", "ai_providers", "ai_context_providers", "frontend_manifest", "package_files", "replaces", "source_layout", "configuration"}
 
 
 def is_generated_ai_snapshot(name: str) -> bool:
@@ -44,6 +44,7 @@ class PluginManifest:
     module_names: tuple[str, ...]
     table_prefixes: tuple[str, ...]
     routers: tuple[str, ...]
+    public_routers: tuple[str, ...] = ()
     menu_keys: tuple[str, ...] = ()
     miniapp_menu_keys: tuple[str, ...] = ()
     migration_location: str | None = None
@@ -100,6 +101,7 @@ def read_plugin_manifest(path: Path) -> PluginManifest:
     module_names = _string_list(document, "module_names", path)
     table_prefixes = _string_list(document, "table_prefixes", path)
     routers = _string_list(document, "routers", path)
+    public_routers = _string_list(document, "public_routers", path) if "public_routers" in document else ()
     if set(module_names) & _CORE_MODULE_NAMES:
         raise ValueError(f"{path}: 插件不能声明拥有底座模块")
     reserved_prefixes = []
@@ -132,7 +134,7 @@ def read_plugin_manifest(path: Path) -> PluginManifest:
         raise ValueError(f"{path}: 模块标识必须使用小写 snake_case")
     if any(not item.endswith("_") or not _KEY.fullmatch(item[:-1]) for item in table_prefixes):
         raise ValueError(f"{path}: 表前缀必须使用小写 snake_case 并以 _ 结尾")
-    for router in routers:
+    for router in (*routers, *public_routers):
         match = re.fullmatch(r"app\.modules\.([a-z][a-z0-9_]*)(?:\.[a-z][a-z0-9_]*)*:[a-z][a-z0-9_]*", router)
         if match is None or match.group(1) not in module_names:
             raise ValueError(f"{path}: routers 只能引用 module_names 中模块的路由：{router}")
@@ -158,7 +160,7 @@ def read_plugin_manifest(path: Path) -> PluginManifest:
     return PluginManifest(
         key=document["key"], name=document["name"], layer=document["layer"],
         version=document["version"], requires=requires, module_codes=module_codes,
-        module_names=module_names, table_prefixes=table_prefixes, routers=routers,
+        module_names=module_names, table_prefixes=table_prefixes, routers=routers, public_routers=public_routers,
         menu_keys=menu_keys,
         miniapp_menu_keys=miniapp_menu_keys,
         migration_location=migration_location,

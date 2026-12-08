@@ -12,17 +12,18 @@ from app.core.response import paginated_response, success_response
 from .excel import build_requisition_workbook
 from .schemas import RequisitionCreate, RequisitionDecision, RequisitionListQuery, RequisitionReject, RequisitionVersion, RequisitionIssue, RequisitionReceipt, RequisitionEvidence, STATUS_OPTIONS
 from .service import service
+from .schemas import RequisitionReviewTransfer
 
 router = APIRouter(prefix="/api/inventory_requisition", tags=["inventory_requisition"])
 READ_PERMISSIONS = ["inventory_requisition:create", "inventory_requisition:list", "inventory_requisition:approve", "inventory_requisition:issue"]
 
 
 @router.get("/options")
-async def options(mine: bool = True, user: AuthenticatedUser = Depends(require_any_permissions(READ_PERMISSIONS))) -> dict[str, Any]:
+async def options(mine: bool = True, include_review: bool = False, user: AuthenticatedUser = Depends(require_any_permissions([*READ_PERMISSIONS, "inventory_requisition:review"]))) -> dict[str, Any]:
     return success_response(
         {
             "statuses": STATUS_OPTIONS,
-            "warehouses": await service.warehouse_options(user, mine=mine),
+            "warehouses": await service.warehouse_options(user, mine=mine, include_review=include_review),
         }
     )
 
@@ -47,14 +48,21 @@ async def my_requests(
 @router.get("/list")
 async def list_requests(
     query: RequisitionListQuery = Depends(),
-    user: AuthenticatedUser = Depends(require_permissions(["inventory_requisition:list"])),
+    include_review: bool = False,
+    user: AuthenticatedUser = Depends(require_any_permissions(["inventory_requisition:list", "inventory_requisition:review"])),
 ) -> dict[str, Any]:
-    return paginated_response(**await service.list(query, user, mine=False))
+    return paginated_response(**await service.list(query, user, mine=False, include_review=include_review))
 
 
 @router.get("/detail/{request_id}")
 async def detail(request_id: UUID, user: AuthenticatedUser = Depends(get_current_user)) -> dict[str, Any]:
     return success_response(await service.detail(request_id, user))
+
+
+@router.get("/review-list")
+async def review_requests(query: RequisitionListQuery = Depends(),
+    user: AuthenticatedUser = Depends(require_permissions(["inventory_requisition:review"]))):
+    return paginated_response(**await service.list(query, user, mine=False, review=True))
 
 
 @router.post("/create")
@@ -69,7 +77,7 @@ async def create(
 async def approve(
     request_id: UUID,
     payload: RequisitionDecision,
-    user: AuthenticatedUser = Depends(require_permissions(["inventory_requisition:approve"])),
+    user: AuthenticatedUser = Depends(require_any_permissions(["inventory_requisition:approve", "inventory_requisition:review"])),
 ) -> dict[str, Any]:
     return success_response(await service.approve(request_id, payload, user))
 
@@ -78,7 +86,7 @@ async def approve(
 async def reject(
     request_id: UUID,
     payload: RequisitionReject,
-    user: AuthenticatedUser = Depends(require_permissions(["inventory_requisition:approve"])),
+    user: AuthenticatedUser = Depends(require_any_permissions(["inventory_requisition:approve", "inventory_requisition:review"])),
 ) -> dict[str, Any]:
     return success_response(await service.reject(request_id, payload, user))
 
@@ -90,6 +98,18 @@ async def withdraw(
     user: AuthenticatedUser = Depends(require_permissions(["inventory_requisition:create"])),
 ) -> dict[str, Any]:
     return success_response(await service.withdraw(request_id, payload, user))
+
+
+@router.get("/review-transfer-options/{request_id}")
+async def review_transfer_options(request_id: UUID,
+    user: AuthenticatedUser = Depends(require_permissions(["inventory_warehouse:authorize"]))):
+    return success_response(await service.review_transfer_options(request_id, user))
+
+
+@router.post("/review-transfer/{request_id}")
+async def review_transfer(request_id: UUID, payload: RequisitionReviewTransfer,
+    user: AuthenticatedUser = Depends(require_permissions(["inventory_warehouse:authorize"]))):
+    return success_response(await service.transfer_review(request_id, payload, user))
 
 
 @router.post("/issue/{request_id}")
@@ -122,13 +142,14 @@ async def resolve_exception(request_id: UUID, payload: RequisitionEvidence,
 @router.get("/export")
 async def export(
     query: RequisitionListQuery = Depends(),
+    include_review: bool = False,
     user: AuthenticatedUser = Depends(require_permissions(["inventory_requisition:export"])),
 ) -> StreamingResponse:
     query.page = 1
     query.page_size = 100
     rows: list[dict] = []
     while True:
-        result = await service.list(query, user, mine=False)
+        result = await service.list(query, user, mine=False, include_review=include_review)
         rows.extend(result["items"])
         if len(rows) >= result["total"]:
             break

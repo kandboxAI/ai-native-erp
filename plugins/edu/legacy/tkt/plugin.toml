@@ -1,0 +1,34 @@
+
+key = "tkt"
+
+name = "维修工单"
+
+layer = "L2"
+
+version = "0.1.0"
+
+module_names = ["repair_order"]
+
+module_codes = ["ticket"]
+
+table_prefixes = ["tkt_"]
+
+requires = []
+
+routers = ["app.modules.repair_order.api:router"]
+
+menu_keys = []
+
+miniapp_menu_keys = []
+
+ai_providers = ["app.modules.repair_order.ai_catalog:PROVIDER"]
+
+ai_skill_keys = []
+
+migration_base = "core"
+
+migration_location = "alembic/versions/plugins/tkt"
+
+frontend_manifest = "frontend.json"
+
+package_files = []

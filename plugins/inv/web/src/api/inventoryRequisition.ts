@@ -34,6 +34,8 @@ export type RequisitionEvent = {
 };
 
 export type RequisitionWarehouseOption = {
+  requisition_approval_steps?: string[];
+  requisition_approval_error?: string | null;
   requisition_approval_department_id?: string | null;
   requisition_approval_department_name?: string | null;
   requisition_approval_label?: string;
@@ -57,6 +59,16 @@ export type MaterialOption = {
 };
 
 export type MaterialRequisition = {
+  handling_type_key?: "review" | "warehouse" | null;
+  can_review?: boolean;
+  can_approve?: boolean;
+  can_transfer_review?: boolean;
+  review_type_key?: string | null;
+  review_label_snapshot?: string | null;
+  reviewer_name_snapshot?: string | null;
+  reviewed_by_name_snapshot?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
   requisition_approval_department_id?: string | null;
   requisition_approval_department_name?: string | null;
   requisition_approval_label?: string;
@@ -77,6 +89,7 @@ export type MaterialRequisition = {
   department_name_snapshot: string | null;
   purpose: string;
   status_code:
+    | "pending_review"
     | "submitted"
     | "approved"
     | "rejected"
@@ -104,13 +117,13 @@ export type MaterialRequisition = {
   events: RequisitionEvent[];
 };
 
-export const getMaterialRequisitionOptions = () =>
+export const getMaterialRequisitionOptions = (params: { mine?: boolean; include_review?: boolean } = {}) =>
   http.request<
     ApiResponse<{
       statuses: Array<{ value: string; label: string }>;
       warehouses: RequisitionWarehouseOption[];
     }>
-  >("get", "/api/inventory_requisition/options");
+  >("get", "/api/inventory_requisition/options", { params });
 
 export const listAvailableMaterials = (params: {
   keyword?: string;
@@ -205,7 +218,8 @@ export type ReceiptPayload = {
   lines: ReceiptLine[];
 };
 export const requisitionStatusLabels: Record<string, string> = {
-  submitted: "待审批",
+  pending_review: "待前置审批",
+  submitted: "待仓库审批",
   approved: "待发放",
   rejected: "已驳回",
   withdrawn: "已撤回",
@@ -214,7 +228,36 @@ export const requisitionStatusLabels: Record<string, string> = {
   receipt_exception: "收货异常",
   received: "已签收",
 };
+type RequisitionProgressContext = Partial<Pick<MaterialRequisition,
+  "status_code" | "review_label_snapshot" | "reviewed_at" |
+  "requisition_approval_department_name" | "requisition_approval_label"
+>>;
+
+export function requisitionApprovalStage(item: RequisitionProgressContext): string {
+  if (item.status_code === "pending_review") return item.review_label_snapshot || "前置审批";
+  const department = item.requisition_approval_department_name?.trim();
+  if (department) return `${department}审批`;
+  const label = item.requisition_approval_label?.trim();
+  return label && label !== "领用审批" ? label : "仓库审批";
+}
+
+export function requisitionStatusText(item: RequisitionProgressContext): string {
+  if (item.status_code === "pending_review" || item.status_code === "submitted") {
+    return `待${requisitionApprovalStage(item)}`;
+  }
+  return requisitionStatusLabels[item.status_code || ""] || item.status_code || "状态未知";
+}
+
+export function requisitionReviewProgress(item: RequisitionProgressContext): string {
+  return item.reviewed_at && item.status_code !== "pending_review"
+    ? `${item.review_label_snapshot || "前置审批"}已通过`
+    : "";
+}
+
 export const requisitionEventLabels: Record<string, string> = {
+  review: "前置审批通过",
+  review_reject: "前置审批驳回",
+  review_transfer: "转交前置审批",
   submit: "提交申请",
   approve: "审批通过",
   reject: "驳回申请",
@@ -246,3 +289,10 @@ export const listMyMaterialRequisitions = (params: Record<string, unknown>) =>
     "/api/inventory_requisition/my",
     { params },
   );
+
+export const listReviewMaterialRequisitions = (params: Record<string, unknown>) =>
+  http.request<ApiResponse<PageResult<MaterialRequisition>>>("get", "/api/inventory_requisition/review-list", { params });
+export const getReviewTransferOptions = (id: string) =>
+  http.request<ApiResponse<{ users: Array<{ id: string; display_name: string; department_name: string }> }>>("get", `/api/inventory_requisition/review-transfer-options/${id}`);
+export const transferRequisitionReview = (id: string, version_no: number, reviewer_user_id: string, note: string) =>
+  action("review-transfer", id, { version_no, reviewer_user_id, note });

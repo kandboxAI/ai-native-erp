@@ -40,6 +40,7 @@ class ItemCategoryListQuery(PageParams):
 
 # ───────── 物料 ─────────
 class ItemCreate(BaseModel):
+    unit_weight_kg: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=6, description="每基本单位的采购净重（千克）")
     warehouse_ids: list[UUID] = Field(default_factory=list, max_length=500, description="物料适用仓库；未配置时不能新建普通入库")
     item_no: str | None = Field(default=None, max_length=64, description="不传时自动生成")
     item_name: str = Field(..., min_length=1, max_length=128)
@@ -59,6 +60,7 @@ class ItemCreate(BaseModel):
 
 
 class ItemUpdate(BaseModel):
+    unit_weight_kg: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=6, description="每基本单位的采购净重（千克）")
     expected_updated_at: AwareDatetime | None = None
     warehouse_ids: list[UUID] | None = Field(default=None, max_length=500, description="省略保留原配置，空列表撤销可管理范围内的适用仓库")
 
@@ -156,6 +158,7 @@ class ItemOptionQuery(BaseModel):
 
 
 class ItemOption(BaseModel):
+    unit_weight_kg: Decimal | None = None
     id: UUID
     item_no: str
     item_name: str

@@ -69,6 +69,9 @@ async def mine(query, user, *, for_priority=False):
     fetch_query = query.model_copy(update={"page": 1, "page_size": query.page * query.page_size}) if merged else query
     async with get_session_context() as session:
         items = []
+        for adapter in adapters.values():
+            if adapter.prepare:
+                await adapter.prepare(session, user)
         sources = {key: await adapter.sources(session, user) for key, adapter in adapters.items()}
         rows, total = await repository.mine(session, user.user_id, fetch_query, sources, as_of=as_of) if sources else ([], 0)
         for todo, assignee in rows:

@@ -11,6 +11,14 @@ async def hide_legacy_entry(session, *, menu_key: str, expected_path: str, user_
     return await repository.hide_legacy_entry(session, menu_key, expected_path, user_id)
 
 
+async def restore_declared_entry(session, *, menu_key: str, expected_path: str, user_id) -> bool:
+    """恢复代码明确声明可见的旧页面；保留角色绑定和已有业务权限。"""
+    definition=next((item for item in collect_catalog().menus if item.key==menu_key),None)
+    if definition is None or not definition.is_visible or definition.path!=expected_path:
+        raise ValueError('只能恢复catalog声明可见的页面')
+    return await repository.restore_declared_entry(session,menu_key,expected_path,user_id)
+
+
 async def retire_empty_directory(session, *, menu_key: str, expected_path: str, user_id) -> bool:
     """退役插件已不再声明的空目录；仍在活动目录中的菜单不得停用。"""
     if any(item.key == menu_key for item in collect_catalog().menus):

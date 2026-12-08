@@ -2,7 +2,7 @@
   "format_version": 1,
   "plugins": [
     "inv",
-    "mes",
-    "knowledge"
+    "knowledge",
+    "edu"
   ]
 }

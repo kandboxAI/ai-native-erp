@@ -11,9 +11,10 @@ from app.db.pagination import PageParams
 from app.framework.datetime_pydantic import DisplayDatetimeJsonMixin
 from app.modules.inventory.warehouse.schemas import RequisitionApprovalContext
 
-RequisitionStatus = Literal["submitted", "approved", "rejected", "issued", "withdrawn", "pending_receipt", "receipt_exception", "received"]
+RequisitionStatus = Literal["pending_review", "submitted", "approved", "rejected", "issued", "withdrawn", "pending_receipt", "receipt_exception", "received"]
 
 STATUS_OPTIONS = [
+    {"value": "pending_review", "label": "待前置审批"},
     {"value": "submitted", "label": "待审批"},
     {"value": "approved", "label": "待发放"},
     {"value": "rejected", "label": "已驳回"},
@@ -84,11 +85,19 @@ class RequisitionVersion(BaseModel):
     version_no: int = Field(..., ge=1)
 
 
+class RequisitionReviewTransfer(RequisitionVersion):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reviewer_user_id: UUID
+    note: str = Field(min_length=1, max_length=500)
+
+
 class RequisitionListQuery(PageParams):
+    handling_type_key: Literal["review", "warehouse"] | None = None
     keyword: str | None = Field(default=None, max_length=128)
     status_code: RequisitionStatus | None = None
     department_id: UUID | None = None
     warehouse_id: UUID | None = None
+    review_type_key: str | None = Field(default=None, max_length=64)
 
 
 class MaterialOption(BaseModel):
@@ -136,10 +145,21 @@ class RequisitionEventItem(DisplayDatetimeJsonMixin):
 
 
 class RequisitionItem(DisplayDatetimeJsonMixin, RequisitionApprovalContext):
+    handling_type_key: Literal["review", "warehouse"] | None = None
+    can_approve: bool = False
+    can_review: bool = False
+    review_type_key: str | None = None
+    review_label_snapshot: str | None = None
+    reviewer_user_id: UUID | None = None
+    reviewer_name_snapshot: str | None = None
+    reviewed_by_name_snapshot: str | None = None
+    reviewed_at: datetime | None = None
+    review_note: str | None = None
     can_issue: bool = False
     custody_location_note: str | None = None
     personal_custody_assets: list[dict] = Field(default_factory=list)
     __display_datetime_fields__ = (
+        "reviewed_at",
         "approved_at",
         "rejected_at",
         "withdrawn_at",

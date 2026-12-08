@@ -126,7 +126,10 @@ def http_registry(routes=None):
         # 继承通用策略的插件也可明确声明只读 POST；人工配置仍优先。
         for method in route.methods or ():
             key = f"{method} {route.path}"
-            if key not in policy.routes and any(
+            scoped_providers = (provider for owner in owners for provider in providers.get(owner, ()))
+            if any((method, route.path) in provider.deny_routes for provider in scoped_providers):
+                policy.routes[key] = RoutePolicy(mode="deny")
+            elif key not in policy.routes and any(
                 provider.inherit_http_policy and (method, route.path) in provider.read_routes
                 for owner in owners for provider in providers.get(owner, ())
             ):

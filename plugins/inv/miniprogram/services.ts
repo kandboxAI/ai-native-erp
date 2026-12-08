@@ -19,7 +19,7 @@ export function getRoleServiceItems(
   const items: RoleServiceItem[] = [];
   if (
     permissions.some((key) =>
-      ["inventory_requisition:create", "inventory_requisition:list"].includes(
+      ["inventory_requisition:create", "inventory_requisition:list", "inventory_requisition:review"].includes(
         key,
       ),
     )
@@ -49,7 +49,7 @@ export function getSecondTab(
 ): PluginSecondTab | undefined {
   if (
     options.permissions?.some((key) =>
-      ["inventory_requisition:create", "inventory_requisition:list"].includes(
+      ["inventory_requisition:create", "inventory_requisition:list", "inventory_requisition:review"].includes(
         key,
       ),
     )

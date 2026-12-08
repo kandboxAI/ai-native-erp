@@ -54,6 +54,15 @@ class InvMaterialRequisition(SQLModel, table=True):
     status_code: str = Field(
         max_length=32, index=True, nullable=False, sa_column_kwargs={"comment": "申请状态；字典 inv_material_requisition_status"}
     )
+    review_type_key: str | None = Field(default=None, max_length=64, sa_column_kwargs={"comment": "提交时匹配的插件申领人分类标识；历史及无前置审批时为空"})
+    review_label_snapshot: str | None = Field(default=None, max_length=128, sa_column_kwargs={"comment": "提交时的前置审批环节名称快照；按当时展示"})
+    reviewer_user_id: UUID | None = Field(default=None, foreign_key="sys_user.id", ondelete="RESTRICT", index=True,
+        sa_column_kwargs={"comment": "本单指定前置审批人；配置变更不自动改派；引用租户用户；敏感级别：个人"})
+    reviewer_name_snapshot: str | None = Field(default=None, max_length=128, sa_column_kwargs={"comment": "指定前置审批人姓名快照；敏感级别：个人"})
+    reviewed_by: UUID | None = audit_user_field("前置审批通过人；引用租户用户", ondelete="RESTRICT")
+    reviewed_by_name_snapshot: str | None = Field(default=None, max_length=128, sa_column_kwargs={"comment": "前置审批通过人姓名快照；敏感级别：个人"})
+    reviewed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "前置审批通过时间；带时区"})
+    review_note: str | None = Field(default=None, max_length=500, sa_column_kwargs={"comment": "前置审批意见；敏感：未审核自由文本，不进入模型上下文"})
     approval_note: str | None = Field(default=None, max_length=500, nullable=True, sa_column_kwargs={"comment": "审批意见"})
     approved_by: UUID | None = Field(default=None, foreign_key="sys_user.id", index=True, nullable=True, sa_column_kwargs={'comment': '审批通过人；引用租户用户'}, ondelete='RESTRICT')
     approved_by_name_snapshot: str | None = Field(default=None, max_length=128, nullable=True, sa_column_kwargs={'comment': '审批通过人姓名快照；敏感：个人'})

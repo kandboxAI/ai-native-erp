@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from app.core.exceptions import AppException
+from app.framework.catalog import iter_module_attr
 
 from .design_models import (
     ConditionExpression,
@@ -41,13 +42,6 @@ class ConditionField:
 
 COMMON_FIELDS: tuple[ConditionField, ...] = ()
 
-BUSINESS_CONDITION_FIELDS: dict[str, tuple[ConditionField, ...]] = {
-    "student_leave": (
-        ConditionField("applicant_type_code", "申请人类型（student/parent/homeroom）", "string", "parent"),
-        ConditionField("leave_days", "请假天数", "number", 1),
-    ),
-}
-
 OPERATOR_SYMBOLS = {
     "eq": "==",
     "ne": "!=",
@@ -59,7 +53,10 @@ OPERATOR_SYMBOLS = {
 
 
 def condition_fields_for(business_type: str) -> list[ConditionField]:
-    return [*COMMON_FIELDS, *BUSINESS_CONDITION_FIELDS.get(business_type, ())]
+    fields = list(COMMON_FIELDS)
+    for module in iter_module_attr("workflow_condition_fields"):
+        fields.extend(module.CONDITION_FIELDS.get(business_type, ()))
+    return fields
 
 
 def condition_field_items(business_type: str) -> list[dict[str, Any]]:

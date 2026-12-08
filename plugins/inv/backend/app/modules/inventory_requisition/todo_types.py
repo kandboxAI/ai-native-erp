@@ -21,8 +21,15 @@ async def present(type_key, session, todo, user):
     row = await repository.visible(session, type_key, user, todo.source_id, todo.org_id)
     if row is None:
         return None
-    summary = f"申请单号：{row.request_no}；请{'审批物资申领' if type_key == repository.APPROVAL else '核对数量、规格和完好情况后签收，发现问题请反馈异常'}。"
-    web = await authorized_web_target(session, user, type_key, row.id)
+    action = row.review_label_snapshot if type_key == repository.REVIEW else ('审批物资申领' if type_key == repository.APPROVAL else '核对数量、规格和完好情况后签收，发现问题请反馈异常')
+    warehouse_summary = ""
+    if type_key == repository.REVIEW:
+        from .repository import repository as requests
+        warehouse = await requests.warehouse(session, row.warehouse_id)
+        warehouse_summary = f"仓库：{warehouse.warehouse_name if warehouse else '历史仓库'}；"
+    summary = f"申请单号：{row.request_no}；{warehouse_summary}请{action}。"
+    target_type = f"{type_key}.{row.review_type_key}" if type_key == repository.REVIEW else type_key
+    web = await authorized_web_target(session, user, target_type, row.id)
     targets = {"miniapp": f"/pages/material-detail/index?id={row.id}"}
     if web:
         targets["web"] = web
@@ -36,6 +43,7 @@ async def execute(*_):
 
 
 TODO_TYPES = [TodoType(key, label, partial(present, key), execute, partial(sources, key)) for key, label in (
+    (repository.REVIEW, "物资申领前置审批"),
     (repository.APPROVAL, "物资申领待审批"), (repository.RECEIPT, "物资申领待签收"),
 )]
 
@@ -44,6 +52,7 @@ async def sync_todos(session, row, user=None):
     """调用方持有申请行锁；创建新申请时持有尚未提交的新行。"""
     await session.flush()
     for type_key, label, states, completed in (
+        (repository.REVIEW, row.review_label_snapshot or "物资申领前置审批", {"pending_review"}, {"submitted", "approved", "rejected", "issued", "pending_receipt", "received", "receipt_exception"}),
         (repository.APPROVAL, "物资申领待审批", {"submitted"}, {"approved", "rejected", "issued", "pending_receipt", "received", "receipt_exception"}),
         # 历史 issued 仅表示未记录签收，不能据此推断仍需申请人办理。
         (repository.RECEIPT, "物资申领待签收", {"pending_receipt"}, {"received", "receipt_exception"}),
@@ -51,9 +60,9 @@ async def sync_todos(session, row, user=None):
         active = row.status_code in states
         recipients = set()
         if active:
-            if type_key == repository.RECEIPT:
-                # 签收只有单据申请人一个接收对象，审批/发放人不参与签收分配。
-                owner = row.applicant_user_id
+            if type_key in {repository.RECEIPT, repository.REVIEW}:
+                # 签收只交申请人；前置审批只交本单指定人员。
+                owner = row.applicant_user_id if type_key == repository.RECEIPT else row.reviewer_user_id
                 candidates = await lifecycle.recipient_contexts(session, {owner})
                 candidate = candidates.get(owner)
                 if candidate and candidate.user_id == owner and await repository.visible(

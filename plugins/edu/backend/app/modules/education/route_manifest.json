@@ -1,0 +1,4345 @@
+[
+  {
+    "key": "EduTeachingAssessments",
+    "title": "教学常规考核",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/teaching-assessments",
+    "component": "education/teaching-assessments/index",
+    "sort_no": 35,
+    "meta": {
+      "title": "教学常规考核",
+      "permissions": [
+        "education:portrait:view",
+        "education:portrait:summary",
+        "education:portrait:teaching-assessment"
+      ]
+    }
+  },
+  {
+    "key": "Admissions",
+    "title": "招生管理",
+    "parent_key": null,
+    "path": "/admissions",
+    "redirect": "/admissions/applicants",
+    "sort_no": 1,
+    "meta": {
+      "icon": "ri:contacts-book-line",
+      "title": "menus.admRoot",
+      "rank": 1
+    }
+  },
+  {
+    "key": "AdmApplicants",
+    "title": "招生申请",
+    "parent_key": "Admissions",
+    "path": "/admissions/applicants",
+    "component": "education/list/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.eduApplicant",
+      "entity": "studentApplicant",
+      "permissionPrefix": "admission_application",
+      "permissions": [
+        "admission_application:list"
+      ],
+      "icon": "ri:file-edit-line"
+    }
+  },
+  {
+    "key": "AdmTeachers",
+    "title": "招生老师",
+    "parent_key": "Admissions",
+    "path": "/admissions/teachers",
+    "component": "education/list/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.admTeacher",
+      "entity": "admissionsTeacher",
+      "permissionPrefix": "admission_teacher",
+      "permissions": [
+        "admission_teacher:list"
+      ],
+      "icon": "ri:presentation-line"
+    }
+  },
+  {
+    "key": "AdmSettlement",
+    "title": "招生核算",
+    "parent_key": "Admissions",
+    "path": "/admissions/settlement",
+    "component": "admissions/settlement/index",
+    "sort_no": 4,
+    "meta": {
+      "title": "招生核算",
+      "permissions": [
+        "admission_settlement:list"
+      ],
+      "icon": "ri:calculator-line"
+    }
+  },
+  {
+    "key": "AdmBrochures",
+    "title": "招生名额",
+    "parent_key": "Admissions",
+    "path": "/admissions/brochures",
+    "component": "education/list/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.eduAdmission",
+      "entity": "studentAdmission",
+      "permissionPrefix": "admission_campaign",
+      "permissions": [
+        "admission_campaign:list"
+      ],
+      "icon": "ri:booklet-line"
+    }
+  },
+  {
+    "key": "Education",
+    "title": "教务管理",
+    "parent_key": null,
+    "path": "/education",
+    "redirect": "/education/academic-years",
+    "sort_no": 2,
+    "meta": {
+      "icon": "ri:school-line",
+      "title": "menus.eduRoot",
+      "rank": 2,
+      "permissions": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template",
+        "education:grade:view",
+        "education:grade:entry",
+        "education:satisfaction:view",
+        "education:satisfaction:manage"
+      ]
+    }
+  },
+  {
+    "key": "EduFoundation",
+    "title": "基础资料",
+    "parent_key": "Education",
+    "path": "/education/foundation",
+    "redirect": "/education/academic-years",
+    "sort_no": 10,
+    "meta": {
+      "title": "menus.eduFoundationData",
+      "icon": "ri:folder-info-line",
+      "permissions": [
+        "education:list"
+      ]
+    }
+  },
+  {
+    "key": "EduAcademicYears",
+    "title": "学年",
+    "parent_key": "EduFoundation",
+    "path": "/education/academic-years",
+    "component": "education/list/index",
+    "sort_no": 10,
+    "meta": {
+      "title": "学年",
+      "entity": "academicYear",
+      "icon": "ri:calendar-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduAcademicTerms",
+    "title": "学期",
+    "parent_key": "EduFoundation",
+    "path": "/education/academic-terms",
+    "component": "education/list/index",
+    "sort_no": 31,
+    "meta": {
+      "title": "menus.eduAcademicTerm",
+      "entity": "term",
+      "icon": "ri:calendar-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ],
+      "embeddedIn": "EduAcademicYears"
+    }
+  },
+  {
+    "key": "EduTimeSlots",
+    "title": "作息节次",
+    "parent_key": "EduFoundation",
+    "path": "/education/time-slots",
+    "component": "education/list/index",
+    "sort_no": 70,
+    "meta": {
+      "title": "menus.eduTimeSlot",
+      "entity": "timeSlot",
+      "icon": "ri:time-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduPrograms",
+    "title": "专业设置",
+    "parent_key": "EduFoundation",
+    "path": "/education/programs",
+    "component": "education/list/index",
+    "sort_no": 20,
+    "meta": {
+      "title": "menus.eduProgram",
+      "entity": "major",
+      "icon": "ri:graduation-cap-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduInstructors",
+    "title": "教师管理",
+    "parent_key": "EduFoundation",
+    "path": "/education/instructors",
+    "component": "education/list/index",
+    "sort_no": 40,
+    "meta": {
+      "title": "menus.eduInstructor",
+      "entity": "teacher",
+      "icon": "ri:presentation-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduCourses",
+    "title": "课程设置",
+    "parent_key": "EduFoundation",
+    "path": "/education/courses",
+    "component": "education/list/index",
+    "sort_no": 30,
+    "meta": {
+      "title": "menus.eduCourse",
+      "entity": "course",
+      "icon": "ri:book-open-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduTeacherCourses",
+    "title": "教师课程能力",
+    "parent_key": "EduFoundation",
+    "path": "/education/teacher-courses",
+    "component": "education/list/index",
+    "sort_no": 57,
+    "meta": {
+      "title": "menus.eduTeacherCourse",
+      "entity": "teacherCourse",
+      "icon": "ri:user-settings-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ],
+      "embeddedIn": "EduInstructors"
+    }
+  },
+  {
+    "key": "EduRooms",
+    "title": "教室场地",
+    "parent_key": "EduFoundation",
+    "path": "/education/rooms",
+    "component": "education/list/index",
+    "sort_no": 50,
+    "meta": {
+      "title": "menus.eduRoom",
+      "entity": "room",
+      "icon": "ri:building-4-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduClasses",
+    "title": "班级设置",
+    "parent_key": "EduFoundation",
+    "path": "/education/classes",
+    "component": "education/list/index",
+    "sort_no": 60,
+    "meta": {
+      "title": "menus.eduStudentGroup",
+      "entity": "class",
+      "icon": "ri:team-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduClassMajors",
+    "title": "班级专业",
+    "parent_key": "EduFoundation",
+    "path": "/education/class-majors",
+    "component": "education/list/index",
+    "sort_no": 78,
+    "meta": {
+      "title": "menus.eduClassMajor",
+      "entity": "classMajor",
+      "icon": "ri:git-branch-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ],
+      "embeddedIn": "EduClasses"
+    }
+  },
+  {
+    "key": "EduSchedulingPreparation",
+    "title": "排课与调课",
+    "parent_key": "Education",
+    "path": "/education/scheduling-preparation",
+    "redirect": "/education/course-offerings",
+    "sort_no": 20,
+    "meta": {
+      "title": "menus.eduSchedulingPreparation",
+      "icon": "ri:calendar-schedule-line",
+      "permissions": [
+        "education:list"
+      ]
+    }
+  },
+  {
+    "key": "EduTimetable",
+    "title": "课表编制",
+    "parent_key": "EduSchedulingPreparation",
+    "path": "/education/timetable",
+    "component": "education/timetable/index",
+    "sort_no": 40,
+    "meta": {
+      "title": "menus.eduTimetable",
+      "icon": "ri:table-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduTeacherScheduleProfiles",
+    "title": "教师排课配置",
+    "parent_key": "EduSchedulingPreparation",
+    "path": "/education/teacher-schedule-profiles",
+    "component": "education/list/index",
+    "sort_no": 20,
+    "meta": {
+      "title": "menus.eduTeacherScheduleProfile",
+      "entity": "teacherScheduleProfile",
+      "icon": "ri:user-settings-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduCourseOfferings",
+    "title": "开课计划",
+    "parent_key": "EduSchedulingPreparation",
+    "path": "/education/course-offerings",
+    "component": "education/list/index",
+    "sort_no": 10,
+    "meta": {
+      "title": "menus.eduCourseOffering",
+      "entity": "courseOffering",
+      "icon": "ri:calendar-todo-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduTeacherUnavailable",
+    "title": "教师不可排时间",
+    "parent_key": "EduSchedulingPreparation",
+    "path": "/education/teacher-unavailable",
+    "component": "education/list/index",
+    "sort_no": 45,
+    "meta": {
+      "title": "menus.eduTeacherUnavailable",
+      "entity": "teacherUnavailable",
+      "icon": "ri:calendar-close-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ],
+      "embeddedIn": "EduTeacherScheduleProfiles"
+    }
+  },
+  {
+    "key": "EduSchedulingRules",
+    "title": "排课规则",
+    "parent_key": "EduSchedulingPreparation",
+    "path": "/education/scheduling-rules",
+    "component": "education/list/index",
+    "sort_no": 30,
+    "meta": {
+      "title": "menus.eduSchedulingRule",
+      "entity": "schedulingRule",
+      "icon": "ri:list-settings-line",
+      "auths": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template"
+      ]
+    }
+  },
+  {
+    "key": "EduTeachingOperation",
+    "title": "课堂与作业",
+    "parent_key": "Education",
+    "path": "/education/teaching-operation",
+    "redirect": "/education/teaching-logs",
+    "sort_no": 30,
+    "meta": {
+      "title": "menus.eduTeachingOperation",
+      "icon": "ri:book-open-line"
+    }
+  },
+  {
+    "key": "EduTimetableQuery",
+    "title": "课表查询",
+    "parent_key": "EduSchedulingPreparation",
+    "path": "/education/timetable-query",
+    "component": "education/timetable-query/index",
+    "sort_no": 50,
+    "meta": {
+      "title": "menus.eduTimetableQuery",
+      "icon": "ri:calendar-schedule-line",
+      "auths": [
+        "education:schedule:view"
+      ]
+    }
+  },
+  {
+    "key": "EduScheduleChanges",
+    "title": "调代课管理",
+    "parent_key": "EduSchedulingPreparation",
+    "path": "/education/schedule-changes",
+    "component": "education/schedule-changes/index",
+    "sort_no": 60,
+    "meta": {
+      "title": "menus.eduScheduleChanges",
+      "icon": "ri:arrow-left-right-line",
+      "auths": [
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve"
+      ]
+    }
+  },
+  {
+    "key": "EduTeacherSatisfaction",
+    "title": "教师满意度调查",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/satisfaction",
+    "component": "education/satisfaction/index",
+    "sort_no": 60,
+    "meta": {
+      "title": "教师满意度调查",
+      "icon": "ri:survey-line",
+      "auths": [
+        "education:satisfaction:view"
+      ]
+    }
+  },
+  {
+    "key": "EduLessonEvaluations",
+    "title": "听评课管理",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/lesson-evaluations",
+    "component": "education/lesson-evaluation/index",
+    "sort_no": 40,
+    "meta": {
+      "title": "menus.eduLessonEvaluations",
+      "icon": "ri:file-check-line",
+      "auths": [
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve"
+      ]
+    }
+  },
+  {
+    "key": "EduLessonEvaluationTemplates",
+    "title": "听评课模板",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/lesson-evaluation-templates",
+    "component": "education/lesson-evaluation/templates",
+    "sort_no": 66,
+    "meta": {
+      "title": "menus.eduLessonEvaluationTemplates",
+      "icon": "ri:survey-line",
+      "auths": [
+        "education:lesson-evaluation:template"
+      ],
+      "embeddedIn": "EduLessonEvaluations"
+    }
+  },
+  {
+    "key": "EduStudentWorks",
+    "title": "学生作品",
+    "parent_key": "EduTeachingOperation",
+    "path": "/education/student-works",
+    "component": "education/student-works/index",
+    "sort_no": 30,
+    "meta": {
+      "title": "menus.eduStudentWorks",
+      "icon": "ri:image-line"
+    }
+  },
+  {
+    "key": "EduLessonPlanCheck",
+    "title": "教案检查",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/lesson-plan-check",
+    "component": "education/lesson-plan-check/index",
+    "sort_no": 10,
+    "meta": {
+      "title": "教案检查",
+      "icon": "ri:file-check-line",
+      "permissions": [
+        "lesson_plan:list",
+        "lesson_plan:manage",
+        "lesson_plan:submit",
+        "lesson_plan:review"
+      ]
+    }
+  },
+  {
+    "key": "EduTeachingQualityEvaluation",
+    "title": "教学质量评估",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/teaching-quality-evaluation",
+    "component": "education/teaching-quality/index",
+    "sort_no": 50,
+    "meta": {
+      "title": "教学质量评估",
+      "icon": "ri:bar-chart-box-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    },
+    "redirect": "/education/teaching-quality-evaluation/tasks"
+  },
+  {
+    "key": "EduQualityOverview",
+    "title": "综合评估",
+    "path": "/education/teaching-quality-evaluation/overview",
+    "parent_key": "EduTeachingEvaluation",
+    "component": "education/teaching-quality/index",
+    "meta": {
+      "title": "教学质量评估",
+      "icon": "ri:bar-chart-box-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "overview",
+      "menuGroup": "EduTeachingQualityEvaluation",
+      "auths": [
+        "education:quality:view"
+      ],
+      "embeddedIn": "EduTeachingQualityEvaluation"
+    },
+    "sort_no": 51
+  },
+  {
+    "key": "EduQualityTasks",
+    "title": "评估任务",
+    "path": "/education/teaching-quality-evaluation/tasks",
+    "parent_key": "EduTeachingEvaluation",
+    "component": "education/teaching-quality/index",
+    "meta": {
+      "title": "教学质量评估",
+      "icon": "ri:bar-chart-box-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "tasks",
+      "menuGroup": "EduTeachingQualityEvaluation",
+      "auths": [
+        "education:quality:view"
+      ],
+      "embeddedIn": "EduTeachingQualityEvaluation"
+    },
+    "sort_no": 52
+  },
+  {
+    "key": "EduQualityMetrics",
+    "title": "指标配置",
+    "path": "/education/teaching-quality-evaluation/metrics",
+    "parent_key": "EduTeachingEvaluation",
+    "component": "education/teaching-quality/index",
+    "meta": {
+      "title": "教学质量评估",
+      "icon": "ri:bar-chart-box-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "config",
+      "menuGroup": "EduTeachingQualityEvaluation",
+      "auths": [
+        "education:quality:manage"
+      ],
+      "embeddedIn": "EduTeachingQualityEvaluation"
+    },
+    "sort_no": 53
+  },
+  {
+    "key": "EduTeacherDuty",
+    "title": "教师坐班管理",
+    "parent_key": "Education",
+    "path": "/education/teacher-duty",
+    "sort_no": 100,
+    "meta": {
+      "title": "教师坐班",
+      "icon": "ri:user-location-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    },
+    "redirect": "/education/teacher-duty/today"
+  },
+  {
+    "key": "EduDutyToday",
+    "title": "今日监管",
+    "path": "/education/teacher-duty/today",
+    "parent_key": "EduTeacherDuty",
+    "component": "education/teacher-duty/index",
+    "meta": {
+      "title": "教师坐班",
+      "icon": "ri:user-location-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "today",
+      "menuGroup": "EduTeacherDuty",
+      "auths": [
+        "education:duty:list"
+      ]
+    },
+    "sort_no": 10
+  },
+  {
+    "key": "EduDutyWarnings",
+    "title": "异常预警",
+    "path": "/education/teacher-duty/warnings",
+    "parent_key": "EduTeacherDuty",
+    "component": "education/teacher-duty/index",
+    "meta": {
+      "title": "教师坐班",
+      "icon": "ri:user-location-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "warnings",
+      "menuGroup": "EduTeacherDuty",
+      "auths": [
+        "education:duty:list"
+      ]
+    },
+    "sort_no": 20
+  },
+  {
+    "key": "EduDutyAccess",
+    "title": "打卡流水",
+    "path": "/education/teacher-duty/access",
+    "parent_key": "EduTeacherDuty",
+    "component": "education/teacher-duty/index",
+    "meta": {
+      "title": "教师坐班",
+      "icon": "ri:user-location-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "access",
+      "menuGroup": "EduTeacherDuty",
+      "auths": [
+        "education:duty:list"
+      ]
+    },
+    "sort_no": 30
+  },
+  {
+    "key": "EduDutyHistory",
+    "title": "历史统计",
+    "path": "/education/teacher-duty/history",
+    "parent_key": "EduTeacherDuty",
+    "component": "education/teacher-duty/index",
+    "meta": {
+      "title": "教师坐班",
+      "icon": "ri:user-location-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "history",
+      "menuGroup": "EduTeacherDuty",
+      "auths": [
+        "education:duty:list"
+      ]
+    },
+    "sort_no": 40
+  },
+  {
+    "key": "EduEmploymentRegistration",
+    "title": "去向登记",
+    "parent_key": "EduEmployment",
+    "path": "/education/employment-registration",
+    "component": "education/employment-statistics/index",
+    "sort_no": 30,
+    "meta": {
+      "title": "去向登记",
+      "icon": "ri:briefcase-4-line",
+      "permissions": [
+        "education:employment:register",
+        "education:employment:review"
+      ],
+      "auths": [
+        "education:employment:register",
+        "education:employment:review"
+      ],
+      "menuView": "students",
+      "menuGroup": "EduEmploymentRegistration"
+    }
+  },
+  {
+    "key": "EduEmploymentStatistics",
+    "title": "统计看板",
+    "parent_key": "EduEmployment",
+    "path": "/education/employment-statistics",
+    "component": "education/employment-statistics/index",
+    "sort_no": 10,
+    "meta": {
+      "title": "统计看板",
+      "icon": "ri:briefcase-4-line",
+      "permissions": [
+        "education:employment:manage"
+      ],
+      "menuView": "overview",
+      "menuGroup": "EduEmploymentStatistics",
+      "auths": [
+        "education:employment:manage"
+      ]
+    }
+  },
+  {
+    "key": "EduEmploymentOverview",
+    "title": "统计看板",
+    "path": "/education/employment-statistics/overview",
+    "parent_key": "EduTeachingAnalytics",
+    "component": "education/employment-statistics/index",
+    "meta": {
+      "title": "就业/升学统计",
+      "icon": "ri:briefcase-4-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "overview",
+      "menuGroup": "EduEmploymentStatistics",
+      "auths": [
+        "education:employment:view"
+      ],
+      "embeddedIn": "EduEmploymentStatistics"
+    },
+    "sort_no": 18
+  },
+  {
+    "key": "EduEmploymentStudents",
+    "title": "学生明细",
+    "path": "/education/employment-statistics/students",
+    "parent_key": "EduTeachingAnalytics",
+    "component": "education/employment-statistics/index",
+    "meta": {
+      "title": "就业/升学统计",
+      "icon": "ri:briefcase-4-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "students",
+      "menuGroup": "EduEmploymentStatistics",
+      "auths": [
+        "education:employment:view"
+      ],
+      "embeddedIn": "EduEmploymentStatistics"
+    },
+    "sort_no": 19
+  },
+  {
+    "key": "EduEmploymentAudit",
+    "title": "材料审核",
+    "path": "/education/employment-statistics/audit",
+    "parent_key": "EduTeacherAffairs",
+    "component": "education/employment-statistics/index",
+    "meta": {
+      "title": "材料审核",
+      "icon": "ri:briefcase-4-line",
+      "permissions": [
+        "education:employment:review"
+      ],
+      "menuView": "audit",
+      "menuGroup": "EduEmploymentAudit",
+      "auths": [
+        "education:employment:review"
+      ]
+    },
+    "sort_no": 20
+  },
+  {
+    "key": "EduEmploymentFollowups",
+    "title": "检查与回访",
+    "path": "/education/employment-statistics/followups",
+    "parent_key": "EduEmployment",
+    "component": "education/employment-statistics/index",
+    "meta": {
+      "title": "检查与回访",
+      "icon": "ri:briefcase-4-line",
+      "permissions": [
+        "education:employment:manage",
+        "education:employment:rectify"
+      ],
+      "menuView": "followups",
+      "menuGroup": "EduEmploymentFollowups",
+      "auths": [
+        "education:employment:manage",
+        "education:employment:rectify"
+      ]
+    },
+    "sort_no": 21
+  },
+  {
+    "key": "EduEmploymentExports",
+    "title": "导出记录",
+    "path": "/education/employment-statistics/exports",
+    "parent_key": "EduTeachingAnalytics",
+    "component": "education/employment-statistics/index",
+    "meta": {
+      "title": "就业/升学统计",
+      "icon": "ri:briefcase-4-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ],
+      "menuView": "exports",
+      "menuGroup": "EduEmploymentStatistics",
+      "auths": [
+        "education:employment:view"
+      ],
+      "embeddedIn": "EduEmploymentStatistics"
+    },
+    "sort_no": 22
+  },
+  {
+    "key": "EduAcademicMaterialApply",
+    "title": "教材物品领用",
+    "parent_key": "EduTeachingResources",
+    "path": "/education/material-apply",
+    "component": "education/materials/apply/index",
+    "sort_no": 30,
+    "meta": {
+      "title": "教材物品领用",
+      "icon": "ri:book-open-line",
+      "permissions": [
+        "inventory_requisition:create"
+      ]
+    },
+    "redirect": "/education/material-apply/available"
+  },
+  {
+    "key": "EduAvailableMaterials",
+    "title": "可领物品",
+    "path": "/education/material-apply/available",
+    "parent_key": "EduTeachingResources",
+    "component": "education/materials/apply/index",
+    "meta": {
+      "title": "教材物品领用",
+      "icon": "ri:book-open-line",
+      "permissions": [
+        "inventory_requisition:create"
+      ],
+      "menuView": "available",
+      "menuGroup": "EduAcademicMaterialApply",
+      "auths": [
+        "education:materials:view"
+      ],
+      "embeddedIn": "EduAcademicMaterialApply"
+    },
+    "sort_no": 43
+  },
+  {
+    "key": "EduMyMaterialRequests",
+    "title": "我的申请",
+    "path": "/education/material-apply/requests",
+    "parent_key": "EduTeachingResources",
+    "component": "education/materials/apply/index",
+    "meta": {
+      "title": "教材物品领用",
+      "icon": "ri:book-open-line",
+      "permissions": [
+        "inventory_requisition:create"
+      ],
+      "menuView": "requests",
+      "menuGroup": "EduAcademicMaterialApply",
+      "auths": [
+        "education:materials:view"
+      ],
+      "embeddedIn": "EduAcademicMaterialApply"
+    },
+    "sort_no": 44
+  },
+  {
+    "key": "EduAcademicMaterials",
+    "title": "教材物品仓库",
+    "parent_key": "Education",
+    "path": "/education/materials",
+    "redirect": "/education/materials/stock",
+    "sort_no": 10,
+    "meta": {
+      "title": "教材物品仓库",
+      "icon": "ri:archive-stack-line",
+      "permissions": [
+        "education:materials:view"
+      ]
+    }
+  },
+  {
+    "key": "EduAcademicMaterialStock",
+    "title": "教材档案",
+    "parent_key": "EduTeachingResources",
+    "path": "/education/materials/stock",
+    "component": "education/materials/stock/index",
+    "sort_no": 40,
+    "meta": {
+      "title": "教材档案",
+      "icon": "ri:stack-line",
+      "permissions": [
+        "education:materials:view"
+      ]
+    }
+  },
+  {
+    "key": "EduAcademicMaterialInbound",
+    "title": "入库管理",
+    "parent_key": "EduTeachingResources",
+    "path": "/education/materials/inbound",
+    "component": "education/materials/inbound/index",
+    "sort_no": 50,
+    "meta": {
+      "title": "入库管理",
+      "icon": "ri:login-box-line",
+      "permissions": [
+        "inventory_inbound:list"
+      ]
+    }
+  },
+  {
+    "key": "EduAcademicMaterialApproval",
+    "title": "领用审核",
+    "parent_key": "EduTeachingResources",
+    "path": "/education/materials/approval",
+    "component": "education/materials/approval/index",
+    "sort_no": 60,
+    "meta": {
+      "title": "领用审核",
+      "icon": "ri:task-line",
+      "permissions": [
+        "inventory_requisition:list"
+      ]
+    }
+  },
+  {
+    "key": "EduAcademicMaterialMovements",
+    "title": "库存流水",
+    "parent_key": "EduTeachingResources",
+    "path": "/education/materials/movements",
+    "component": "education/materials/movements/index",
+    "sort_no": 70,
+    "meta": {
+      "title": "库存流水",
+      "icon": "ri:file-list-3-line",
+      "permissions": [
+        "inventory_movement:list"
+      ],
+      "menuView": "transaction"
+    }
+  },
+  {
+    "key": "EduTrainingRoom",
+    "title": "实训室管理",
+    "parent_key": "EduTeachingResources",
+    "path": "/education/training-room",
+    "component": "training-room/usage/index",
+    "sort_no": 20,
+    "meta": {
+      "title": "实训室管理",
+      "icon": "ri:computer-line",
+      "permissions": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template",
+        "education:grade:view",
+        "education:grade:entry",
+        "education:satisfaction:view",
+        "education:satisfaction:manage"
+      ]
+    },
+    "redirect": "/education/training-room/labs"
+  },
+  {
+    "key": "EduTrainingLabs",
+    "title": "实训室概览",
+    "path": "/education/training-room/labs",
+    "parent_key": "EduTeachingResources",
+    "component": "training-room/usage/index",
+    "meta": {
+      "title": "实训室管理",
+      "icon": "ri:computer-line",
+      "permissions": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template",
+        "education:grade:view",
+        "education:grade:entry",
+        "education:satisfaction:view",
+        "education:satisfaction:manage"
+      ],
+      "menuView": "labs",
+      "menuGroup": "EduTrainingRoom",
+      "auths": [
+        "education:lab:view"
+      ],
+      "embeddedIn": "EduTrainingRoom"
+    },
+    "sort_no": 35
+  },
+  {
+    "key": "EduTrainingSchedules",
+    "title": "历史使用安排",
+    "path": "/education/training-room/schedules",
+    "parent_key": "EduTeachingResources",
+    "component": "training-room/usage/index",
+    "meta": {
+      "title": "实训室管理",
+      "icon": "ri:computer-line",
+      "permissions": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template",
+        "education:grade:view",
+        "education:grade:entry",
+        "education:satisfaction:view",
+        "education:satisfaction:manage"
+      ],
+      "menuView": "schedules",
+      "menuGroup": "EduTrainingRoom",
+      "auths": [
+        "education:lab:view"
+      ],
+      "embeddedIn": "EduTrainingRoom"
+    },
+    "sort_no": 36
+  },
+  {
+    "key": "EduTrainingFaults",
+    "title": "故障与维修进度",
+    "path": "/education/training-room/faults",
+    "parent_key": "EduTeachingResources",
+    "component": "training-room/usage/index",
+    "meta": {
+      "title": "实训室管理",
+      "icon": "ri:computer-line",
+      "permissions": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template",
+        "education:grade:view",
+        "education:grade:entry",
+        "education:satisfaction:view",
+        "education:satisfaction:manage"
+      ],
+      "menuView": "faults",
+      "menuGroup": "EduTrainingRoom",
+      "auths": [
+        "education:lab:view"
+      ],
+      "embeddedIn": "EduTrainingRoom"
+    },
+    "sort_no": 37
+  },
+  {
+    "key": "EduLabRepairOrders",
+    "title": "实训室维修工单",
+    "path": "/education/training-room/repair-orders",
+    "parent_key": "EduTeachingResources",
+    "component": "training-room/usage/repair-orders",
+    "meta": {
+      "title": "实训室维修工单",
+      "icon": "ri:tools-line",
+      "permissions": [
+        "education:lab:view"
+      ],
+      "auths": [
+        "education:lab:view"
+      ],
+      "embeddedIn": "EduTrainingRoom",
+      "keepAlive": false
+    },
+    "sort_no": 38
+  },
+  {
+    "key": "EduLessonResources",
+    "title": "课程资源保障",
+    "path": "/education/training-room/lesson-resources",
+    "parent_key": "EduTeachingResources",
+    "component": "training-room/lesson-resources/index",
+    "meta": {
+      "title": "课程资源保障",
+      "icon": "ri:checkbox-circle-line",
+      "permissions": [
+        "education:lab:reserve",
+        "education:lab:confirm"
+      ],
+      "keepAlive": false
+    },
+    "sort_no": 39
+  },
+  {
+    "key": "EduCourseware",
+    "title": "课件云盘",
+    "parent_key": "EduTeachingResources",
+    "path": "/education/courseware",
+    "component": "education/courseware/index",
+    "sort_no": 10,
+    "meta": {
+      "title": "课件云盘",
+      "icon": "ri:cloud-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    }
+  },
+  {
+    "key": "EduCoursewarePresentation",
+    "title": "课件授课",
+    "parent_key": "Education",
+    "path": "/education/courseware/presentation/:id",
+    "component": "education/courseware/presentation",
+    "sort_no": 13,
+    "meta": {
+      "title": "课件授课",
+      "showLink": false,
+      "activePath": "/education/courseware",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    }
+  },
+  {
+    "key": "EduInspectionMaterials",
+    "title": "巡检资料",
+    "parent_key": "Education",
+    "path": "/education/inspection-materials",
+    "redirect": "/education/inspection-materials/tasks",
+    "sort_no": 14,
+    "meta": {
+      "title": "巡检资料",
+      "icon": "ri:folder-shield-2-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    }
+  },
+  {
+    "key": "EduInspectionMaterialTasks",
+    "title": "巡检任务",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/inspection-materials/tasks",
+    "component": "education/inspection-materials/index",
+    "sort_no": 70,
+    "meta": {
+      "title": "巡检任务",
+      "icon": "ri:list-check-3",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    }
+  },
+  {
+    "key": "EduInspectionMaterialsTemplates",
+    "title": "指标模板管理",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/inspection-materials/templates",
+    "component": "education/inspection-materials/templates",
+    "sort_no": 80,
+    "meta": {
+      "title": "指标模板管理",
+      "icon": "ri:file-settings-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    }
+  },
+  {
+    "key": "EduInspectionMaterialsWorkspace",
+    "title": "巡检资料工作台",
+    "parent_key": "EduInspectionMaterials",
+    "path": "/education/inspection-materials/workspace/:id",
+    "component": "education/inspection-materials/workspace",
+    "sort_no": 3,
+    "meta": {
+      "title": "巡检资料工作台",
+      "showLink": false,
+      "activePath": "/education/inspection-materials/tasks",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    }
+  },
+  {
+    "key": "EduExamSecurity",
+    "title": "考试与成绩",
+    "parent_key": "Education",
+    "path": "/education/exam-security",
+    "redirect": "/education/exam-security/questions",
+    "sort_no": 50,
+    "meta": {
+      "title": "考试与成绩",
+      "icon": "ri:file-check-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    }
+  },
+  {
+    "key": "EduExamQuestionBank",
+    "title": "题库管理",
+    "parent_key": "EduExamSecurity",
+    "path": "/education/exam-security/questions",
+    "component": "education/exam-security/question-bank",
+    "sort_no": 10,
+    "meta": {
+      "title": "题库管理",
+      "icon": "ri:archive-stack-line",
+      "permissions": [
+        "education:list",
+        "education:schedule:view"
+      ]
+    }
+  },
+  {
+    "key": "EduExamQuestionReview",
+    "title": "试题审核",
+    "parent_key": "EduExamSecurity",
+    "path": "/education/exam-security/review",
+    "component": "education/exam-security/question-review",
+    "sort_no": 20,
+    "meta": {
+      "title": "试题审核",
+      "icon": "ri:verified-badge-line",
+      "permissions": [
+        "education:update"
+      ]
+    }
+  },
+  {
+    "key": "EduAiPaperGenerate",
+    "title": "AI 智能组卷",
+    "parent_key": "EduExamSecurity",
+    "path": "/education/exam-security/generate",
+    "component": "education/exam-security/paper-generate",
+    "sort_no": 30,
+    "meta": {
+      "title": "AI 智能组卷",
+      "icon": "ri:magic-line",
+      "permissions": [
+        "education:update"
+      ]
+    }
+  },
+  {
+    "key": "EduExamPaperManagement",
+    "title": "试卷任务",
+    "parent_key": "EduExamSecurity",
+    "path": "/education/exam-security/papers",
+    "component": "education/exam-security/paper-management",
+    "sort_no": 40,
+    "meta": {
+      "title": "试卷任务",
+      "icon": "ri:file-lock-line",
+      "permissions": [
+        "education:update"
+      ],
+      "menuView": "tasks"
+    }
+  },
+  {
+    "key": "EduExamPaperLogs",
+    "title": "安全操作日志",
+    "parent_key": "EduExamSecurity",
+    "path": "/education/exam-security/paper-logs",
+    "component": "education/exam-security/paper-management",
+    "sort_no": 50,
+    "meta": {
+      "title": "安全操作日志",
+      "icon": "ri:file-lock-line",
+      "permissions": [
+        "education:update"
+      ],
+      "menuView": "logs"
+    }
+  },
+  {
+    "key": "EduTeacherOffboarding",
+    "title": "离职交接",
+    "parent_key": "EduTeacherAffairs",
+    "path": "/education/offboarding",
+    "component": "personnel/offboarding/index",
+    "sort_no": 20,
+    "meta": {
+      "title": "离职交接",
+      "icon": "ri:user-unfollow-line",
+      "permissions": [
+        "education:offboarding:view",
+        "education:offboarding:apply"
+      ]
+    }
+  },
+  {
+    "key": "EduTeacherOffboardingProcess",
+    "title": "离职交接办理",
+    "parent_key": "Education",
+    "path": "/education/offboarding/:id",
+    "component": "personnel/offboarding/process",
+    "sort_no": 17,
+    "meta": {
+      "title": "离职交接办理",
+      "showLink": false,
+      "activePath": "/education/offboarding",
+      "permissions": [
+        "education:offboarding:view",
+        "education:offboarding:apply"
+      ]
+    }
+  },
+  {
+    "key": "EduExamGrades",
+    "title": "考试成绩发布",
+    "parent_key": "EduExamSecurity",
+    "path": "/education/exam-grades",
+    "component": "education/exam-grades/Publish",
+    "sort_no": 70,
+    "meta": {
+      "title": "考试成绩发布",
+      "icon": "ri:bar-chart-box-line",
+      "auths": [
+        "education:grade:review"
+      ],
+      "permissions": [
+        "education:grade:review"
+      ]
+    }
+  },
+  {
+    "key": "EduGradeSheets",
+    "title": "考试成绩录入",
+    "path": "/education/exam-grades/sheets",
+    "parent_key": "EduExamSecurity",
+    "component": "education/exam-grades/index",
+    "meta": {
+      "title": "考试成绩录入",
+      "icon": "ri:file-chart-line",
+      "auths": [
+        "education:grade:entry"
+      ],
+      "menuView": "sheets",
+      "permissions": [
+        "education:grade:entry"
+      ]
+    },
+    "sort_no": 88
+  },
+  {
+    "key": "EduGradeExams",
+    "title": "考试管理",
+    "path": "/education/exam-grades/exams",
+    "parent_key": "EduExamSecurity",
+    "component": "education/exam-grades/index",
+    "meta": {
+      "title": "menus.eduExamGrades",
+      "icon": "ri:file-list-3-line",
+      "auths": [
+        "education:grade:config"
+      ],
+      "menuView": "exams",
+      "menuGroup": "EduExamGrades"
+    },
+    "sort_no": 80
+  },
+  {
+    "key": "EduMyTeacherPortrait",
+    "title": "教师个人画像",
+    "parent_key": "EduTeachingAnalytics",
+    "path": "/education/my-teacher-portrait",
+    "component": "education/teacher-portrait/index",
+    "sort_no": 20,
+    "meta": {
+      "title": "教师个人画像",
+      "icon": "ri:user-star-line",
+      "permissions": [
+        "education:portrait:view"
+      ]
+    }
+  },
+  {
+    "key": "EduTeacherPortraitSummary",
+    "title": "教务科汇总画像",
+    "parent_key": "EduTeachingAnalytics",
+    "path": "/education/teacher-portrait-summary",
+    "component": "education/teacher-portrait/TeacherPortraitSummary",
+    "sort_no": 30,
+    "meta": {
+      "title": "教务科汇总画像",
+      "icon": "ri:team-line",
+      "permissions": [
+        "education:portrait:summary"
+      ]
+    }
+  },
+  {
+    "key": "EduTeacherPortraitDetail",
+    "title": "教师个人画像",
+    "parent_key": "Education",
+    "path": "/education/teacher-portrait/:id",
+    "component": "education/teacher-portrait/index",
+    "sort_no": 23,
+    "meta": {
+      "title": "教师个人画像",
+      "showLink": false,
+      "permissions": [
+        "education:portrait:view"
+      ],
+      "activePath": "/education/instructors"
+    }
+  },
+  {
+    "key": "Students",
+    "title": "学生管理",
+    "parent_key": null,
+    "path": "/students",
+    "redirect": "/students/list",
+    "sort_no": 3,
+    "meta": {
+      "icon": "ri:graduation-cap-line",
+      "title": "menus.stuRoot",
+      "rank": 3,
+      "permissions": [
+        "student:list",
+        "attendance:list",
+        "dormitory:list",
+        "student_leave:list",
+        "registration_change:list",
+        "guardian:list",
+        "phone:list",
+        "class_log:list",
+        "safety_incident:list",
+        "anonymous_report:list",
+        "hygiene:list",
+        "duty_eight:list",
+        "holiday_homework:list",
+        "homeroom_ledger:list",
+        "homeroom_performance:list",
+        "homeroom_salary:list",
+        "homeroom_payroll:list",
+        "education:collection:view"
+      ]
+    }
+  },
+  {
+    "key": "StudentsRecords",
+    "title": "学生信息",
+    "parent_key": "Students",
+    "path": "/students/records",
+    "redirect": "/students/list",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.eduStudentMgmt",
+      "icon": "ri:graduation-cap-line"
+    }
+  },
+  {
+    "key": "StudentsStatus",
+    "title": "学籍",
+    "parent_key": "StudentsRecords",
+    "path": "/students/status",
+    "redirect": "/students/status/applications",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.eduAcademicStatus",
+      "icon": "ri:id-card-line"
+    }
+  },
+  {
+    "key": "StuAcademicStatusApplications",
+    "title": "学籍变更",
+    "parent_key": "StudentsStatus",
+    "path": "/students/status/applications",
+    "component": "students/status/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.eduAcademicStatusApplications",
+      "academicStatusView": "all",
+      "permissions": [
+        "registration_change:list"
+      ],
+      "icon": "ri:file-edit-line"
+    }
+  },
+  {
+    "key": "StuList",
+    "title": "学生档案",
+    "parent_key": "StudentsRecords",
+    "path": "/students/list",
+    "component": "education/list/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.eduStudent",
+      "entity": "student",
+      "icon": "ri:graduation-cap-line"
+    }
+  },
+  {
+    "key": "StuInsurancePolicies",
+    "title": "保单台账",
+    "parent_key": "StudentsRecords",
+    "path": "/students/insurance-policies",
+    "component": "education/insurance-policy/index",
+    "meta": {
+      "title": "保单台账",
+      "permissions": [
+        "student_insurance_policy:view"
+      ]
+    }
+  },
+  {
+    "key": "StuDigitalCompanion",
+    "title": "数字分身",
+    "parent_key": null,
+    "path": "/student/digital-companion",
+    "component": "education/student/digital-companion",
+    "sort_no": 18,
+    "meta": {
+      "title": "数字分身",
+      "icon": "ri:user-star-line",
+      "permissions": ["student_digital_resume:mobile"]
+    }
+  },
+  {
+    "key": "StuProfile",
+    "title": "学生档案",
+    "parent_key": "StudentsRecords",
+    "path": "/students/list/profile/:id",
+    "component": "education/student/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.eduStudentProfile",
+      "showLink": false,
+      "activePath": "/students/list"
+    }
+  },
+  {
+    "key": "StuPortrait",
+    "title": "学生画像",
+    "parent_key": "StudentsRecords",
+    "path": "/students/list/portrait/:id",
+    "component": "education/student/portrait",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.eduStudentPortrait",
+      "showLink": false,
+      "activePath": "/students/list"
+    }
+  },
+  {
+    "key": "StuDigitalResumeDemo",
+    "title": "数字分身",
+    "parent_key": "StudentsRecords",
+    "path": "/students/list/digital-resume-demo/:id",
+    "component": "education/student/digital-resume-demo",
+    "sort_no": 5,
+    "meta": {
+      "title": "数字分身",
+      "showLink": false,
+      "activePath": "/students/list",
+      "permissions": ["student:list"]
+    }
+  },
+  {
+    "key": "StuGroups",
+    "title": "班级",
+    "parent_key": "StudentsRecords",
+    "path": "/students/groups",
+    "component": "education/list/index",
+    "sort_no": 5,
+    "meta": {
+      "title": "menus.eduStudentGroup",
+      "entity": "studentGroup",
+      "icon": "ri:team-line",
+      "auths": [
+        "education:list"
+      ],
+      "showLink": false
+    }
+  },
+  {
+    "key": "StuClassMajors",
+    "title": "班级专业",
+    "parent_key": "StudentsRecords",
+    "path": "/students/class-majors",
+    "component": "education/list/index",
+    "sort_no": 6,
+    "meta": {
+      "title": "menus.eduClassMajor",
+      "entity": "classMajor",
+      "icon": "ri:git-branch-line",
+      "auths": [
+        "education:list"
+      ],
+      "showLink": false
+    }
+  },
+  {
+    "key": "StuGuardians",
+    "title": "监护人",
+    "parent_key": "StudentsRecords",
+    "path": "/students/guardians",
+    "component": "education/list/index",
+    "sort_no": 7,
+    "meta": {
+      "title": "menus.eduGuardian",
+      "entity": "guardian",
+      "permissionPrefix": "guardian",
+      "permissions": [
+        "guardian:list"
+      ],
+      "icon": "ri:parent-line"
+    }
+  },
+  {
+    "key": "StuLeague",
+    "title": "团委工作",
+    "parent_key": "StudentsRecords",
+    "path": "/students/league",
+    "component": "students/league/index",
+    "sort_no": 8,
+    "meta": {
+      "title": "menus.stuLeague",
+      "icon": "ri:flag-2-line"
+    }
+  },
+  {
+    "key": "StuLeagueRecord",
+    "title": "团委工作记录",
+    "parent_key": "StudentsRecords",
+    "path": "/students/league-record",
+    "component": "students/league-record/index",
+    "sort_no": 9,
+    "meta": {
+      "title": "团委工作记录",
+      "icon": "ri:file-list-3-line",
+      "permissions": [
+        "student_league_record:view"
+      ]
+    }
+  },
+  {
+    "key": "StudentsLeave",
+    "title": "请假管理",
+    "parent_key": "Students",
+    "path": "/students/leave",
+    "redirect": "/students/leave/applications",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.eduLeave",
+      "icon": "ri:calendar-event-line"
+    }
+  },
+  {
+    "key": "StuLeaveApplications",
+    "title": "请假申请",
+    "parent_key": "StudentsLeave",
+    "path": "/students/leave/applications",
+    "component": "students/leave/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.eduLeaveApplications",
+      "leaveView": "apply",
+      "icon": "ri:file-add-line",
+      "permissions": [
+        "student_leave:list"
+      ]
+    }
+  },
+  {
+    "key": "StuLeaveGate",
+    "title": "门禁核验",
+    "parent_key": "StudentsLeave",
+    "path": "/students/leave/gate",
+    "component": "students/leave/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.eduLeaveGate",
+      "leaveView": "gate",
+      "icon": "ri:door-lock-line",
+      "permissions": [
+        "student_leave:list"
+      ]
+    }
+  },
+  {
+    "key": "StudentsAttendance",
+    "title": "学生考勤",
+    "parent_key": "Students",
+    "path": "/students/attendance",
+    "redirect": "/students/attendance/sessions",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.eduAttendance",
+      "icon": "ri:calendar-check-line"
+    }
+  },
+  {
+    "key": "StuAttendanceSessions",
+    "title": "考勤记录",
+    "parent_key": "StudentsAttendance",
+    "path": "/students/attendance/sessions",
+    "component": "students/attendance/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.eduAttendanceRecords",
+      "icon": "ri:file-list-3-line"
+    }
+  },
+  {
+    "key": "StuAttendanceAbsences",
+    "title": "缺勤记录",
+    "parent_key": "StudentsAttendance",
+    "path": "/students/attendance/absences",
+    "component": "students/attendance/absences",
+    "sort_no": 2,
+    "meta": {
+      "title": "缺勤记录",
+      "icon": "ri:user-unfollow-line",
+      "menuView": "records",
+      "permissions": [
+        "attendance:list"
+      ]
+    }
+  },
+  {
+    "key": "StuAttendanceReviews",
+    "title": "缺勤核验",
+    "parent_key": "StudentsAttendance",
+    "path": "/students/attendance/reviews",
+    "component": "students/attendance/absences",
+    "sort_no": 3,
+    "meta": {
+      "title": "缺勤核验",
+      "icon": "ri:user-search-line",
+      "menuView": "reviews",
+      "permissions": [
+        "attendance:review:list"
+      ]
+    }
+  },
+  {
+    "key": "StuPhoneHandover",
+    "title": "手机收发",
+    "parent_key": "StudentsAttendance",
+    "path": "/students/attendance/phone",
+    "component": "students/phone/index",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.stuPhone",
+      "permissions": [
+        "phone:list"
+      ],
+      "icon": "ri:smartphone-line"
+    }
+  },
+  {
+    "key": "StudentsDormitory",
+    "title": "住宿管理",
+    "parent_key": "Students",
+    "path": "/students/dormitory",
+    "redirect": "/students/dormitory/overview",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.stuDormAssign",
+      "icon": "ri:hotel-bed-line",
+      "permissions": [
+        "dormitory:list"
+      ]
+    }
+  },
+  {
+    "key": "StuDormitoryOverview",
+    "title": "宿舍总览",
+    "parent_key": "StudentsDormitory",
+    "path": "/students/dormitory/overview",
+    "component": "students/dormitory/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.stuDormOverview",
+      "dormitoryView": "overview",
+      "icon": "ri:home-4-line",
+      "permissions": [
+        "dormitory:list"
+      ]
+    }
+  },
+  {
+    "key": "StuDormitoryRecords",
+    "title": "入住记录",
+    "parent_key": "StudentsDormitory",
+    "path": "/students/dormitory/records",
+    "component": "students/dormitory/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.stuDormRecords",
+      "dormitoryView": "records",
+      "icon": "ri:login-box-line",
+      "permissions": [
+        "dormitory:list"
+      ]
+    }
+  },
+  {
+    "key": "StuDormitoryAdjustments",
+    "title": "调整记录",
+    "parent_key": "StudentsDormitory",
+    "path": "/students/dormitory/adjustments",
+    "component": "students/dormitory/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.stuDormAdjustments",
+      "dormitoryView": "adjustments",
+      "icon": "ri:swap-box-line",
+      "permissions": [
+        "dormitory:list"
+      ]
+    }
+  },
+  {
+    "key": "StuBoardingStay",
+    "title": "周末留宿",
+    "parent_key": "StudentsDormitory",
+    "path": "/students/dormitory/stay",
+    "component": "students/stay/index",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.homeroomDormitory",
+      "icon": "ri:calendar-check-line",
+      "permissions": [
+        "dormitory:list"
+      ]
+    }
+  },
+  {
+    "key": "StuDormitoryChecks",
+    "title": "查寝记录",
+    "parent_key": "StudentsDormitory",
+    "path": "/students/dormitory/checks",
+    "component": "students/dormitory/checks",
+    "sort_no": 5,
+    "meta": {
+      "title": "menus.stuDormChecks",
+      "icon": "ri:moon-clear-line",
+      "permissions": [
+        "dormitory:list"
+      ]
+    }
+  },
+  {
+    "key": "StuDormitoryAbsences",
+    "title": "缺寝记录",
+    "parent_key": "StudentsDormitory",
+    "path": "/students/dormitory/absences",
+    "component": "students/dormitory/absences",
+    "sort_no": 6,
+    "meta": {
+      "title": "menus.stuDormAbsences",
+      "icon": "ri:user-unfollow-line",
+      "permissions": [
+        "dormitory:list"
+      ]
+    }
+  },
+  {
+    "key": "StuDormitoryWeekendDuty",
+    "title": "查寝排班",
+    "parent_key": "StudentsDormitory",
+    "path": "/students/dormitory/weekend-duty",
+    "component": "students/dormitory-duty/index",
+    "sort_no": 7,
+    "meta": {
+      "title": "查寝排班",
+      "icon": "ri:calendar-check-line",
+      "permissions": [
+        "dormitory:duty:view"
+      ]
+    }
+  },
+  {
+    "key": "StuClassTasks",
+    "title": "班务日志",
+    "parent_key": "Students",
+    "path": "/students/tasks",
+    "component": "daily/affairs/index",
+    "sort_no": 5,
+    "meta": {
+      "title": "menus.homeroomTasks",
+      "permissions": [
+        "class_log:list"
+      ],
+      "icon": "ri:book-read-line"
+    }
+  },
+  {
+    "key": "StuSafetyNotices",
+    "title": "放假与安全通知",
+    "parent_key": "Students",
+    "path": "/students/safety-notices",
+    "component": "students/safety-notices/index",
+    "meta": {
+      "title": "放假与安全通知",
+      "permissions": [
+        "education:safety-notice:view"
+      ],
+      "icon": "ri:notification-3-line"
+    }
+  },
+  {
+    "key": "StuSafetyIncidents",
+    "title": "安全事件",
+    "parent_key": "Students",
+    "path": "/students/safety-incidents",
+    "component": "students/safety-incidents/index",
+    "sort_no": 6,
+    "meta": {
+      "title": "menus.stuSafetyIncidents",
+      "permissions": [
+        "safety_incident:list"
+      ],
+      "icon": "ri:alarm-warning-line"
+    }
+  },
+  {
+    "key": "StuHazardReports",
+    "title": "隐患上报",
+    "parent_key": "Students",
+    "path": "/students/hazards",
+    "component": "students/safety-incidents/hazard",
+    "sort_no": 7,
+    "meta": {
+      "title": "隐患上报",
+      "permissions": [
+        "student_hazard:list"
+      ],
+      "icon": "ri:error-warning-line"
+    }
+  },
+  {
+    "key": "StuAnonymousReport",
+    "title": "匿名上报",
+    "parent_key": "Students",
+    "path": "/students/anonymous-report",
+    "component": "students/anonymous-report/index",
+    "sort_no": 7,
+    "meta": {
+      "title": "menus.stuAnonymousReport",
+      "icon": "ri:chat-private-line",
+      "permissions": [
+        "anonymous_report:list"
+      ]
+    }
+  },
+  {
+    "key": "StuPublicHygiene",
+    "title": "公共区卫生",
+    "parent_key": "Students",
+    "path": "/students/hygiene",
+    "component": "students/hygiene/index",
+    "sort_no": 8,
+    "meta": {
+      "title": "menus.stuHygiene",
+      "icon": "ri:brush-2-line",
+      "permissions": [
+        "hygiene:list"
+      ]
+    }
+  },
+  {
+    "key": "StuDutyEight",
+    "title": "一天八到",
+    "parent_key": "Students",
+    "path": "/students/duty-eight",
+    "component": "students/duty-eight/index",
+    "sort_no": 9,
+    "meta": {
+      "title": "menus.stuDutyEight",
+      "icon": "ri:time-line",
+      "permissions": [
+        "duty_eight:list"
+      ]
+    }
+  },
+  {
+    "key": "StuHolidayHomework",
+    "title": "假期作业",
+    "parent_key": "Students",
+    "path": "/students/holiday-homework",
+    "sort_no": 10,
+    "meta": {
+      "title": "menus.stuHolidayHomework",
+      "icon": "ri:calendar-check-line",
+      "permissions": [
+        "holiday_homework:list"
+      ]
+    },
+    "redirect": "/students/holiday-homework/assignments",
+    "component": "students/holiday-homework/index"
+  },
+  {
+    "key": "StuHolidayAssignments",
+    "title": "作业布置",
+    "path": "/students/holiday-homework/assignments",
+    "parent_key": "StuHolidayHomework",
+    "component": "students/holiday-homework/index",
+    "meta": {
+      "title": "menus.stuHolidayHomework",
+      "icon": "ri:calendar-check-line",
+      "permissions": [
+        "holiday_homework:list"
+      ],
+      "menuView": "assignment",
+      "menuGroup": "StuHolidayHomework",
+      "auths": [
+        "holiday_homework:list"
+      ]
+    }
+  },
+  {
+    "key": "StuHolidayTracking",
+    "title": "提交跟踪",
+    "path": "/students/holiday-homework/tracking",
+    "parent_key": "StuHolidayHomework",
+    "component": "students/holiday-homework/index",
+    "meta": {
+      "title": "menus.stuHolidayHomework",
+      "icon": "ri:calendar-check-line",
+      "permissions": [
+        "holiday_homework:list"
+      ],
+      "menuView": "tracking",
+      "menuGroup": "StuHolidayHomework",
+      "auths": [
+        "holiday_homework:list"
+      ]
+    }
+  },
+  {
+    "key": "StuPatrolRecords",
+    "title": "巡查记录",
+    "parent_key": "Students",
+    "path": "/students/patrol",
+    "component": "students/patrol/index",
+    "sort_no": 11,
+    "meta": {
+      "title": "menus.stuPatrol",
+      "icon": "ri:walk-line",
+      "permissions": [
+        "student:update"
+      ]
+    }
+  },
+  {
+    "key": "StuStudentPatrol",
+    "title": "巡查打卡",
+    "parent_key": "Students",
+    "path": "/students/patrol-checkins",
+    "component": "students/patrol/index",
+    "sort_no": 12,
+    "meta": {
+      "title": "巡查打卡",
+      "icon": "ri:walk-line",
+      "permissions": [
+        "student_patrol_record:list"
+      ]
+    }
+  },
+  {
+    "key": "StudentsHomeroomEval",
+    "title": "班主任考核",
+    "parent_key": "Students",
+    "path": "/students/homeroom-eval",
+    "redirect": "/students/homeroom-eval/ledger",
+    "sort_no": 12,
+    "meta": {
+      "title": "menus.stuHomeroomEval",
+      "icon": "ri:award-line",
+      "permissions": [
+        "homeroom_ledger:list",
+        "homeroom_performance:list",
+        "homeroom_salary:list",
+        "homeroom_payroll:list"
+      ]
+    }
+  },
+  {
+    "key": "StuHomeroomEvalLedger",
+    "title": "督察记录",
+    "parent_key": "StudentsHomeroomEval",
+    "path": "/students/homeroom-eval/ledger",
+    "component": "students/homeroom-eval/ledger/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.stuHomeroomEvalLedger",
+      "permissions": [
+        "homeroom_ledger:list"
+      ],
+      "icon": "ri:file-list-3-line"
+    }
+  },
+  {
+    "key": "StuHomeroomEvalOverview",
+    "title": "绩效考核",
+    "parent_key": "StudentsHomeroomEval",
+    "path": "/students/homeroom-eval/overview",
+    "component": "students/homeroom-eval/performance/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.stuHomeroomEvalOverview",
+      "permissions": [
+        "homeroom_performance:list"
+      ],
+      "icon": "ri:bar-chart-box-line"
+    }
+  },
+  {
+    "key": "StuHomeroomEvalBase",
+    "title": "基本工资核算",
+    "parent_key": "StudentsHomeroomEval",
+    "path": "/students/homeroom-eval/base",
+    "component": "students/homeroom-eval/base/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.stuHomeroomEvalBase",
+      "permissions": [
+        "homeroom_salary:list"
+      ],
+      "icon": "ri:calculator-line"
+    }
+  },
+  {
+    "key": "StuHomeroomEvalPayroll",
+    "title": "班主任工资核算",
+    "parent_key": "StudentsHomeroomEval",
+    "path": "/students/homeroom-eval/payroll",
+    "component": "students/homeroom-eval/payroll/index",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.stuHomeroomEvalPayroll",
+      "permissions": [
+        "homeroom_payroll:list"
+      ],
+      "icon": "ri:calculator-line"
+    }
+  },
+  {
+    "key": "StudentsReports",
+    "title": "报表",
+    "parent_key": "Students",
+    "path": "/students/reports",
+    "redirect": "/students/reports/absent",
+    "sort_no": 13,
+    "meta": {
+      "title": "menus.eduReports",
+      "icon": "ri:bar-chart-box-line"
+    }
+  },
+  {
+    "key": "StuRptAbsent",
+    "title": "缺勤学生报表",
+    "parent_key": "StudentsReports",
+    "path": "/students/reports/absent",
+    "component": "education/reports/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.eduRptAbsent",
+      "report": "absent",
+      "icon": "ri:user-unfollow-line"
+    }
+  },
+  {
+    "key": "StuRptMonthly",
+    "title": "月度考勤表",
+    "parent_key": "StudentsReports",
+    "path": "/students/reports/monthly-attendance",
+    "component": "education/reports/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.eduRptMonthly",
+      "report": "monthly-attendance",
+      "icon": "ri:calendar-line"
+    }
+  },
+  {
+    "key": "StuRptBatch",
+    "title": "批次考勤",
+    "parent_key": "StudentsReports",
+    "path": "/students/reports/batch-attendance",
+    "component": "education/reports/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.eduRptBatch",
+      "report": "batch-attendance",
+      "icon": "ri:dashboard-line"
+    }
+  },
+  {
+    "key": "StuRptContacts",
+    "title": "学生监护人联系方式",
+    "parent_key": "StudentsReports",
+    "path": "/students/reports/contacts",
+    "component": "education/reports/index",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.eduRptContact",
+      "report": "contact",
+      "icon": "ri:contacts-line"
+    }
+  },
+  {
+    "key": "RiskWarning",
+    "title": "风险预警中心",
+    "parent_key": null,
+    "path": "/risk-warning",
+    "redirect": "/risk-warning/center",
+    "sort_no": 4,
+    "meta": {
+      "icon": "ri:alarm-warning-line",
+      "title": "风险预警中心",
+      "rank": 4
+    }
+  },
+  {
+    "key": "RiskWarningCenter",
+    "title": "预警总览",
+    "parent_key": "RiskWarning",
+    "path": "/risk-warning/center",
+    "component": "risk-warning/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "预警总览",
+      "icon": "ri:dashboard-line"
+    }
+  },
+  {
+    "key": "RiskWarningAI",
+    "title": "学业预警与帮扶",
+    "parent_key": "RiskWarning",
+    "path": "/risk-warning/ai",
+    "component": "education/warning/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "学业预警与帮扶",
+      "icon": "ri:brain-line",
+      "permissions": [
+        "student_warning:list"
+      ]
+    }
+  },
+  {
+    "key": "RiskWarningSafety",
+    "title": "校园安全预警",
+    "parent_key": "RiskWarning",
+    "path": "/risk-warning/safety",
+    "component": "risk-warning/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "校园安全预警",
+      "icon": "ri:shield-check-line"
+    }
+  },
+  {
+    "key": "RiskWarningRules",
+    "title": "预警规则",
+    "parent_key": "RiskWarning",
+    "path": "/risk-warning/rules",
+    "component": "risk-warning/rules",
+    "sort_no": 4,
+    "meta": {
+      "title": "预警规则",
+      "icon": "ri:list-settings-line"
+    }
+  },
+  {
+    "key": "LogisticsManagement",
+    "title": "后勤管理",
+    "parent_key": null,
+    "path": "/logistics-management",
+    "redirect": "/logistics/canteen/dishes",
+    "sort_no": 5,
+    "meta": {
+      "icon": "ri:building-2-line",
+      "title": "后勤管理",
+      "rank": 4
+    }
+  },
+  {
+    "key": "LogisticsPatrolManagement",
+    "title": "巡查管理",
+    "parent_key": "LogisticsManagement",
+    "path": "/logistics-management/patrol",
+    "redirect": "/logistics/patrol-points",
+    "sort_no": 3,
+    "meta": {
+      "icon": "ri:map-pin-2-line",
+      "title": "巡查管理"
+    }
+  },
+  {
+    "key": "LogisticsEquipmentAssets",
+    "title": "设备与资产",
+    "parent_key": "LogisticsManagement",
+    "path": "/logistics-management/equipment-assets",
+    "redirect": "/logistics-management/repair-orders",
+    "sort_no": 4,
+    "meta": {
+      "icon": "ri:tools-line",
+      "title": "设备与资产"
+    }
+  },
+  {
+    "key": "TrainingRoomLogistics",
+    "title": "采购入库与设备",
+    "parent_key": "LogisticsManagement",
+    "path": "/training-room/logistics",
+    "sort_no": 3,
+    "meta": {
+      "title": "采购入库与设备",
+      "showLink": false,
+      "activePath": "/logistics-management/assets/ledger"
+    },
+    "redirect": "/logistics-management/assets/ledger"
+  },
+  {
+    "key": "CanteenProcurementPlan",
+    "title": "采购计划",
+    "parent_key": "LogisticsCanteen",
+    "path": "/logistics-management/canteen-procurement",
+    "component": "logistics/canteen-procurement/index",
+    "sort_no": 1,
+    "meta": {
+      "icon": "ri:restaurant-2-line",
+      "title": "采购计划",
+      "permissions": [
+        "canteen_plan:list"
+      ],
+      "auths": [
+        "canteen_plan:list",
+        "canteen_plan:create",
+        "canteen_plan:update",
+        "canteen_plan:confirm",
+        "canteen_plan:export",
+        "canteen_plan:import",
+        "canteen_plan:create_inbound",
+        "canteen_recipe:list",
+        "canteen_ingredient:list"
+      ],
+      "menuView": "plans"
+    }
+  },
+  {
+    "key": "CanteenRecipes",
+    "title": "菜谱与配方",
+    "parent_key": "LogisticsCanteen",
+    "path": "/logistics-management/canteen-recipes",
+    "component": "logistics/canteen-procurement/index",
+    "sort_no": 2,
+    "meta": {
+      "icon": "ri:restaurant-2-line",
+      "title": "菜谱与配方",
+      "permissions": [
+        "canteen_recipe:list"
+      ],
+      "auths": [
+        "canteen_plan:list",
+        "canteen_plan:create",
+        "canteen_plan:update",
+        "canteen_plan:confirm",
+        "canteen_plan:export",
+        "canteen_plan:import",
+        "canteen_plan:create_inbound",
+        "canteen_recipe:list",
+        "canteen_ingredient:list"
+      ],
+      "menuView": "recipes"
+    }
+  },
+  {
+    "key": "CanteenIngredients",
+    "title": "食材营养档案",
+    "parent_key": "LogisticsCanteen",
+    "path": "/logistics-management/canteen-ingredients",
+    "component": "logistics/canteen-procurement/index",
+    "sort_no": 3,
+    "meta": {
+      "icon": "ri:restaurant-2-line",
+      "title": "食材营养档案",
+      "permissions": [
+        "canteen_ingredient:list"
+      ],
+      "auths": [
+        "canteen_plan:list",
+        "canteen_plan:create",
+        "canteen_plan:update",
+        "canteen_plan:confirm",
+        "canteen_plan:export",
+        "canteen_plan:import",
+        "canteen_plan:create_inbound",
+        "canteen_recipe:list",
+        "canteen_ingredient:list"
+      ],
+      "menuView": "ingredients"
+    }
+  },
+  {
+    "key": "RepairOrderManagement",
+    "title": "维修工单",
+    "parent_key": "LogisticsEquipmentAssets",
+    "path": "/logistics-management/repair-orders",
+    "component": "logistics-management/repair-orders/index",
+    "sort_no": 1,
+    "meta": {
+      "icon": "ri:tools-line",
+      "title": "维修工单",
+      "permissions": [
+        "repair_order:list"
+      ],
+      "auths": [
+        "repair_order:list",
+        "repair_order:detail",
+        "repair_order:handle",
+        "repair_order:export"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsPatrolPoints",
+    "title": "巡查配置",
+    "parent_key": "LogisticsPatrolManagement",
+    "path": "/logistics/patrol-points",
+    "component": "logistics/patrol/points",
+    "sort_no": 1,
+    "meta": {
+      "icon": "ri:map-pin-2-line",
+      "title": "巡查配置",
+      "permissions": [
+        "patrol_point:list"
+      ],
+      "auths": [
+        "patrol_point:list"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsPatrolRecords",
+    "title": "巡查记录",
+    "parent_key": "LogisticsPatrolManagement",
+    "path": "/logistics/patrol-records",
+    "component": "logistics/patrol/records",
+    "sort_no": 2,
+    "meta": {
+      "icon": "ri:walk-line",
+      "title": "巡查记录",
+      "menuGroup": "LogisticsPatrolManagement",
+      "menuView": "records",
+      "permissions": [
+        "patrol_record:list"
+      ],
+      "auths": [
+        "patrol_record:list"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsElevatorHazards",
+    "title": "电梯隐患台账",
+    "parent_key": "LogisticsPatrolManagement",
+    "path": "/logistics/elevator-hazards",
+    "component": "logistics/patrol/hazard",
+    "sort_no": 3,
+    "meta": {
+      "title": "电梯隐患台账",
+      "menuGroup": "LogisticsPatrolManagement",
+      "menuView": "hazards",
+      "permissions": [
+        "patrol_hazard:list"
+      ],
+      "auths": [
+        "patrol_hazard:list"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsWarehouse",
+    "title": "仓储与物资",
+    "parent_key": "LogisticsManagement",
+    "path": "/logistics-management/warehouse",
+    "redirect": "/logistics-management/warehouse/ledger",
+    "sort_no": 2,
+    "meta": {
+      "icon": "ri:archive-stack-line",
+      "title": "仓储与物资",
+      "permissions": [
+        "inventory_requisition:list",
+        "inventory_stock_alert:list",
+        "inventory_item:list",
+        "inventory_inbound:list",
+        "inventory_transfer:list",
+        "inventory_product:list"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsWarehouseMaterials",
+    "title": "物料",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/materials",
+    "component": "logistics-management/inventory-goods-management/index",
+    "sort_no": 1,
+    "meta": {
+      "icon": "ri:archive-drawer-line",
+      "title": "物料",
+      "permissions": [
+        "inventory_product:list"
+      ],
+      "menuView": "items"
+    }
+  },
+  {
+    "key": "LogisticsMaterialCategories",
+    "title": "物料分类",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/categories",
+    "component": "logistics-management/inventory-goods-management/index",
+    "sort_no": 2,
+    "meta": {
+      "icon": "ri:archive-drawer-line",
+      "title": "物料分类",
+      "permissions": [
+        "inventory_product_category:list"
+      ],
+      "menuView": "categories"
+    }
+  },
+  {
+    "key": "LogisticsWarehouses",
+    "title": "仓库",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/warehouses",
+    "component": "logistics-management/inventory-goods-management/index",
+    "sort_no": 3,
+    "meta": {
+      "icon": "ri:archive-drawer-line",
+      "title": "仓库",
+      "permissions": [
+        "inventory_warehouse:list"
+      ],
+      "menuView": "warehouses"
+    }
+  },
+  {
+    "key": "LogisticsSuppliers",
+    "title": "供应商",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/suppliers",
+    "component": "logistics-management/inventory-goods-management/index",
+    "sort_no": 4,
+    "meta": {
+      "icon": "ri:archive-drawer-line",
+      "title": "供应商",
+      "permissions": [
+        "supplier:list"
+      ],
+      "menuView": "suppliers"
+    }
+  },
+  {
+    "key": "LogisticsSupplierCategories",
+    "title": "供应商分类",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/supplier-categories",
+    "component": "logistics-management/inventory-goods-management/index",
+    "sort_no": 5,
+    "meta": {
+      "icon": "ri:archive-drawer-line",
+      "title": "供应商分类",
+      "permissions": [
+        "supplier_category:list"
+      ],
+      "menuView": "supplierCategories"
+    }
+  },
+  {
+    "key": "LogisticsWarehouseInbound",
+    "title": "入库管理",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/inbound",
+    "component": "logistics-management/inventory-inbound-list/index",
+    "sort_no": 2,
+    "meta": {
+      "icon": "ri:login-box-line",
+      "title": "入库管理",
+      "permissions": [
+        "inventory_inbound:list"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsWarehouseInboundForm",
+    "title": "入库单",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/inbound/form",
+    "component": "logistics-management/inventory-inbound-list/index",
+    "sort_no": 9,
+    "meta": {
+      "title": "入库单",
+      "showLink": false,
+      "activePath": "/logistics-management/warehouse/inbound",
+      "keepAlive": true,
+      "permissions": [
+        "inventory_inbound:create",
+        "inventory_inbound:update",
+        "inventory_inbound:detail"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsWarehouseRequisitions",
+    "title": "物资领用管理",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/requisitions",
+    "component": "logistics-management/warehouse-requisitions/index",
+    "sort_no": 4,
+    "meta": {
+      "icon": "ri:task-line",
+      "title": "物资领用管理",
+      "permissions": [
+        "inventory_requisition:list",
+        "inventory_requisition:review"
+      ],
+      "auths": [
+        "inventory_requisition:list",
+        "inventory_requisition:detail",
+        "inventory_requisition:approve",
+        "inventory_requisition:issue",
+        "inventory_requisition:export",
+        "inventory_requisition:review"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsWarehouseLedger",
+    "title": "库存汇总",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/ledger",
+    "component": "logistics-management/inventory-inventory-query/index",
+    "sort_no": 10,
+    "meta": {
+      "icon": "ri:file-list-3-line",
+      "title": "库存汇总",
+      "permissions": [
+        "inventory_item:list"
+      ],
+      "auths": [
+        "inventory_item:list",
+        "inventory_movement:list"
+      ],
+      "menuView": "summary"
+    }
+  },
+  {
+    "key": "LogisticsStockBalances",
+    "title": "余额明细",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/balances",
+    "component": "logistics-management/inventory-inventory-query/index",
+    "sort_no": 11,
+    "meta": {
+      "icon": "ri:file-list-3-line",
+      "title": "余额明细",
+      "permissions": [
+        "inventory_item:list"
+      ],
+      "auths": [
+        "inventory_item:list",
+        "inventory_movement:list"
+      ],
+      "menuView": "balance"
+    }
+  },
+  {
+    "key": "LogisticsStockTransactions",
+    "title": "库存流水",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/transactions",
+    "component": "logistics-management/inventory-inventory-query/index",
+    "sort_no": 12,
+    "meta": {
+      "icon": "ri:file-list-3-line",
+      "title": "库存流水",
+      "permissions": [
+        "inventory_movement:list"
+      ],
+      "auths": [
+        "inventory_item:list",
+        "inventory_movement:list"
+      ],
+      "menuView": "transaction"
+    }
+  },
+  {
+    "key": "LogisticsCanteen",
+    "title": "食堂管理",
+    "parent_key": "LogisticsManagement",
+    "path": "/logistics/canteen",
+    "redirect": "/logistics/canteen/dishes",
+    "sort_no": 1,
+    "meta": {
+      "title": "食堂管理",
+      "icon": "ri:restaurant-2-line"
+    }
+  },
+  {
+    "key": "LogisticsCanteenDishes",
+    "title": "菜品档案",
+    "parent_key": "LogisticsCanteen",
+    "path": "/logistics/canteen/dishes",
+    "component": "logistics/canteen/dishes",
+    "sort_no": 1,
+    "meta": {
+      "title": "菜品档案",
+      "icon": "ri:restaurant-line",
+      "permissions": [
+        "canteen:dish:list"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsCanteenSurveys",
+    "title": "口味调研",
+    "parent_key": "LogisticsCanteen",
+    "path": "/logistics/canteen/surveys",
+    "component": "logistics/canteen/surveys",
+    "sort_no": 4,
+    "meta": {
+      "title": "口味调研",
+      "icon": "ri:survey-line",
+      "permissions": [
+        "canteen:survey:list"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsCanteenAnalytics",
+    "title": "月度口味调研汇总",
+    "parent_key": "LogisticsCanteen",
+    "path": "/logistics/canteen/analytics",
+    "component": "logistics/canteen/analytics",
+    "sort_no": 6,
+    "meta": {
+      "title": "月度口味调研汇总",
+      "icon": "ri:line-chart-line",
+      "permissions": [
+        "canteen:analytics:view"
+      ],
+      "showLink": false,
+      "activePath": "/logistics/canteen/surveys"
+    }
+  },
+  {
+    "key": "Finance",
+    "title": "财务监管",
+    "parent_key": null,
+    "path": "/finance",
+    "redirect": "/finance/dashboard",
+    "sort_no": 7,
+    "meta": {
+      "icon": "ri:funds-box-line",
+      "title": "menus.finRoot",
+      "rank": 7
+    }
+  },
+  {
+    "key": "FinDashboard",
+    "title": "财务看板",
+    "parent_key": "Finance",
+    "path": "/finance/dashboard",
+    "component": "finance/dashboard/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.finDashboard",
+      "icon": "ri:dashboard-line"
+    }
+  },
+  {
+    "key": "FinExecutiveDashboard",
+    "title": "校长经营看板",
+    "parent_key": "Finance",
+    "path": "/finance/executive-dashboard",
+    "component": "finance/executive-dashboard/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "校长经营看板",
+      "icon": "ri:dashboard-3-line"
+    }
+  },
+  {
+    "key": "EducationFee",
+    "title": "学费管理",
+    "parent_key": "Finance",
+    "path": "/education/fee",
+    "redirect": "/finance/tuition-ledger/bills",
+    "sort_no": 2,
+    "meta": {
+      "title": "学费管理",
+      "icon": "ri:wallet-3-line"
+    }
+  },
+  {
+    "key": "EduFees",
+    "title": "学费单",
+    "parent_key": "FinanceFeeScheme",
+    "path": "/education/fees",
+    "component": "education/list/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.eduFees",
+      "entity": "fees",
+      "icon": "ri:bill-line"
+    }
+  },
+  {
+    "key": "EduFeeStructure",
+    "title": "学年收费安排",
+    "parent_key": "FinanceFeeScheme",
+    "path": "/education/fee-structure",
+    "component": "education/list/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "学年收费安排",
+      "entity": "feeStructure",
+      "icon": "ri:price-tag-3-line",
+      "permissions": [
+        "education:fee:plan"
+      ]
+    }
+  },
+  {
+    "key": "EduFeeCategory",
+    "title": "收费项目",
+    "parent_key": "EducationFee",
+    "path": "/education/fee-category",
+    "component": "education/list/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "收费项目",
+      "entity": "feeStructure",
+      "embeddedIn": "EduFeeStructure",
+      "showLink": false,
+      "icon": "ri:price-tag-3-line"
+    }
+  },
+  {
+    "key": "EduFeeSchedule",
+    "title": "收费计划",
+    "parent_key": "FinanceFeeScheme",
+    "path": "/education/fee-schedule",
+    "component": "education/list/index",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.eduFeeSchedule",
+      "entity": "feeSchedule",
+      "icon": "ri:calendar-2-line"
+    }
+  },
+  {
+    "key": "EduPaymentRecord",
+    "title": "收款记录",
+    "parent_key": "FinanceFeeScheme",
+    "path": "/education/payment-record",
+    "component": "education/list/index",
+    "sort_no": 5,
+    "meta": {
+      "title": "menus.eduPaymentRecord",
+      "entity": "paymentRecord",
+      "icon": "ri:bank-card-line"
+    }
+  },
+  {
+    "key": "EduSalesInvoice",
+    "title": "销售发票",
+    "parent_key": "EducationFee",
+    "path": "/education/sales-invoice",
+    "component": "education/list/index",
+    "sort_no": 7,
+    "meta": {
+      "title": "menus.eduSalesInvoice",
+      "entity": "salesInvoice",
+      "icon": "ri:bill-line"
+    }
+  },
+  {
+    "key": "EduSalesOrder",
+    "title": "销售订单",
+    "parent_key": "EducationFee",
+    "path": "/education/sales-order",
+    "component": "education/list/index",
+    "sort_no": 8,
+    "meta": {
+      "title": "menus.eduSalesOrder",
+      "entity": "salesOrder",
+      "icon": "ri:shopping-cart-2-line"
+    }
+  },
+  {
+    "key": "FinRptFee",
+    "title": "学生收费汇总",
+    "parent_key": "FinanceFeeScheme",
+    "path": "/finance/reports/student-fee",
+    "component": "education/reports/index",
+    "sort_no": 9,
+    "meta": {
+      "title": "menus.eduRptFee",
+      "report": "student-fee",
+      "icon": "ri:money-cny-box-line"
+    }
+  },
+  {
+    "key": "FinRptProgramFee",
+    "title": "专业收费汇总",
+    "parent_key": "FinanceFeeScheme",
+    "path": "/finance/reports/program-fee",
+    "component": "education/reports/index",
+    "sort_no": 10,
+    "meta": {
+      "title": "menus.eduRptProgramFee",
+      "report": "program-fee",
+      "icon": "ri:wallet-3-line"
+    }
+  },
+  {
+    "key": "FinanceBudgetLedger",
+    "title": "预算与收支留痕",
+    "parent_key": "Finance",
+    "path": "/finance/budget-ledger",
+    "redirect": "/finance/cost-center",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.finBudgetLedger",
+      "icon": "ri:bar-chart-box-line"
+    }
+  },
+  {
+    "key": "FinCostCenter",
+    "title": "成本中心",
+    "parent_key": "FinanceBudgetLedger",
+    "path": "/finance/cost-center",
+    "component": "education/list/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.finCostCenter",
+      "entity": "costCenter",
+      "icon": "ri:organization-chart",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinBudget",
+    "title": "预算",
+    "parent_key": "FinanceBudgetLedger",
+    "path": "/finance/budget",
+    "component": "education/list/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.finBudget",
+      "entity": "budget",
+      "icon": "ri:pie-chart-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinJournalEntry",
+    "title": "日记账",
+    "parent_key": "FinanceBudgetLedger",
+    "path": "/finance/journal-entry",
+    "component": "education/list/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.finJournalEntry",
+      "entity": "journalEntry",
+      "icon": "ri:book-2-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinPaymentEntry",
+    "title": "收付款",
+    "parent_key": "FinanceBudgetLedger",
+    "path": "/finance/payment-entry",
+    "component": "education/list/index",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.finPaymentEntry",
+      "entity": "paymentEntry",
+      "icon": "ri:bank-card-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinGlEntry",
+    "title": "总账分录",
+    "parent_key": "FinanceBudgetLedger",
+    "path": "/finance/gl-entry",
+    "component": "education/list/index",
+    "sort_no": 5,
+    "meta": {
+      "title": "menus.finGlEntry",
+      "entity": "glEntry",
+      "icon": "ri:file-list-3-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinanceExpense",
+    "title": "报销",
+    "parent_key": "Finance",
+    "path": "/finance/expense",
+    "redirect": "/finance/expense-claim-type",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.finExpense",
+      "icon": "ri:wallet-3-line"
+    }
+  },
+  {
+    "key": "FinExpenseClaimType",
+    "title": "费用类型",
+    "parent_key": "FinanceExpense",
+    "path": "/finance/expense-claim-type",
+    "component": "education/list/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.finExpenseClaimType",
+      "entity": "expenseClaimType",
+      "icon": "ri:price-tag-3-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinExpenseClaim",
+    "title": "费用报销",
+    "parent_key": "FinanceExpense",
+    "path": "/finance/expense-claim",
+    "component": "finance/reimbursement/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.finExpenseClaim",
+      "icon": "ri:receipt-line",
+      "permissions": [
+        "finance_reimbursement:list"
+      ],
+      "permissionPrefix": "finance_reimbursement"
+    }
+  },
+  {
+    "key": "FinEmployeeAdvance",
+    "title": "员工预支",
+    "parent_key": "FinanceExpense",
+    "path": "/finance/employee-advance",
+    "component": "education/list/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.finEmployeeAdvance",
+      "entity": "employeeAdvance",
+      "icon": "ri:wallet-3-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinanceProcurement",
+    "title": "采购",
+    "parent_key": "Finance",
+    "path": "/finance/procurement",
+    "redirect": "/finance/supplier",
+    "sort_no": 5,
+    "meta": {
+      "title": "menus.finProcurement",
+      "icon": "ri:shopping-cart-2-line"
+    }
+  },
+  {
+    "key": "FinSupplier",
+    "title": "供应商",
+    "parent_key": "FinanceProcurement",
+    "path": "/finance/supplier",
+    "component": "education/list/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.finSupplier",
+      "entity": "supplier",
+      "icon": "ri:store-2-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinMaterialRequest",
+    "title": "物料申请",
+    "parent_key": "FinanceProcurement",
+    "path": "/finance/material-request",
+    "component": "education/list/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.finMaterialRequest",
+      "entity": "materialRequest",
+      "icon": "ri:file-text-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinPurchaseOrder",
+    "title": "采购订单",
+    "parent_key": "FinanceProcurement",
+    "path": "/finance/purchase-order",
+    "component": "education/list/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.finPurchaseOrder",
+      "entity": "purchaseOrder",
+      "icon": "ri:shopping-cart-2-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinPurchaseReceipt",
+    "title": "采购入库",
+    "parent_key": "FinanceProcurement",
+    "path": "/finance/purchase-receipt",
+    "component": "education/list/index",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.finPurchaseReceipt",
+      "entity": "purchaseReceipt",
+      "icon": "ri:login-box-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinPurchaseInvoice",
+    "title": "采购发票",
+    "parent_key": "FinanceProcurement",
+    "path": "/finance/purchase-invoice",
+    "component": "education/list/index",
+    "sort_no": 5,
+    "meta": {
+      "title": "menus.finPurchaseInvoice",
+      "entity": "purchaseInvoice",
+      "icon": "ri:bill-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinanceFixedAssets",
+    "title": "固定资产",
+    "parent_key": "Finance",
+    "path": "/finance/fixed-assets",
+    "redirect": "/finance/asset-category",
+    "sort_no": 6,
+    "meta": {
+      "title": "menus.finFixedAssets",
+      "icon": "ri:building-4-line"
+    }
+  },
+  {
+    "key": "FinAssetCategory",
+    "title": "资产类别",
+    "parent_key": "FinanceFixedAssets",
+    "path": "/finance/asset-category",
+    "component": "education/list/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "menus.finAssetCategory",
+      "entity": "assetCategory",
+      "icon": "ri:price-tag-3-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinLocation",
+    "title": "地点",
+    "parent_key": "FinanceFixedAssets",
+    "path": "/finance/location",
+    "component": "education/list/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "menus.finLocation",
+      "entity": "location",
+      "icon": "ri:map-pin-2-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinAsset",
+    "title": "资产",
+    "parent_key": "FinanceFixedAssets",
+    "path": "/finance/asset",
+    "component": "education/list/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "menus.finAsset",
+      "entity": "asset",
+      "icon": "ri:archive-drawer-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinAssetMovement",
+    "title": "资产变动",
+    "parent_key": "FinanceFixedAssets",
+    "path": "/finance/asset-movement",
+    "component": "education/list/index",
+    "sort_no": 4,
+    "meta": {
+      "title": "menus.finAssetMovement",
+      "entity": "assetMovement",
+      "icon": "ri:swap-box-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinAssetDepreciationSchedule",
+    "title": "固定资产折旧计划",
+    "parent_key": "FinanceFixedAssets",
+    "path": "/finance/asset-depreciation-schedule",
+    "component": "education/list/index",
+    "sort_no": 5,
+    "meta": {
+      "title": "menus.finAssetDepreciationSchedule",
+      "entity": "assetDepreciationSchedule",
+      "icon": "ri:line-chart-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "FinAssetRepair",
+    "title": "资产维修",
+    "parent_key": "FinanceFixedAssets",
+    "path": "/finance/asset-repair",
+    "component": "education/list/index",
+    "sort_no": 6,
+    "meta": {
+      "title": "menus.finAssetRepair",
+      "entity": "assetRepair",
+      "icon": "ri:tools-line",
+      "permissions": [
+        "finance_demo:list"
+      ],
+      "permissionPrefix": "finance_demo"
+    }
+  },
+  {
+    "key": "SystemMonitor",
+    "title": "系统监控",
+    "parent_key": null,
+    "path": "/monitor",
+    "redirect": "/monitor/online-user",
+    "sort_no": 9,
+    "meta": {
+      "icon": "ri:computer-line",
+      "title": "menus.pureSysMonitor",
+      "rank": 15
+    }
+  },
+  {
+    "key": "OnlineUser",
+    "title": "在线用户",
+    "parent_key": "SystemMonitor",
+    "path": "/monitor/online-user",
+    "component": "monitor/online/index",
+    "sort_no": 1,
+    "meta": {
+      "icon": "ri:user-voice-line",
+      "title": "menus.pureOnlineUser"
+    }
+  },
+  {
+    "key": "LoginLog",
+    "title": "登录日志",
+    "parent_key": "SystemMonitor",
+    "path": "/monitor/login-logs",
+    "component": "monitor/logs/login/index",
+    "sort_no": 2,
+    "meta": {
+      "icon": "ri:window-line",
+      "title": "menus.pureLoginLog"
+    }
+  },
+  {
+    "key": "OperationLog",
+    "title": "操作日志",
+    "parent_key": "SystemMonitor",
+    "path": "/monitor/operation-logs",
+    "component": "monitor/logs/operation/index",
+    "sort_no": 3,
+    "meta": {
+      "icon": "ri:history-fill",
+      "title": "menus.pureOperationLog"
+    }
+  },
+  {
+    "key": "SystemLog",
+    "title": "系统日志",
+    "parent_key": "SystemMonitor",
+    "path": "/monitor/system-logs",
+    "component": "monitor/logs/system/index",
+    "sort_no": 4,
+    "meta": {
+      "icon": "ri:file-search-line",
+      "title": "menus.pureSystemLog"
+    }
+  },
+  {
+    "key": "EduHomeworkCollection",
+    "title": "作业收集与抽查",
+    "parent_key": "EduTeachingOperation",
+    "path": "/education/homework-collection",
+    "component": "education/homework-collection/index",
+    "sort_no": 20,
+    "meta": {
+      "title": "作业收集与抽查",
+      "icon": "ri:folder-upload-line",
+      "permissions": [
+        "homework_collection:list",
+        "homework_collection:manage",
+        "homework_collection:review"
+      ]
+    }
+  },
+  {
+    "key": "CanteenElectronicLedger",
+    "title": "食堂电子台账",
+    "parent_key": "LogisticsCanteen",
+    "path": "/logistics-management/electronic-ledger",
+    "component": "logistics-management/electronic-ledger/index",
+    "sort_no": 3,
+    "meta": {
+      "icon": "ri:file-list-3-line",
+      "title": "食堂电子台账",
+      "permissions": [
+        "canteen_ledger:list"
+      ],
+      "auths": [
+        "canteen_ledger:list",
+        "canteen_ledger:update",
+        "canteen_ledger:export",
+        "inventory_inbound:create",
+        "inventory_inbound:confirm",
+        "inventory_inbound:delete",
+        "inventory_outbound:create",
+        "inventory_outbound:confirm"
+      ]
+    }
+  },
+  {
+    "key": "AssetDisposalManagement",
+    "title": "设备报废处置",
+    "parent_key": "LogisticsEquipmentAssets",
+    "path": "/logistics-management/asset-disposals",
+    "component": "logistics-management/asset-disposals/index",
+    "sort_no": 2,
+    "meta": {
+      "icon": "ri:delete-bin-6-line",
+      "title": "设备报废处置",
+      "permissions": [
+        "asset_disposal:list"
+      ],
+      "auths": [
+        "asset_disposal:list",
+        "asset_disposal:detail",
+        "asset_disposal:create",
+        "asset_disposal:update",
+        "asset_disposal:complete",
+        "asset_disposal:void"
+      ]
+    }
+  },
+  {
+    "key": "EduTeacherOffboardingAssets",
+    "title": "离职资产接收",
+    "parent_key": "Education",
+    "path": "/education/offboarding/:id/assets",
+    "component": "education/teacher-offboarding/asset-handover",
+    "sort_no": 18,
+    "meta": {
+      "title": "离职资产接收",
+      "showLink": false,
+      "activePath": "/education/offboarding",
+      "permissions": [
+        "education:list",
+        "education:create",
+        "education:update",
+        "education:delete",
+        "education:import",
+        "education:export",
+        "education:schedule:publish",
+        "education:schedule:view",
+        "education:schedule-change:view",
+        "education:schedule-change:apply",
+        "education:schedule-change:approve",
+        "education:lesson-evaluation:view",
+        "education:lesson-evaluation:manage",
+        "education:lesson-evaluation:score",
+        "education:lesson-evaluation:approve",
+        "education:lesson-evaluation:template",
+        "education:grade:view",
+        "education:grade:entry",
+        "education:satisfaction:view",
+        "education:satisfaction:manage"
+      ]
+    }
+  },
+  {
+    "key": "AssetConsumableRequisitions",
+    "title": "物资领用管理",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/assets/requisitions",
+    "component": "logistics-management/consumable-requisitions/index",
+    "sort_no": 3,
+    "meta": {
+      "icon": "ri:file-list-3-line",
+      "title": "物资领用管理",
+      "permissions": [
+        "inventory_requisition:list"
+      ],
+      "auths": [
+        "inventory_requisition:list",
+        "inventory_requisition:detail",
+        "inventory_requisition:approve",
+        "inventory_requisition:issue",
+        "inventory_requisition:export"
+      ],
+      "embeddedIn": "LogisticsWarehouseRequisitions"
+    }
+  },
+  {
+    "key": "StudentExitAssetChecks",
+    "title": "离校资产核查",
+    "parent_key": "LogisticsEquipmentAssets",
+    "path": "/logistics-management/exit-asset-checks",
+    "component": "logistics-management/exit-asset-checks/index",
+    "sort_no": 3,
+    "meta": {
+      "icon": "ri:user-received-2-line",
+      "title": "离校资产核查",
+      "permissions": [
+        "student:exit:asset_check:view"
+      ],
+      "auths": [
+        "student:exit:asset_check:view",
+        "student:exit:asset_check:inspect"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsWarehouseRequisitionApply",
+    "title": "物资申领",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/requisition-apply",
+    "component": "logistics-management/material-requisition/index",
+    "sort_no": 3,
+    "meta": {
+      "icon": "ri:file-add-line",
+      "title": "物资申领",
+      "permissions": [
+        "inventory_requisition:create"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsWarehouseTransfer",
+    "title": "调拨管理",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/transfer",
+    "component": "logistics-management/inventory-transfer-list/index",
+    "sort_no": 5,
+    "meta": {
+      "icon": "ri:swap-box-line",
+      "title": "调拨管理",
+      "permissions": [
+        "inventory_transfer:list"
+      ],
+      "auths": [
+        "inventory_transfer:list",
+        "inventory_transfer:detail",
+        "inventory_transfer:create",
+        "inventory_transfer:update",
+        "inventory_transfer:delete",
+        "inventory_transfer:approve",
+        "inventory_transfer:confirm"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsWarehouseStockSettings",
+    "title": "安全库存设置",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/stock-settings",
+    "component": "logistics-management/inventory-stock-settings/index",
+    "sort_no": 8,
+    "meta": {
+      "icon": "ri:settings-3-line",
+      "title": "安全库存设置",
+      "permissions": [
+        "inventory_item:list"
+      ],
+      "auths": [
+        "inventory_product:update"
+      ]
+    }
+  },
+  {
+    "key": "LogisticsWarehouseStockAlerts",
+    "title": "低库存补货预警",
+    "parent_key": "LogisticsWarehouse",
+    "path": "/logistics-management/warehouse/stock-alerts",
+    "component": "logistics-management/inventory-stock-alerts/index",
+    "sort_no": 7,
+    "meta": {
+      "icon": "ri:alarm-warning-line",
+      "title": "低库存补货预警",
+      "permissions": [
+        "inventory_stock_alert:list"
+      ]
+    }
+  },
+  {
+    "key": "FinAdmissionCommission",
+    "title": "招生佣金",
+    "parent_key": "EducationFee",
+    "path": "/finance/admission-commission",
+    "component": "finance/admission-commission/index",
+    "meta": {
+      "title": "招生佣金",
+      "icon": "ri:money-cny-circle-line",
+      "permissions": [
+        "admission_commission:list"
+      ]
+    }
+  },
+  {
+    "key": "EduRefundRecord",
+    "title": "退费记录",
+    "parent_key": "FinanceFeeScheme",
+    "path": "/education/refund-record",
+    "component": "education/list/index",
+    "sort_no": 6,
+    "meta": {
+      "title": "menus.eduRefundRecord",
+      "entity": "refundRecord",
+      "icon": "ri:refund-2-line"
+    }
+  },
+  {
+    "key": "FinFeeProgress",
+    "title": "收费进度统计",
+    "parent_key": "FinanceFeeScheme",
+    "path": "/finance/reports/fee-progress",
+    "component": "finance/fee-progress/index",
+    "sort_no": 11,
+    "meta": {
+      "title": "menus.finFeeProgress",
+      "icon": "ri:line-chart-line"
+    }
+  },
+  {
+    "key": "FinSalaryCalc",
+    "title": "工资核算",
+    "parent_key": "FinPayroll",
+    "path": "/finance/salary-calc",
+    "component": "finance/salary-calc/index",
+    "sort_no": 1,
+    "meta": {
+      "title": "工资核算",
+      "icon": "ri:calculator-line",
+      "permissions": [
+        "education:payroll:view"
+      ],
+      "auths": [
+        "education:payroll:view"
+      ]
+    }
+  },
+  {
+    "key": "HeadTeacherSupervision",
+    "title": "班主任监督",
+    "parent_key": null,
+    "path": "/head-teacher-supervision",
+    "redirect": "/head-teacher-supervision/monitor",
+    "sort_no": 9,
+    "meta": {
+      "icon": "ri:video-on-line",
+      "title": "班主任监督",
+      "rank": 6,
+      "permissions": [
+        "head_teacher_supervision:view"
+      ]
+    }
+  },
+  {
+    "key": "HeadTeacherSupervisionMonitor",
+    "title": "监督看板",
+    "parent_key": "HeadTeacherSupervision",
+    "path": "/head-teacher-supervision/monitor",
+    "component": "head-teacher-supervision/index",
+    "sort_no": 1,
+    "meta": {
+      "icon": "ri:dashboard-3-line",
+      "title": "监督看板",
+      "permissions": [
+        "head_teacher_supervision:view"
+      ]
+    }
+  },
+  {
+    "key": "EduExamSchedule",
+    "title": "排考安排",
+    "parent_key": "EduExamSecurity",
+    "path": "/education/exam-schedule",
+    "component": "education/exam-schedule/index",
+    "sort_no": 60,
+    "meta": {
+      "title": "排考安排",
+      "permissions": [
+        "education:exam-schedule:view"
+      ],
+      "icon": "ri:calendar-schedule-line"
+    }
+  },
+  {
+    "key": "EduTeacherLeaveSummary",
+    "title": "教师请假汇总",
+    "parent_key": "EduTeacherAffairs",
+    "path": "/education/teacher-leave-summary",
+    "component": "education/teacher-leave-summary/index",
+    "sort_no": 15,
+    "meta": {
+      "title": "教师请假汇总",
+      "permissions": [
+        "education:teacher-leave-summary:view"
+      ],
+      "icon": "ri:bar-chart-line"
+    }
+  },
+  {
+    "key": "EduTeacherLeaves",
+    "title": "教师请假",
+    "parent_key": "EduTeacherAffairs",
+    "path": "/education/teacher-leaves",
+    "component": "education/teacher-leaves/index",
+    "sort_no": 10,
+    "meta": {
+      "title": "教师请假",
+      "permissions": [
+        "education:teacher-leave:view"
+      ],
+      "icon": "ri:calendar-event-line"
+    }
+  },
+  {
+    "key": "EduMySchedule",
+    "title": "我的课表",
+    "parent_key": "EduSchedulingPreparation",
+    "path": "/education/my-schedule",
+    "component": "education/my-schedule/index",
+    "sort_no": 70,
+    "meta": {
+      "title": "我的课表",
+      "permissions": [
+        "education:schedule:view"
+      ],
+      "icon": "ri:calendar-schedule-line"
+    }
+  },
+  {
+    "key": "EduStudentMajors",
+    "title": "班内学生专业",
+    "parent_key": "EduFoundation",
+    "path": "/education/student-majors",
+    "component": "education/list/index",
+    "sort_no": 79,
+    "meta": {
+      "title": "班内学生专业",
+      "entity": "studentMajor",
+      "icon": "ri:git-branch-line",
+      "permissions": [
+        "student:list"
+      ],
+      "embeddedIn": "EduClasses"
+    }
+  },
+  {
+    "key": "EduTeachingLogs",
+    "title": "课堂教学日志",
+    "parent_key": "EduTeachingOperation",
+    "path": "/education/teaching-logs",
+    "component": "education/teaching-logs/index",
+    "sort_no": 10,
+    "meta": {
+      "title": "课堂教学日志",
+      "icon": "ri:book-open-line",
+      "permissions": [
+        "teaching_log:view"
+      ]
+    }
+  },
+  {
+    "key": "EduTeachingCheckStatistics",
+    "title": "周月教学检查",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/teaching-check-statistics",
+    "component": "education/teaching-checks/index",
+    "sort_no": 30,
+    "meta": {
+      "title": "周月教学检查",
+      "icon": "ri:bar-chart-box-line",
+      "permissions": [
+        "education:teaching-check:stats"
+      ],
+      "menuView": "statistics"
+    }
+  },
+  {
+    "key": "EduTeachingChecks",
+    "title": "整改任务",
+    "parent_key": "EduTeachingEvaluation",
+    "path": "/education/teaching-checks",
+    "component": "education/teaching-checks/index",
+    "sort_no": 20,
+    "meta": {
+      "title": "整改任务",
+      "icon": "ri:calendar-check-line",
+      "permissions": [
+        "education:teaching-check:view"
+      ],
+      "menuView": "tasks"
+    }
+  },
+  {
+    "key": "EduTeachingEvaluation",
+    "title": "教研与评价",
+    "parent_key": "Education",
+    "path": "/education/teaching-evaluation",
+    "redirect": "/education/lesson-plan-check",
+    "sort_no": 40,
+    "meta": {
+      "title": "menus.eduTeachingEvaluation",
+      "icon": "ri:survey-line"
+    }
+  },
+  {
+    "key": "EduTeacherAffairs",
+    "title": "教师事务",
+    "parent_key": "Education",
+    "path": "/education/teacher-affairs",
+    "redirect": "/education/teacher-leaves",
+    "sort_no": 60,
+    "meta": {
+      "title": "menus.eduTeacherAffairs",
+      "icon": "ri:presentation-line"
+    }
+  },
+  {
+    "key": "EduEmployment",
+    "title": "就业登记与统计",
+    "parent_key": "Education",
+    "path": "/education/employment",
+    "redirect": "/education/employment-registration",
+    "sort_no": 70,
+    "meta": {
+      "title": "就业登记与统计",
+      "icon": "ri:briefcase-4-line"
+    }
+  },
+  {
+    "key": "EduTeachingResources",
+    "title": "教学资源",
+    "parent_key": "Education",
+    "path": "/education/teaching-resources",
+    "redirect": "/education/courseware",
+    "sort_no": 80,
+    "meta": {
+      "title": "menus.eduTeachingResources",
+      "icon": "ri:book-open-line"
+    }
+  },
+  {
+    "key": "EduTeachingAnalytics",
+    "title": "统计与画像",
+    "parent_key": "Education",
+    "path": "/education/teaching-analytics",
+    "redirect": "/education/employment-statistics",
+    "sort_no": 90,
+    "meta": {
+      "title": "menus.eduTeachingAnalytics",
+      "icon": "ri:bar-chart-box-line"
+    }
+  },
+  {
+    "key": "EduFeeCollections",
+    "title": "班级收款登记",
+    "parent_key": "Students",
+    "path": "/students/fee-collections",
+    "component": "students/fee-collections/index",
+    "sort_no": 25,
+    "meta": {
+      "title": "班级收款登记",
+      "permissions": [
+        "education:collection:view"
+      ],
+      "icon": "ri:money-cny-circle-line"
+    }
+  },
+  {
+    "key": "EduExamGradeStatistics",
+    "title": "考试成绩统计",
+    "parent_key": "EduExamSecurity",
+    "path": "/education/exam-grades/statistics",
+    "component": "education/exam-grades/Statistics",
+    "sort_no": 90,
+    "meta": {
+      "title": "考试成绩统计",
+      "icon": "ri:pie-chart-line",
+      "permissions": [
+        "education:grade:view"
+      ],
+      "auths": [
+        "education:grade:view"
+      ]
+    }
+  },
+  {
+    "key": "FinMyPayslips",
+    "title": "我的工资条",
+    "parent_key": "FinPayroll",
+    "path": "/finance/my-payslips",
+    "component": "finance/payslip/index",
+    "sort_no": 2,
+    "meta": {
+      "title": "我的工资条",
+      "permissions": [
+        "education:payroll:mine"
+      ],
+      "auths": [
+        "education:payroll:mine"
+      ],
+      "icon": "ri:bill-line"
+    }
+  },
+  {
+    "key": "EduFeeLedgerBills",
+    "title": "学期学费账单",
+    "parent_key": "EducationFee",
+    "path": "/finance/tuition-ledger/bills",
+    "component": "finance/tuition-ledger/index",
+    "sort_no": 30,
+    "meta": {
+      "title": "学期学费账单",
+      "permissions": [
+        "education:fee-ledger:view"
+      ],
+      "auths": [
+        "education:fee-ledger:view"
+      ],
+      "ledgerMode": "bills",
+      "icon": "ri:bill-line"
+    }
+  },
+  {
+    "key": "EduFeeLedgerReceipts",
+    "title": "学费收款导入",
+    "parent_key": "EducationFee",
+    "path": "/finance/tuition-ledger/receipts",
+    "component": "finance/tuition-ledger/index",
+    "sort_no": 30,
+    "meta": {
+      "title": "学费收款导入",
+      "permissions": [
+        "education:fee-ledger:view"
+      ],
+      "auths": [
+        "education:fee-ledger:view"
+      ],
+      "ledgerMode": "receipts",
+      "icon": "ri:bill-line"
+    }
+  },
+  {
+    "key": "EduFeeLedgerOverview",
+    "title": "学费台账总览",
+    "parent_key": "EducationFee",
+    "path": "/finance/tuition-ledger/students",
+    "component": "finance/tuition-ledger/index",
+    "sort_no": 30,
+    "meta": {
+      "title": "学费台账总览",
+      "permissions": [
+        "education:fee-ledger:view"
+      ],
+      "auths": [
+        "education:fee-ledger:view"
+      ],
+      "ledgerMode": "students",
+      "icon": "ri:bill-line"
+    }
+  },
+  {
+    "key": "FinPayroll",
+    "title": "工资管理",
+    "parent_key": "Finance",
+    "path": "/finance/payroll",
+    "redirect": "/finance/salary-calc",
+    "sort_no": 3,
+    "meta": {
+      "title": "工资管理",
+      "icon": "ri:calculator-line"
+    }
+  },
+  {
+    "key": "EduFeeLedgerStatistics",
+    "title": "学费缴费统计",
+    "parent_key": "EducationFee",
+    "path": "/finance/tuition-ledger/statistics",
+    "component": "finance/tuition-ledger/statistics",
+    "sort_no": 4,
+    "meta": {
+      "title": "学费缴费统计",
+      "permissions": [
+        "education:fee-ledger:view"
+      ],
+      "auths": [
+        "education:fee-ledger:view"
+      ],
+      "icon": "ri:pie-chart-line"
+    }
+  },
+  {
+    "key": "EduOfferingMatrixImport",
+    "title": "学校开课安排",
+    "parent_key": "EduCourseOfferings",
+    "path": "/education/course-offerings/matrix-import",
+    "component": "education/offering-matrix/index",
+    "sort_no": 90,
+    "meta": {
+      "title": "学校开课安排",
+      "permissions": [
+        "education:import"
+      ],
+      "auths": [
+        "education:import"
+      ],
+      "showLink": false,
+      "activePath": "/education/course-offerings",
+      "embeddedIn": "EduCourseOfferings"
+    }
+  },
+  {
+    "key": "FinTeacherWorkload",
+    "title": "教师月度课时",
+    "parent_key": "FinPayroll",
+    "path": "/finance/teacher-workload",
+    "component": "finance/teacher-workload/index",
+    "sort_no": 3,
+    "meta": {
+      "title": "教师月度课时",
+      "permissions": [
+        "education:payroll:view"
+      ]
+    }
+  }
+]

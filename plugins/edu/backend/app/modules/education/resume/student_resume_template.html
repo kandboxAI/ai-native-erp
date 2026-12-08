@@ -1,0 +1,90 @@
+<!--
+  中职求职简历可视稿（与 student_resume.render_resume_html 同结构）。
+  控制规则：下列区块仅在有内容时输出；禁止写「暂无」。
+  模块：抬头 / 自我评价 / 教育经历 / 在校职务 / 证书 / 技能 / 荣誉 / 实习与实践
+-->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>姓名 - 个人简历</title>
+  <style>
+    @page { size: A4; margin: 16mm 16mm 18mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: #1f2a37;
+      font: 12.5px/1.55 "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      background: #fff;
+    }
+    .sheet { max-width: 210mm; margin: 0 auto; padding: 8mm 2mm 4mm; }
+    .header {
+      display: flex; justify-content: space-between; gap: 20px; align-items: center;
+      padding-bottom: 14px; border-bottom: 2px solid #1f4b7a;
+    }
+    .identity { min-width: 0; flex: 1; }
+    .name { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: 0.04em; color: #143354; }
+    .headline { margin: 6px 0 0; color: #3d4f66; font-size: 13px; }
+    .meta { margin: 8px 0 0; color: #526379; font-size: 12px; }
+    .meta span + span::before { content: " · "; color: #9aa8b8; }
+    .photo {
+      flex: 0 0 26mm; width: 26mm; height: 32mm; overflow: hidden;
+      border: 1px solid #c5d0dc; background: #f4f7fa;
+    }
+    .photo img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center top; }
+    .section { margin-top: 18px; }
+    .section h2 {
+      margin: 0 0 8px; padding-bottom: 4px; border-bottom: 1px solid #d7e0ea;
+      color: #1f4b7a; font-size: 14px; letter-spacing: 0.08em;
+    }
+    .line { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; padding: 5px 0; }
+    .line strong { display: block; font-size: 13px; color: #1f2a37; }
+    .line .detail { color: #526379; font-size: 12px; }
+    .line .when { color: #6b7c90; white-space: nowrap; font-size: 12px; }
+    .intro { margin: 0; color: #314356; white-space: pre-wrap; }
+    .education-inline { margin: 10px 0 0; color: #526379; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main class="sheet">
+    <header class="header header-with-photo">
+      <div class="identity">
+        <h1 class="name">张三</h1>
+        <p class="headline">数控技术 · 应届求职</p>
+        <p class="education-inline">示例中职 · 数控技术 · 数控2301 · 2023级</p>
+        <p class="meta"><span>男</span><span>手机号 示例手机号</span></p>
+      </div>
+      <!-- 无头像时删除整个 .photo，不要留空框 -->
+      <div class="photo"><img src="avatar.jpg" alt="张三" /></div>
+    </header>
+
+    <section class="section">
+      <h2>自我评价</h2>
+      <p class="intro">踏实肯干，能按工艺要求完成实操任务。</p>
+    </section>
+
+    <section class="section">
+      <h2>教育经历</h2>
+      <div class="line">
+        <div>
+          <strong>示例中职 · 数控技术</strong>
+          <div class="detail">数控2301 · 2023级</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>证书</h2>
+      <div class="line">
+        <div>
+          <strong>车工中级</strong>
+          <div class="detail">中级 · 人社局</div>
+        </div>
+        <div class="when">2025-06-01</div>
+      </div>
+    </section>
+
+    <!-- 技能 / 荣誉 / 职务 / 实习：无数据时整段删除，不要保留标题 -->
+  </main>
+</body>
+</html>

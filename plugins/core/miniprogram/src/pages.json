@@ -144,6 +144,511 @@
         "navigationBarTitleText": "加工进度",
         "enablePullDownRefresh": true
       }
+    },
+    {
+      "path": "pages/reimbursement/index",
+      "style": {
+        "navigationBarTitleText": "费用报销"
+      }
+    },
+    {
+      "path": "pages/reimbursement-form/index",
+      "style": {
+        "navigationBarTitleText": "申请报销"
+      }
+    },
+    {
+      "path": "pages/reimbursement-detail/index",
+      "style": {
+        "navigationBarTitleText": "报销详情"
+      }
+    },
+    {
+      "path": "pages/family-receipts/index",
+      "style": {
+        "navigationBarTitleText": "家校通知与回执"
+      }
+    },
+    {
+      "path": "pages/attendance/index",
+      "style": {
+        "navigationBarTitleText": "考勤记录"
+      }
+    },
+    {
+      "path": "pages/apply/index",
+      "style": {
+        "navigationBarTitleText": "请假记录"
+      }
+    },
+    {
+      "path": "pages/leave-detail/gate",
+      "style": {
+        "navigationBarTitleText": "外出通行核验"
+      }
+    },
+    {
+      "path": "pages/checkin/index",
+      "style": {
+        "navigationBarTitleText": "校园打卡"
+      }
+    },
+    {
+      "path": "pages/rollcall/index",
+      "style": {
+        "navigationBarTitleText": "班级点名"
+      }
+    },
+    {
+      "path": "pages/leave-form/index",
+      "style": {
+        "navigationBarTitleText": "发起申请"
+      }
+    },
+    {
+      "path": "pages/leave-detail/index",
+      "style": {
+        "navigationBarTitleText": "请假详情"
+      }
+    },
+    {
+      "path": "pages/attendance-form/index",
+      "style": {
+        "navigationBarTitleText": "登记考勤"
+      }
+    },
+    {
+      "path": "pages/feature/index",
+      "style": {
+        "navigationBarTitleText": "校园服务"
+      }
+    },
+    {
+      "path": "pages/hygiene/index",
+      "style": {
+        "navigationBarTitleText": "公共区卫生"
+      }
+    },
+    {
+      "path": "pages/stay/index",
+      "style": {
+        "navigationBarTitleText": "周末留宿"
+      }
+    },
+    {
+      "path": "pages/patrol/index",
+      "style": {
+        "navigationBarTitleText": "巡查打卡"
+      }
+    },
+    {
+      "path": "pages/patrol-records/index",
+      "style": {
+        "navigationBarTitleText": "我的巡查记录"
+      }
+    },
+    {
+      "path": "pages/patrol-record-detail/index",
+      "style": {
+        "navigationBarTitleText": "巡查记录详情"
+      }
+    },
+    {
+      "path": "pages/phone/index",
+      "style": {
+        "navigationBarTitleText": "手机收发"
+      }
+    },
+    {
+      "path": "pages/phone-submit/index",
+      "style": {
+        "navigationBarTitleText": "手机上交"
+      }
+    },
+    {
+      "path": "pages/phone-records/index",
+      "style": {
+        "navigationBarTitleText": "批次记录"
+      }
+    },
+    {
+      "path": "pages/department-workspace/index",
+      "style": {
+        "navigationBarTitleText": "科室工作台"
+      }
+    },
+    {
+      "path": "pages/timetable/index",
+      "style": {
+        "navigationBarTitleText": "我的课表"
+      }
+    },
+    {
+      "path": "pages/timetable-query/index",
+      "style": {
+        "navigationBarTitleText": "课表查询"
+      }
+    },
+    {
+      "path": "pages/lesson-resources/index",
+      "style": {
+        "navigationBarTitleText": "课程资源保障",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/lesson-resource-detail/index",
+      "style": {
+        "navigationBarTitleText": "课程资源确认与报障"
+      }
+    },
+    {
+      "path": "pages/lesson-resource-progress/index",
+      "style": {
+        "navigationBarTitleText": "课程维修进度",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/schedule-change/index",
+      "style": {
+        "navigationBarTitleText": "调代课申请"
+      }
+    },
+    {
+      "path": "pages/schedule-change-form/index",
+      "style": {
+        "navigationBarTitleText": "发起调代课"
+      }
+    },
+    {
+      "path": "pages/schedule-change-detail/index",
+      "style": {
+        "navigationBarTitleText": "调代课详情"
+      }
+    },
+    {
+      "path": "pages/holiday-homework/index",
+      "style": {
+        "navigationBarTitleText": "假期作业"
+      }
+    },
+    {
+      "path": "pages/holiday-homework-detail/index",
+      "style": {
+        "navigationBarTitleText": "每日记录"
+      }
+    },
+    {
+      "path": "pages/holiday-checkin/index",
+      "style": {
+        "navigationBarTitleText": "假期作业提交"
+      }
+    },
+    {
+      "path": "pages/student-works/index",
+      "style": {
+        "navigationBarTitleText": "学生作品"
+      }
+    },
+    {
+      "path": "pages/student-work-detail/index",
+      "style": {
+        "navigationBarTitleText": "作品详情"
+      }
+    },
+    {
+      "path": "pages/satisfaction/index",
+      "style": {
+        "navigationBarTitleText": "教师满意度调查"
+      }
+    },
+    {
+      "path": "pages/taste-survey/index",
+      "style": {
+        "navigationBarTitleText": "菜品口味调研"
+      }
+    },
+    {
+      "path": "pages/canteen-plate-count/index",
+      "style": {
+        "navigationBarTitleText": "食堂点盘"
+      }
+    },
+    {
+      "path": "pages/leadership-meal/index",
+      "style": {
+        "navigationBarTitleText": "领导陪餐"
+      }
+    },
+    {
+      "path": "pages/leadership-meal/form",
+      "style": {
+        "navigationBarTitleText": "填报陪餐记录"
+      }
+    },
+    {
+      "path": "pages/leadership-meal/detail",
+      "style": {
+        "navigationBarTitleText": "陪餐记录详情"
+      }
+    },
+    {
+      "path": "pages/grades/index",
+      "style": {
+        "navigationBarTitleText": "我的成绩",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/grade-sheet-detail/index",
+      "style": {
+        "navigationBarTitleText": "成绩单详情"
+      }
+    },
+    {
+      "path": "pages/courseware/index",
+      "style": {
+        "navigationBarTitleText": "课堂课件"
+      }
+    },
+    {
+      "path": "pages/courseware-detail/index",
+      "style": {
+        "navigationBarTitleText": "课件内容"
+      }
+    },
+    {
+      "path": "pages/class-log/index",
+      "style": {
+        "navigationBarTitleText": "班务日志"
+      }
+    },
+    {
+      "path": "pages/class-log-form/index",
+      "style": {
+        "navigationBarTitleText": "记日志"
+      }
+    },
+    {
+      "path": "pages/class-log-recording/index",
+      "style": {
+        "navigationBarTitleText": "访谈录音",
+        "disableScroll": true
+      }
+    },
+    {
+      "path": "pages/class-log-detail/index",
+      "style": {
+        "navigationBarTitleText": "日志详情"
+      }
+    },
+    {
+      "path": "pages/class-log-transcript/index",
+      "style": {
+        "navigationBarTitleText": "访谈对话"
+      }
+    },
+    {
+      "path": "pages/parent-feed/index",
+      "style": {
+        "navigationBarTitleText": "家校动态"
+      }
+    },
+    {
+      "path": "pages/parent-feed-detail/index",
+      "style": {
+        "navigationBarTitleText": "动态详情"
+      }
+    },
+    {
+      "path": "pages/safety-incident/index",
+      "style": {
+        "navigationBarTitleText": "安全事件"
+      }
+    },
+    {
+      "path": "pages/safety-incident-form/index",
+      "style": {
+        "navigationBarTitleText": "登记安全事件"
+      }
+    },
+    {
+      "path": "pages/safety-incident-detail/index",
+      "style": {
+        "navigationBarTitleText": "事件详情"
+      }
+    },
+    {
+      "path": "pages/eval-ledger/index",
+      "style": {
+        "navigationBarTitleText": "督察记录"
+      }
+    },
+    {
+      "path": "pages/dorm-check/index",
+      "style": {
+        "navigationBarTitleText": "宿舍查寝"
+      }
+    },
+    {
+      "path": "pages/dorm-check-rooms/index",
+      "style": {
+        "navigationBarTitleText": "房间列表"
+      }
+    },
+    {
+      "path": "pages/dorm-check-submit/index",
+      "style": {
+        "navigationBarTitleText": "房间查寝"
+      }
+    },
+    {
+      "path": "pages/league/index",
+      "style": {
+        "navigationBarTitleText": "团委工作"
+      }
+    },
+    {
+      "path": "pages/duty-eight/index",
+      "style": {
+        "navigationBarTitleText": "一天八到"
+      }
+    },
+    {
+      "path": "pages/duty-eight-punch/index",
+      "style": {
+        "navigationBarTitleText": "到岗打卡"
+      }
+    },
+    {
+      "path": "pages/anonymous-report/index",
+      "style": {
+        "navigationBarTitleText": "匿名上报"
+      }
+    },
+    {
+      "path": "pages/work-trace/index",
+      "style": {
+        "navigationBarTitleText": "工作留痕"
+      }
+    },
+    {
+      "path": "pages/admissions-info/index",
+      "style": {
+        "navigationBarTitleText": "招生申请"
+      }
+    },
+    {
+      "path": "pages/repair/index",
+      "style": {
+        "navigationBarTitleText": "我的报修"
+      }
+    },
+    {
+      "path": "pages/repair-form/index",
+      "style": {
+        "navigationBarTitleText": "提交设备报修"
+      }
+    },
+    {
+      "path": "pages/repair-detail/index",
+      "style": {
+        "navigationBarTitleText": "报修详情"
+      }
+    },
+    {
+      "path": "pages/repair-handle/index",
+      "style": {
+        "navigationBarTitleText": "报修处理"
+      }
+    },
+    {
+      "path": "pages/admission-brochures/index",
+      "style": {
+        "navigationBarTitleText": "招生名额",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/fee-status/index",
+      "style": {
+        "navigationBarTitleText": "班级缴费情况"
+      }
+    },
+    {
+      "path": "pages/homework/index",
+      "style": {
+        "navigationBarTitleText": "作业收集",
+        "enablePullDownRefresh": true
+      }
+    },
+    {
+      "path": "pages/homework-detail/index",
+      "style": {
+        "navigationBarTitleText": "作业详情"
+      }
+    },
+    {
+      "path": "pages/teaching-logs/index",
+      "style": {
+        "navigationBarTitleText": "课堂教学日志",
+        "enablePullDownRefresh": false
+      }
+    },
+    {
+      "path": "pages/student-warning/index",
+      "style": {
+        "navigationBarTitleText": "学业预警与帮扶"
+      }
+    },
+    {
+      "path": "pages/student-portrait/index",
+      "style": {
+        "navigationBarTitleText": "学生画像"
+      }
+    },
+    {
+      "path": "pages/student-portrait/detail",
+      "style": {
+        "navigationBarTitleText": "学生AI成长画像"
+      }
+    },
+    {
+      "path": "pages/student-digital-resume-demo/index",
+      "style": {
+        "navigationBarTitleText": "数字分身"
+      }
+    },
+    {
+      "path": "pages/insurance-record/index",
+      "style": {
+        "navigationBarTitleText": "保险记录"
+      }
+    },
+    {
+      "path": "pages/insurance-purchase-notice/index",
+      "style": {
+        "navigationBarTitleText": "保险购买通知"
+      }
+    },
+    {
+      "path": "pages/fee-collection/index",
+      "style": {
+        "navigationBarTitleText": "班级收款登记"
+      }
+    },
+    {
+      "path": "pages/teacher-leave/index",
+      "style": {
+        "navigationBarTitleText": "教师请假"
+      }
+    },
+    {
+      "path": "pages/payslip/index",
+      "style": {
+        "navigationBarTitleText": "我的工资条"
+      }
     }
   ],
   "tabBar": {
@@ -190,5 +695,18 @@
     "navigationBarBackgroundColor": "#ffffff",
     "backgroundColor": "#f4f7fb",
     "backgroundTextStyle": "dark"
-  }
+  },
+  "subPackages": [
+    {
+      "root": "pages/league-application",
+      "pages": [
+        {
+          "style": {
+            "navigationBarTitleText": "团员申请"
+          },
+          "path": "index"
+        }
+      ]
+    }
+  ]
 }

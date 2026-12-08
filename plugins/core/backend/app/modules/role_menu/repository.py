@@ -60,9 +60,11 @@ class RoleMenuRepository:
                     await self.remove(session, role.id, {menu.id})
         await session.flush()
 
-    async def grant_for_permission(self, session, menu_key: str, permission_key: str, *, actor_id=None) -> int:
+    async def grant_for_permission(
+        self, session, menu_key: str, permission_key: str, *, actor_id=None, role_nos: set[str] | None = None
+    ) -> int:
         """仅给已有有效权限的角色补指定菜单；不增业务权限，不改既有菜单绑定。"""
-        pairs = (await session.execute(
+        statement = (
             select(SysRole.id, SysMenu.id).select_from(SysRole)
             .join(SysRolePermission, SysRolePermission.role_id == SysRole.id)
             .join(SysPermission, SysPermission.id == SysRolePermission.permission_id)
@@ -71,7 +73,10 @@ class RoleMenuRepository:
                 SysPermission.permission_key == permission_key, SysPermission.is_active.is_(True),
                 SysPermission.deleted_at.is_(None), SysMenu.menu_key == menu_key,
                 SysMenu.is_active.is_(True), SysMenu.deleted_at.is_(None))
-        )).all()
+        )
+        if role_nos is not None:
+            statement = statement.where(SysRole.role_no.in_(role_nos))
+        pairs = (await session.execute(statement)).all()
         if not pairs:
             return 0
         existing = set((await session.execute(

@@ -1,0 +1,34 @@
+
+key = "hr"
+
+name = "人事"
+
+layer = "L2"
+
+version = "0.1.0"
+
+module_names = ["hr"]
+
+module_codes = ["hr"]
+
+table_prefixes = ["hr_"]
+
+requires = []
+
+routers = []
+
+menu_keys = []
+
+miniapp_menu_keys = []
+
+ai_providers = ["app.modules.hr.ai_catalog:PROVIDER"]
+
+ai_skill_keys = []
+
+migration_base = "core"
+
+migration_location = "alembic/versions/plugins/hr"
+
+frontend_manifest = "frontend.json"
+
+package_files = []

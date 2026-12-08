@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from app.auth.schemas import AuthenticatedUser
 from app.framework.crud.service import CrudService
 from app.framework.db.session import get_session_context
@@ -8,6 +10,15 @@ from .repository import DEFAULT_SETTINGS, repository
 
 
 class SystemSettingService(CrudService):
+    async def ensure_json_default(self, session, *, key: str, name: str, value: dict, actor_id=None) -> None:
+        """仅补齐缺少的 JSON 参数，随开通事务提交。"""
+        await repository.ensure_defaults(session, actor_id, defaults=[{
+            "setting_key": key,
+            "setting_name": name,
+            "setting_value": json.dumps(value, ensure_ascii=False),
+            "value_type_code": "json",
+        }])
+
     async def seed_defaults(self, current_user: AuthenticatedUser) -> dict[str, int]:
         async with get_session_context() as session:
             created = await repository.ensure_defaults(session, current_user.user_id)

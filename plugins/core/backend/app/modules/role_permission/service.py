@@ -25,6 +25,10 @@ class RolePermissionService:
         """模块开通的公开授权入口，随调用方事务提交；运行时鉴权仍按权限与数据范围。"""
         return await repository.ensure_default_grants(session,defaults,actor_id)
 
+    async def remove_grants(self, session, removals: dict[str, set[str]]) -> int:
+        """显式恢复默认授权时撤销指定绑定，保留内置管理员的权限。"""
+        return await repository.remove_grants(session, removals)
+
     @staticmethod
     def _scope(role, data_scope_code: str | None) -> str | None:
         """与角色默认数据范围相同的不单独保存（为空表示取角色的）。"""
