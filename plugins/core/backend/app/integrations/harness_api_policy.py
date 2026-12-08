@@ -22,10 +22,10 @@ from .harness_value_policy import model_scalar
 from app.framework.deployment import is_module_enabled
 
 if is_module_enabled("knowledge"):
-    from .knowledge.harness import KNOWLEDGE_CONTRACTS, project_base_options, project_content, project_search, project_version_status
+    from .knowledge.harness import KNOWLEDGE_CONTRACTS, project_base_options, project_content, project_reference_options, project_search, project_version_status
 else:
     KNOWLEDGE_CONTRACTS = {}
-    project_base_options = project_content = project_search = project_version_status = None
+    project_base_options = project_content = project_reference_options = project_search = project_version_status = None
 
 
 def _menu_nodes(value: Any, depth: int = 0) -> list[dict[str, Any]] | None:
@@ -52,11 +52,12 @@ READ_ROUTES: dict[tuple[str, str], tuple[ReadProjector, str | tuple[str, ...] | 
 }
 if is_module_enabled("knowledge"):
     READ_ROUTES.update({
-        ("POST", "/api/knowledge/search"): (project_search, "knowledge:read"),
-        ("POST", "/api/knowledge/read"): (project_content, "knowledge:read"),
+        ("POST", "/api/knowledge/search"): (project_search, ("knowledge:read", "knowledge:personal")),
+        ("POST", "/api/knowledge/read"): (project_content, ("knowledge:read", "knowledge:personal")),
         ("POST", "/api/knowledge/version-status"): (project_version_status, ("knowledge:authorization:manage", "knowledge:contribute")),
         ("POST", "/api/knowledge/base-options"): (project_base_options, ("knowledge:authorization:manage", "knowledge:contribute")),
         ("POST", "/api/knowledge/readable-base-options"): (project_base_options, "knowledge:read"),
+        ("POST", "/api/knowledge/readable-reference-options"): (project_reference_options, ("knowledge:read", "knowledge:personal")),
         ("POST", "/api/knowledge/position-memory/read"): (lambda _body, data: data, "knowledge:read"),
     })
 
@@ -92,17 +93,32 @@ def _compiled_http_registry(routes, policy_text, profiles):
                                  set(READ_ROUTES) | set(WRITE_ROUTES), scalar=model_scalar)
 
 
+_HTTP_REGISTRY_CACHE: dict[tuple[Any, ...], Any] = {}
+_HTTP_REGISTRY_CACHE_MAX = 8
+
+
 def http_registry(routes=None):
     if routes is None:
         # Import only after router construction: the registry never imports app.main.
         from app.framework.router import framework_router
         routes = framework_router.routes
+    route_key = tuple(
+        (id(route), getattr(route, "path", None), tuple(sorted(getattr(route, "methods", ()) or ())))
+        for route in routes
+    )
+    policy_mtime = HTTP_POLICY_PATH.stat().st_mtime_ns
+    provider_items = tuple(ai_providers())
+    provider_key = tuple((owner, id(provider)) for owner, provider in provider_items)
+    cache_key = (route_key, policy_mtime, provider_key, len(RESOURCES))
+    cached = _HTTP_REGISTRY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     profiles = tuple((name, ResourceProfile(tuple(spec.ai_fields), spec.table_model))
                      for name, spec in sorted(RESOURCES.items()))
     snapshot = RouteSnapshot.capture(routes)
     policy = HttpPolicy.model_validate_json(HTTP_POLICY_PATH.read_text(encoding="utf-8"))
     providers = {}
-    for owner, provider in ai_providers():
+    for owner, provider in provider_items:
         if owner is not None:
             providers.setdefault(owner, []).append(provider)
     for route in snapshot.routes:
@@ -134,7 +150,11 @@ def http_registry(routes=None):
                 mode = "read" if is_read else "write"
                 existing = policy.routes.get(key)
                 policy.routes[key] = existing.model_copy(update={"mode": mode}) if existing else RoutePolicy(mode=mode)
-    return _compiled_http_registry(snapshot, policy.model_dump_json(), profiles)
+    compiled = _compiled_http_registry(snapshot, policy.model_dump_json(), profiles)
+    if len(_HTTP_REGISTRY_CACHE) >= _HTTP_REGISTRY_CACHE_MAX:
+        _HTTP_REGISTRY_CACHE.clear()
+    _HTTP_REGISTRY_CACHE[cache_key] = compiled
+    return compiled
 
 
 def restricted_route_providers(route, owners, providers):

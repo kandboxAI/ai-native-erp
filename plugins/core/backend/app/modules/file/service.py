@@ -135,6 +135,18 @@ def file_item(row: FileAttachment) -> dict[str, Any]:
 
 
 class FileService:
+    async def delete_storage_object(self, row: FileAttachment) -> None:
+        await get_storage(row.storage_backend).delete(row.storage_key)
+
+    async def remove_bound_reference(self, session, file_id, *, org_id, scene_code, business_type_code, business_id):
+        """先在业务事务中移除旧附件记录，调用方提交后再清理存储对象。"""
+        row = await repository.upload_for_ingest(session, file_id)
+        if (row is None or row.status_code != STATUS_BOUND or row.org_id != org_id or row.scene_code != scene_code
+                or row.business_type_code != business_type_code or row.business_id != business_id):
+            raise AppException("旧文件绑定与当前业务对象不一致", status_code=409)
+        await session.delete(row)
+        return row
+
     async def read_content(self, session, file_id, *, user):
         """供业务适配器读取已授权原件；复用绑定业务访问检查，不暴露存储键。"""
         row = await repository.file_for_read(session, file_id)

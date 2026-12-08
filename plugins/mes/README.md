@@ -26,7 +26,7 @@ Linux/macOS 使用 `./plugins/core/backend/.venv/bin/python`。对于没有 pip 
 
 已有源码时在仓库根目录执行 `python scripts/erp.py use mes`。使用套件 ZIP 时执行 `python scripts/erp.py install <ZIP>`。MES 依赖 inv，套件统一选择部署并处理依赖。
 
-新库执行 `python scripts/erp.py init`。已有底座库按[数据库维护](../core/docs/database-workflow.md)审核并应用模型差异。启动前后端后，由租户管理员在「系统管理 → 应用管理」启用制造套件，并给业务人员分配菜单与权限。完整步骤见 [MES 接入](../core/docs/mes-plugin-integration.md)。
+新库执行 `python scripts/erp.py init`。已有底座库按[数据库维护](../core/docs/database-workflow.md)审核并应用模型差异。启动前后端后，由租户管理员在「系统管理 → 平台配置 → 应用管理」启用制造套件，并给业务人员分配菜单与权限。完整步骤见 [MES 接入](../core/docs/mes-plugin-integration.md)。
 
 - [MES 操作与设计索引](docs/README.md)
 - [加工询价配置](docs/cnc-quoting.md)

@@ -11,6 +11,57 @@ type SidebarItem = string | {
 
 export type SidebarLayout = { anchors: string[]; items: SidebarItem[] };
 
+export const defaultSidebarItems: SidebarItem[] = [
+  {
+    title: "我的事务",
+    icon: "ri:dashboard-line",
+    showParent: true,
+    children: ["WorkflowApprovals", "WorkflowCopies", "KnowledgeAuthorization"]
+  },
+  {
+    title: "系统管理",
+    menu: "SystemManagement",
+    icon: "ri:settings-3-line",
+    showParent: true,
+    children: [
+      {
+        title: "用户与授权",
+        icon: "ri:user-settings-line",
+        showParent: true,
+        children: [
+          "SystemUser", "SystemDept", "SystemPosition", "SystemRole",
+          "PermissionManagement"
+        ]
+      },
+      {
+        title: "平台配置",
+        icon: "ri:apps-2-line",
+        showParent: true,
+        children: [
+          "SystemMenu", "MiniappMenuManagement", "PluginManagement",
+          "DictionaryTypes", "DictionaryItems", "KnowledgeConnections"
+        ]
+      },
+      {
+        title: "流程与通知",
+        icon: "ri:flow-chart",
+        children: [
+          "WorkflowDefinition", "NoticeAnnouncement", "NotificationScenes",
+          "NotificationHistory", "NotificationReceipts"
+        ]
+      },
+      {
+        title: "监控与审计",
+        icon: "ri:file-search-line",
+        children: [
+          "OnlineUser", "LoginLog", "OperationLog", "SystemLog",
+          "SensitiveDataAudit", "NotificationDeliveryLogs", "NotificationEventLogs"
+        ]
+      }
+    ]
+  }
+];
+
 /** 仅重排已授权且可见的导航树，页面注册和访问权限由原路由处理。 */
 export function applySidebarLayout(
   routes: RouteRecordRaw[],
@@ -32,7 +83,8 @@ export function applySidebarLayout(
   // 受限账号可能没有顶层锚点，仍按已授权的具体入口应用分组。
   const layout = layouts.find(item => item.anchors.some(key => byName.has(key)))
     ?? layouts.find(item => hasAuthorizedEntry(item.items));
-  if (!layout) return routes;
+  const items = layout?.items ?? defaultSidebarItems;
+  if (!layout && !hasAuthorizedEntry(items)) return routes;
 
   const placed = new Set<RouteRecordRaw>();
   function plan(items: SidebarItem[]) {
@@ -47,7 +99,7 @@ export function applySidebarLayout(
       }
     }
   }
-  plan(layout.items);
+  plan(items);
   const movedPagePaths = new Set(
     [...placed].filter(node => !node.children?.length && !node.meta?.menuDirectory)
       .map(node => node.path)
@@ -98,7 +150,7 @@ export function applySidebarLayout(
     });
   }
 
-  return [...render(layout.items, "/_sidebar"), ...remaining(routes)];
+  return [...render(items, "/_sidebar"), ...remaining(routes)];
 }
 
 export function firstSidebarPath(route: RouteRecordRaw): string {

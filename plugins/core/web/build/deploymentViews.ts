@@ -11,6 +11,7 @@ import {
 } from "../../../../plugin-sources.mjs";
 import { readdirSync } from "node:fs";
 import { join, relative } from "node:path";
+import { defaultSidebarItems } from "../src/router/sidebarLayout";
 
 const moduleId = "virtual:deployed-views";
 const resolvedId = `\0${moduleId}`;
@@ -136,6 +137,7 @@ export function deploymentViews(plugins: string[]): Plugin {
           return layout ? [layout] : [];
         });
         const icons = new Set<string>();
+        sidebarIconImports(defaultSidebarItems, icons);
         for (const layout of layouts) sidebarIconImports(layout.items, icons);
         const imports = [...icons].map(
           (icon, index) =>

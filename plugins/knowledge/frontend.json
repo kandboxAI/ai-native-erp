@@ -1,0 +1,7 @@
+{
+  "format_version": 1,
+  "web_view_roots": ["knowledge"],
+  "workflow_routes": {"kb_document_version": "KnowledgeAuthorization"},
+  "miniapp_pages": [],
+  "miniapp_service_provider": "miniprogram/services.ts"
+}
