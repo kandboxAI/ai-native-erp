@@ -79,6 +79,18 @@ if (-not (Test-Path plugins/core/backend/.env)) {
 }
 ```
 
+如果你在Mac下用python 3.14， 使用uv安装：
+```sh
+python -m venv plugins/core/backend/.venv
+
+uv pip install -r plugins/core/backend/requirements.txt
+cp plugins/core/backend/.env.example plugins/core/backend/.env
+
+```
+
+
+
+
 配置 `plugins/core/backend/.env`，保留已有文件。至少填写：
 
 | 配置 | 含义 |
