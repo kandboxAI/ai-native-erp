@@ -27,6 +27,91 @@ runInNewContext(ts.transpileModule(
   readFileSync(new URL("../src/router/routeViewKey.ts", import.meta.url), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS } },
 ).outputText, { exports: routeViewKey });
+const sidebarLayout = {};
+runInNewContext(ts.transpileModule(
+  readFileSync(new URL("../src/router/sidebarLayout.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+).outputText, { exports: sidebarLayout });
+
+test("默认侧栏将已授权的知识库、审批和平台配置入口分组", () => {
+  const directory = (key, title, children) => menu(key, {
+    menu_name: title, menu_type_code: "directory", children
+  });
+  const authorizedMenus = [
+    directory("KnowledgeManagement", "知识管理", [
+      menu("KnowledgeAuthorization", { menu_name: "知识库文档", path: "/knowledge/authorization" }),
+      menu("KnowledgeConnections", { menu_name: "知识库引擎", path: "/knowledge/connections" })
+    ]),
+    directory("SystemManagement", "系统管理", [
+      menu("SystemUser"),
+      menu("SystemMenu"),
+      menu("MiniappMenuManagement"),
+      menu("PluginManagement", { path: "/system/plugins/index" }),
+      directory("DictionaryManagement", "字典管理", [
+        menu("DictionaryTypes"), menu("DictionaryItems")
+      ]),
+      directory("WorkflowTask", "审批任务", [
+        menu("WorkflowApprovals"), menu("WorkflowCopies")
+      ]),
+      menu("WorkflowDefinition"),
+      menu("SensitiveDataAudit"),
+      menu("CustomSystemPage")
+    ]),
+    directory("Business", "业务", [menu("BusinessPage")])
+  ];
+  const routes = exports.buildAsyncRoutes(authorizedMenus);
+  const projected = sidebarLayout.applySidebarLayout(routes, []);
+  const mine = projected.find(route => route.meta.title === "我的事务");
+  assert.equal(mine.meta.showParent, true);
+  assert.deepEqual(Array.from(mine.children, route => route.name), [
+    "WorkflowApprovals", "WorkflowCopies", "KnowledgeAuthorization"
+  ]);
+  const system = projected.find(route => route.path === "/SystemManagement");
+  assert.equal(system.meta.menuKey, "SystemManagement");
+  const platform = system.children.find(route => route.meta.title === "平台配置");
+  assert.equal(platform.meta.showParent, true);
+  assert.deepEqual(Array.from(platform.children, route => route.name), [
+    "SystemMenu", "MiniappMenuManagement", "PluginManagement", "DictionaryTypes",
+    "DictionaryItems", "KnowledgeConnections"
+  ]);
+  assert.equal(platform.children[2].path, "/system/plugins/index");
+  assert.equal(platform.children[5].path, "/knowledge/connections");
+  assert.equal(system.children.at(-1).name, "CustomSystemPage");
+  assert.equal(projected.some(route => route.name === "KnowledgeManagement"), false);
+  const pages = nodes => nodes.flatMap(node => node.children?.length ? pages(node.children) : [node.path]);
+  assert.deepEqual([...pages(projected)].sort(), [...pages(routes)].sort());
+  assert.equal(routes[0].children[0].path, "/knowledge/authorization");
+});
+
+test("默认侧栏保留单个授权子项的分组，空组隐藏，插件可提供自己的布局", () => {
+  const knowledge = menu("KnowledgeAuthorization", {
+    menu_name: "知识库文档", path: "/knowledge/authorization"
+  });
+  const system = menu("SystemManagement", {
+    menu_name: "系统管理", menu_type_code: "directory", children: [menu("PluginManagement")]
+  });
+  const onlyKnowledge = exports.buildAsyncRoutes([knowledge]);
+  const [mine] = sidebarLayout.applySidebarLayout(onlyKnowledge, []);
+  assert.equal(mine.meta.title, "我的事务");
+  assert.equal(mine.meta.showParent, true);
+  assert.equal(sidebarLayout.firstSidebarPath(mine), knowledge.path);
+  const onlyPlatform = sidebarLayout.applySidebarLayout(exports.buildAsyncRoutes([system]), []);
+  assert.equal(onlyPlatform.length, 1);
+  assert.equal(onlyPlatform[0].children.length, 1);
+  assert.equal(onlyPlatform[0].children[0].meta.title, "平台配置");
+  assert.equal(onlyPlatform[0].children[0].meta.showParent, true);
+  const [engineSystem] = sidebarLayout.applySidebarLayout(exports.buildAsyncRoutes([
+    menu("KnowledgeConnections", { path: "/knowledge/connections" })
+  ]), []);
+  assert.equal(engineSystem.meta.title, "系统管理");
+  assert.equal(engineSystem.meta.menuKey, undefined);
+  assert.equal(sidebarLayout.firstSidebarPath(engineSystem), "/knowledge/connections");
+  const configured = sidebarLayout.applySidebarLayout(onlyKnowledge, [{
+    anchors: ["BusinessRoot"],
+    items: [{ title: "资料入口", children: ["KnowledgeAuthorization"] }]
+  }]);
+  assert.equal(configured[0].meta.title, "资料入口");
+});
 
 test("桌面版发布清单保留历史版本及更新日志，并过滤无效链接", () => {
   const downloads = {};

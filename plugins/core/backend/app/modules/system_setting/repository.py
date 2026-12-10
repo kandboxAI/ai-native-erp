@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import status
@@ -100,10 +101,12 @@ class SystemSettingRepository(SqlModelCrudRepository):
         statement = select(SysSetting).where(SysSetting.setting_key == setting_key, SysSetting.deleted_at.is_(None))
         return (await session.exec(statement)).first()
 
-    async def ensure_defaults(self, session: AsyncSession, created_by=None) -> int:
+    async def ensure_defaults(
+        self, session: AsyncSession, created_by=None, *, defaults: Sequence[dict[str, Any]] | None = None
+    ) -> int:
         existing = set((await session.exec(select(SysSetting.setting_key).where(SysSetting.deleted_at.is_(None)))).all())
         created = 0
-        for item in DEFAULT_SETTINGS:
+        for item in DEFAULT_SETTINGS if defaults is None else defaults:
             if item["setting_key"] not in existing:
                 session.add(SysSetting(**item, created_by=created_by, updated_by=created_by))
                 created += 1

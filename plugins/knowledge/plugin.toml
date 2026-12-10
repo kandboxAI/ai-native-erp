@@ -1,0 +1,16 @@
+source_layout = "contained"
+key = "knowledge"
+name = "企业知识库"
+layer = "L1"
+version = "0.5.1"
+requires = []
+module_codes = ["knowledge"]
+module_names = ["knowledge"]
+table_prefixes = ["ai_knowledge_", "kb_knowledge_", "kb_document_", "kb_read_", "kb_base_", "kb_position_", "kb_personal_"]
+routers = ["app.modules.knowledge.api:router"]
+menu_keys = ["KnowledgeManagement", "KnowledgeConnections", "KnowledgeAuthorization"]
+migration_location = "alembic/versions/plugins/knowledge"
+frontend_manifest = "frontend.json"
+ai_providers = ["app.modules.knowledge.ai_catalog:PROVIDER"]
+ai_context_providers = ["app.modules.knowledge.ai_context:PROVIDER"]
+package_files = ["backend/app/integrations/knowledge/__init__.py", "backend/app/integrations/knowledge/harness.py", "backend/app/integrations/knowledge/weknora.py", "web/src/api/knowledge.ts"]

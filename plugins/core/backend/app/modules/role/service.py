@@ -18,6 +18,11 @@ from .repository import is_builtin_admin, repository
 from .schemas import RoleListQuery
 
 ROLE_NO_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+
+async def ensure_business_role(session, **values):
+    """仅供受信任租户配置调用，不作为任意角色写入接口。"""
+    from .repository import ensure_business_role as ensure
+    return await ensure(session, **values)
 MAX_TEMPLATE_IMPORT_BYTES = 8 * 1024 * 1024
 MAX_TEMPLATE_IMPORT_ROWS = 1000
 SAMPLE_TEMPLATE_ROLE = {

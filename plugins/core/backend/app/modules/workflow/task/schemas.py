@@ -46,6 +46,10 @@ class WorkflowTaskCompleteBody(BaseModel):
     comment: str | None = Field(default=None, max_length=500, description="审批意见")
 
 
+class WorkflowTaskApproveBody(WorkflowTaskCompleteBody):
+    attachment_ids: list[UUID] | None = Field(default=None, max_length=6, description="本次审批要求提交的凭证")
+
+
 class WorkflowCommentBody(BaseModel):
     comment: str = Field(..., min_length=1, max_length=1000, description="沟通内容")
 
@@ -56,6 +60,8 @@ class WorkflowResubmitBody(BaseModel):
 
 
 class WorkflowTaskListItem(DisplayDatetimeJsonMixin):
+    business_approval_url: str | None = None
+    business_approval_miniapp_url: str | None = None
     business_avatar_url: str | None = None
     __display_datetime_fields__ = ("arrived_at", "completed_at", "ai_analysis_generated_at")
 

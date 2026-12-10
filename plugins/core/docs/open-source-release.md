@@ -18,7 +18,7 @@ python scripts/erp.py pack mes --output dist/suites/mes-open-source.zip
 
 Linux 前两条使用 `python3`；导出命令为 `plugins/core/backend/.venv/bin/python plugins/core/backend/scripts/export_core.py --output dist/core-open-source`。已有输出拒绝覆盖，重新发布使用新的输出路径。
 
-MES 套件自动包含 inv；各插件携带自己的 MIT `LICENSE`。不用 `--source-only` 绕过正式包检查。以上步骤不访问数据库、不生成或执行迁移、不上传外部仓库。
+MES 套件自动包含 inv。生成 EDU 套件可运行 python scripts/erp.py pack edu，自动包含 inv 和 knowledge。各插件携带自己的 MIT `LICENSE`。不用 `--source-only` 绕过正式包检查。以上步骤不访问数据库、不生成或执行迁移、不上传外部仓库。
 
 从曾捆绑初始材料价表的旧 MES 套件升级时，如果导入器提示新版本删减了安装文件，先在接收环境备份并移出旧的 `plugins/mes/backend/app/modules/mes/cnc/data/cost_reference_v1.json`，再导入。数据库中已保存的材料规则和报价快照由各租户继续管理。
 

@@ -20,9 +20,11 @@ class RoleMenuService:
     def __init__(self, session_getter) -> None:
         self.session_getter = session_getter
 
-    async def grant_for_permission(self, session, menu_key: str, permission_key: str, *, actor_id=None) -> int:
+    async def grant_for_permission(
+        self, session, menu_key: str, permission_key: str, *, actor_id=None, role_nos: set[str] | None = None
+    ) -> int:
         """配置同步按已有权限补齐指定菜单，随调用方事务提交。"""
-        return await repository.grant_for_permission(session, menu_key, permission_key, actor_id=actor_id)
+        return await repository.grant_for_permission(session, menu_key, permission_key, actor_id=actor_id, role_nos=role_nos)
 
     async def reconcile_permission_grants(self, session, requirements: dict[str, tuple[str, ...]], *, actor_id=None) -> None:
         """插件显式调整页面权限时，同步指定页面的角色菜单绑定，不改接口权限。"""

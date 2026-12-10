@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import status
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import load_only
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -43,6 +44,22 @@ def _uuid(value: Any) -> UUID | None:
 
 
 class WarehouseRepository(SqlModelCrudRepository):
+    @staticmethod
+    def _display_load_option(output_model):
+        """普通展示按响应契约投影，避免读取审批配置专用字段或触发隐式补查。"""
+        columns = [getattr(InvWarehouse, name) for name in output_model.model_fields
+                   if name in InvWarehouse.__table__.columns]
+        return load_only(*columns, raiseload=True)
+
+    def _list_statement(self, current_user):
+        return super()._list_statement(current_user).options(self._display_load_option(WarehouseItem))
+
+    def _scoped_detail_statement(self, item_id, current_user, *, for_update=False, action="detail"):
+        statement = super()._scoped_detail_statement(item_id, current_user, for_update=for_update, action=action)
+        if action == "detail":
+            statement = statement.options(self._display_load_option(WarehouseItem))
+        return statement
+
     def _department_reference_statement(self, org_id):
         """调用方先授权根组织；只读取该有效组织子树的部门目录引用。"""
         return select(SysDepartment.id, SysDepartment.org_id, SysDepartment.parent_id,
@@ -276,6 +293,7 @@ class WarehouseRepository(SqlModelCrudRepository):
                 InvWarehouse.is_active.is_(True),
             )
             .order_by(InvWarehouse.warehouse_no)
+            .options(self._display_load_option(WarehouseOption))
         )
         scope = table_scope_condition(InvWarehouse, current_user, permission_key)
         if scope is not None:

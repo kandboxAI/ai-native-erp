@@ -14,6 +14,7 @@ from app.modules.workflow.task.schemas import (
     WorkflowCommentBody,
     WorkflowResubmitBody,
     WorkflowSupervisionListQuery,
+    WorkflowTaskApproveBody,
     WorkflowTaskCompleteBody,
     WorkflowTaskListQuery,
 )
@@ -135,11 +136,13 @@ async def workflow_task_detail(
 @router.post("/complete/{task_id}")
 async def complete_workflow_task(
     task_id: UUID,
-    body: WorkflowTaskCompleteBody | None = None,
+    body: WorkflowTaskApproveBody | None = None,
     current_user: AuthenticatedUser = Depends(require_permissions(["workflow_task:complete"])),
 ) -> dict[str, Any]:
     comment = body.comment.strip() if body and body.comment else None
-    return success_response(await workflow_task_service.complete(task_id, comment, current_user))
+    return success_response(await workflow_task_service.complete(
+        task_id, comment, current_user, attachment_ids=body.attachment_ids if body else None,
+    ))
 
 
 @router.post("/reject/{task_id}")

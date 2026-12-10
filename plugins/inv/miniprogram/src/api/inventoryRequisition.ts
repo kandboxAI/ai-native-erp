@@ -1,6 +1,7 @@
 import { requestApi } from "@/api/client";
 
 export type RequisitionStatus =
+  | "pending_review"
   | "submitted"
   | "approved"
   | "rejected"
@@ -31,6 +32,8 @@ export interface RequisitionApprovalContext {
 }
 
 export interface RequisitionWarehouseOption extends RequisitionApprovalContext {
+  requisition_approval_steps?: string[];
+  requisition_approval_error?: string | null;
   id: string;
   warehouse_no: string;
   warehouse_name: string;
@@ -62,8 +65,20 @@ export interface RequisitionEvent {
 }
 
 export interface MaterialRequisition extends RequisitionApprovalContext {
+  handling_type_key?: "review" | "warehouse" | null;
+  can_review?: boolean;
+  can_approve?: boolean;
+  review_label_snapshot?: string | null;
+  reviewer_name_snapshot?: string | null;
+  reviewed_by_name_snapshot?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
   custody_location_note?: string | null;
-  personal_custody_assets?: Array<{ asset_no: string | null; item_id: string; quantity: string }>;
+  personal_custody_assets?: Array<{
+    asset_no: string | null;
+    item_id: string;
+    quantity: string;
+  }>;
   id: string;
   request_no: string;
   submission_batch_no: string;
@@ -146,6 +161,14 @@ export const listManagedMaterialRequisitions = (
     data,
   });
 
+export const listReviewMaterialRequisitions = (
+  data: Record<string, unknown> = {},
+) =>
+  requestApi<PageResult<MaterialRequisition>>({
+    path: "/api/inventory_requisition/review-list",
+    data,
+  });
+
 export const getMaterialRequisition = (id: string) =>
   requestApi<MaterialRequisition>({
     path: `/api/inventory_requisition/detail/${id}`,
@@ -197,7 +220,11 @@ export const listRequisitionAssetBindings = (data: {
   keyword?: string;
   page: number;
   page_size: number;
-}) => requestApi<PageResult<RequisitionAssetBinding>>({ path: "/api/asset/stock-bindings", data });
+}) =>
+  requestApi<PageResult<RequisitionAssetBinding>>({
+    path: "/api/asset/stock-bindings",
+    data,
+  });
 
 export interface RequisitionIssuePayload {
   version_no: number;
@@ -206,12 +233,21 @@ export interface RequisitionIssuePayload {
   lines: Array<{
     line_id: string;
     quantity: string;
-    tracking?: { asset: { selections: Array<{ binding_id: string; quantity: string }> } };
+    tracking?: {
+      asset: { selections: Array<{ binding_id: string; quantity: string }> };
+    };
   }>;
 }
 
-export const issueMaterialRequisition = (id: string, data: RequisitionIssuePayload) =>
-  requestApi<MaterialRequisition>({ method: "POST", path: `/api/inventory_requisition/issue/${id}`, data });
+export const issueMaterialRequisition = (
+  id: string,
+  data: RequisitionIssuePayload,
+) =>
+  requestApi<MaterialRequisition>({
+    method: "POST",
+    path: `/api/inventory_requisition/issue/${id}`,
+    data,
+  });
 
 export type RequisitionPhoto = { id: string; url: string; file_name?: string };
 export type ReceiptLine = {
@@ -228,7 +264,8 @@ export type ReceiptPayload = {
   lines: ReceiptLine[];
 };
 export const requisitionStatusLabels: Record<string, string> = {
-  submitted: "待审批",
+  pending_review: "待前置审批",
+  submitted: "待仓库审批",
   approved: "待发放",
   rejected: "已驳回",
   withdrawn: "已撤回",
@@ -237,7 +274,35 @@ export const requisitionStatusLabels: Record<string, string> = {
   receipt_exception: "收货异常",
   received: "已签收",
 };
+export function requisitionApprovalStage(item: MaterialRequisition): string {
+  if (item.status_code === "pending_review")
+    return item.review_label_snapshot || "前置审批";
+  const department = item.requisition_approval_department_name?.trim();
+  if (department) return `${department}审批`;
+  const label = item.requisition_approval_label?.trim();
+  return label && label !== "领用审批" ? label : "仓库审批";
+}
+
+export function requisitionStatusText(item: MaterialRequisition): string {
+  if (
+    item.status_code === "pending_review" ||
+    item.status_code === "submitted"
+  ) {
+    return `待${requisitionApprovalStage(item)}`;
+  }
+  return requisitionStatusLabels[item.status_code] || item.status_code;
+}
+
+export function requisitionReviewProgress(item: MaterialRequisition): string {
+  return item.reviewed_at && item.status_code !== "pending_review"
+    ? `${item.review_label_snapshot || "前置审批"}已通过`
+    : "";
+}
+
 export const requisitionEventLabels: Record<string, string> = {
+  review: "前置审批通过",
+  review_reject: "前置审批驳回",
+  review_transfer: "转交前置审批",
   submit: "提交申请",
   approve: "审批通过",
   reject: "驳回申请",

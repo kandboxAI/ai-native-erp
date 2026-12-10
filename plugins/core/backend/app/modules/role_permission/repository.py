@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.data_scope import DATA_SCOPE_ALL
 from app.auth.schemas import AuthenticatedUser
 from app.modules.permission.models import SysPermission
 from app.modules.rbac_repository_utils import normalize_uuid, utc_now
@@ -38,6 +39,29 @@ def _base_statement():
 
 
 class RolePermissionRepository:
+    async def remove_grants(self, session: AsyncSession, removals: dict[str, set[str]]) -> int:
+        targets = [
+            (SysPermission.permission_key == key) & SysRole.role_no.in_(role_nos)
+            for key, role_nos in removals.items() if role_nos
+        ]
+        if not targets:
+            return 0
+        bindings = (
+            select(SysRolePermission.id)
+            .join(SysRole, SysRole.id == SysRolePermission.role_id)
+            .join(SysPermission, SysPermission.id == SysRolePermission.permission_id)
+            .where(
+                SysRole.deleted_at.is_(None),
+                SysPermission.deleted_at.is_(None),
+                or_(SysRole.is_builtin.is_(False), SysRole.data_scope_code != DATA_SCOPE_ALL),
+                or_(*targets),
+            )
+        )
+        result = await session.execute(delete(SysRolePermission).where(
+            SysRolePermission.id.in_(bindings),
+        ).execution_options(synchronize_session=False))
+        return result.rowcount
+
     async def ensure_default_grants(self, session, defaults, actor_id=None):
         """模块开通时补齐明确声明的预置授权；不创建角色、不修改范围、不移除已有授权。"""
         permissions = (await session.execute(select(SysPermission).where(

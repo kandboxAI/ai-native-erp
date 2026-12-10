@@ -50,6 +50,7 @@ PERM_CREATE = "inventory_requisition:create"
 PERM_LIST = "inventory_requisition:list"
 PERM_DETAIL = "inventory_requisition:detail"
 PERM_APPROVE = "inventory_requisition:approve"
+PERM_REVIEW = "inventory_requisition:review"
 PERM_ISSUE = "inventory_requisition:issue"
 PERM_APPLY_CANTEEN = "inventory_requisition:apply_canteen"
 
@@ -96,17 +97,39 @@ class RequisitionService:
                 return permission
         raise AppException("无权查询领用仓库", status_code=status.HTTP_403_FORBIDDEN)
 
-    async def warehouse_options(self, user: AuthenticatedUser, *, mine: bool = True) -> list[dict]:
+    async def warehouse_options(self, user: AuthenticatedUser, *, mine: bool = True, include_review: bool = False) -> list[dict]:
         self._require_org(user)
-        if not mine and PERM_LIST not in user.permissions:
+        if include_review:
+            if mine:
+                raise AppException("合并审批仓库选项不适用于本人申领", status_code=400)
+            self._require_management_read(user)
+        elif not mine and PERM_LIST not in user.permissions:
             raise AppException("无权查询领用审批仓库", status_code=403)
         async with get_session_context() as session:
-            warehouses = await repository.accessible_warehouses(session, user, self._warehouse_permission(user) if mine else PERM_LIST)
+            warehouses = (await repository.management_warehouses(session, user) if include_review else
+                await repository.accessible_warehouses(session, user, self._warehouse_permission(user) if mine else PERM_LIST))
             contexts = await warehouse_service.requisition_approval_contexts(session, warehouses.values())
-        return [
-            {"id": str(row.id), "warehouse_no": row.warehouse_no, "warehouse_name": row.warehouse_name, **contexts[row.id]}
-            for row in warehouses.values()
-        ]
+            items = []
+            for row in warehouses.values():
+                context = contexts[row.id]
+                item = {"id": str(row.id), "warehouse_no": row.warehouse_no, "warehouse_name": row.warehouse_name, **context}
+                if mine and PERM_CREATE in user.permissions:
+                    # 只对本人可申领仓库预览；不返回审批账号目录、姓名或人员引用。
+                    final_step = context["requisition_approval_label"] if context.get("requisition_approval_department_name") else "仓库审批"
+                    item["requisition_approval_steps"] = [final_step]
+                    item["requisition_approval_error"] = None
+                    if getattr(row, "is_requisition_review_required", False):
+                        from app.modules.inventory.warehouse.review_service import service as review_service
+                        try:
+                            await review_service.ensure_schema_in_session(session)
+                            assignment = await review_service.assignment_for_applicant(session, row, user)
+                            if assignment:
+                                item["requisition_approval_steps"].insert(0, assignment["review_label_snapshot"])
+                        except AppException as error:
+                            item["requisition_approval_steps"] = []
+                            item["requisition_approval_error"] = error.message
+                items.append(item)
+        return items
 
     def _event(
         self,
@@ -145,10 +168,19 @@ class RequisitionService:
         """发送申领状态通知；通知失败不影响申领主事务。"""
         try:
             async with session.begin_nested():
+                if scene_key == "inventory.requisition_submitted" and row.status_code == "pending_review":
+                    from app.modules.todo.lifecycle_service import recipient_contexts
+
+                    contexts = await recipient_contexts(session, {row.reviewer_user_id})
+                    reviewer = contexts.get(row.reviewer_user_id)
+                    if reviewer is None or not await repository.is_visible(session, row, reviewer, PERM_REVIEW):
+                        return
+                    recipients = [reviewer.user_id]
                 result = await notify(
                     session,
                     scene_key=scene_key,
                     recipients=recipients,
+                    recipient_limit=recipients,
                     business_type_code="inventory_requisition",
                     business_id=row.id,
                     payload={
@@ -234,7 +266,7 @@ class RequisitionService:
     ) -> None:
         if allow_owner and row.applicant_user_id == user.user_id and PERM_CREATE in user.permissions:
             return
-        candidates = [permission] if permission else [PERM_DETAIL, PERM_LIST, PERM_APPROVE, PERM_ISSUE]
+        candidates = [permission] if permission else [PERM_DETAIL, PERM_LIST, PERM_APPROVE, PERM_ISSUE, PERM_REVIEW]
         for key in candidates:
             if key is None or key not in user.permissions:
                 continue
@@ -342,7 +374,9 @@ class RequisitionService:
                             created_by=user.user_id,
                         )
                     )
-                event = self._event(row, user, "submit", None, "submitted", payload.purpose.strip())
+                from app.modules.inventory.warehouse.review_service import service as review_service
+                await review_service.assign(session, warehouses[warehouse_id], row, user)
+                event = self._event(row, user, "submit", None, row.status_code, payload.purpose.strip())
                 await repository.add(
                     session,
                     row,
@@ -379,10 +413,32 @@ class RequisitionService:
                 "requests": [await self._serialize(session, row) for row in requests],
             }
 
-    async def list(self, query: RequisitionListQuery, user: AuthenticatedUser, *, mine: bool) -> dict:
+    @staticmethod
+    def _require_management_read(user):
+        if not {PERM_LIST, PERM_REVIEW}.intersection(user.permissions):
+            raise AppException("无权查看物资领用管理记录", status_code=403)
+
+    async def list(self, query: RequisitionListQuery, user: AuthenticatedUser, *, mine: bool, review: bool = False, include_review: bool = False) -> dict:
+        if include_review:
+            if mine or review:
+                raise AppException("合并审批列表不能与本人申领或独立前置列表混用", status_code=400)
+            self._require_management_read(user)
+        elif not mine and not review and PERM_LIST not in user.permissions:
+            raise AppException("无权查看仓库领用记录", status_code=403)
         async with get_session_context() as session:
-            total, rows = await repository.list_requests(session, query, user, mine=mine)
-            items = [await self._serialize(session, row) for row in rows]
+            if include_review:
+                total, records = await repository.management_requests(session, query, user)
+                items = []
+                for row, handling_type in records:
+                    item = await self._serialize(session, row)
+                    item["handling_type_key"] = handling_type
+                    items.append(item)
+            else:
+                kwargs = {"mine": mine}
+                if review:
+                    kwargs["review"] = True
+                total, rows = await repository.list_requests(session, query, user, **kwargs)
+                items = [await self._serialize(session, row) for row in rows]
         return {"items": items, "total": total, "page": query.page, "page_size": query.page_size}
 
     async def detail(self, request_id: UUID, user: AuthenticatedUser) -> dict:
@@ -395,7 +451,15 @@ class RequisitionService:
             from .detail_extension import detail_fields
             data["extension_fields"] = await detail_fields(session, row, user)
             data["can_receive"] = row.applicant_user_id == user.user_id and PERM_CREATE in user.permissions and row.status_code in {"issued", "pending_receipt"}
-            data["can_withdraw"] = row.applicant_user_id == user.user_id and PERM_CREATE in user.permissions and row.status_code == "submitted"
+            data["can_withdraw"] = row.applicant_user_id == user.user_id and PERM_CREATE in user.permissions and row.status_code in {"pending_review", "submitted"}
+            data["can_review"] = (row.status_code == "pending_review" and PERM_REVIEW in user.permissions
+                and await repository.is_visible(session, row, user, PERM_REVIEW))
+            data["can_approve"] = (row.status_code == "submitted" and PERM_APPROVE in user.permissions
+                and await repository.is_visible(session, row, user, PERM_APPROVE))
+            data["can_transfer_review"] = False
+            if row.status_code == "pending_review" and "inventory_warehouse:authorize" in user.permissions:
+                from app.modules.inventory.warehouse.review_repository import repository as reviews
+                data["can_transfer_review"] = await reviews.managed(session, row.warehouse_id, user) is not None
             data["can_issue"] = (row.status_code == "approved" and PERM_ISSUE in user.permissions
                                  and await repository.is_visible(session, row, user, PERM_ISSUE))
             if data["can_issue"]:
@@ -411,6 +475,8 @@ class RequisitionService:
             row = await repository.get(session, request_id, for_update=True)
             if row is None:
                 raise AppException("物资领用申请不存在", status_code=status.HTTP_404_NOT_FOUND)
+            if row.status_code == "pending_review":
+                return await self._review_decision(session, row, payload, user, reject=False)
             await self._visible(session, row, user, permission=PERM_APPROVE, allow_owner=False)
             self._check_version(row, payload.version_no)
             if row.status_code != "submitted":
@@ -444,6 +510,8 @@ class RequisitionService:
             row = await repository.get(session, request_id, for_update=True)
             if row is None:
                 raise AppException("物资领用申请不存在", status_code=status.HTTP_404_NOT_FOUND)
+            if row.status_code == "pending_review":
+                return await self._review_decision(session, row, payload, user, reject=True)
             await self._visible(session, row, user, permission=PERM_APPROVE, allow_owner=False)
             self._check_version(row, payload.version_no)
             if row.status_code != "submitted":
@@ -473,14 +541,92 @@ class RequisitionService:
             await session.commit()
             return await self._serialize(session, row)
 
+    async def _review_decision(self, session, row, payload, user, *, reject):
+        await self._visible(session, row, user, permission=PERM_REVIEW, allow_owner=False)
+        self._check_version(row, payload.version_no)
+        now = utc_now()
+        row.review_note = (payload.note or "同意申领，转仓库审批").strip()
+        row.status_code = "rejected" if reject else "submitted"
+        if reject:
+            row.rejected_by = user.user_id
+            row.rejected_by_name_snapshot = self._name(user)
+            row.rejected_at = now
+        else:
+            row.reviewed_by = user.user_id
+            row.reviewed_by_name_snapshot = self._name(user)
+            row.reviewed_at = now
+        row.updated_at = now
+        row.updated_by = user.user_id
+        row.version_no += 1
+        session.add(row)
+        session.add(self._event(row, user, "review_reject" if reject else "review", "pending_review", row.status_code, row.review_note))
+        await self._notify_transition(session, row, user,
+            scene_key="inventory.requisition_rejected" if reject else "inventory.requisition_submitted",
+            event_suffix="review_rejected" if reject else "review_passed",
+            title=f"物资申领{'已驳回' if reject else '待仓库审批'}：{row.request_no}",
+            content=f"{row.review_label_snapshot}：{row.review_note}",
+            recipients=[row.applicant_user_id] if reject else None)
+        await self._sync_todos(session, row, user)
+        await session.commit()
+        return await self._serialize(session, row)
+
+    async def review_transfer_options(self, request_id, user):
+        from app.modules.inventory.warehouse.review_repository import repository as reviews
+        from app.modules.inventory.warehouse.review_service import service as review_service
+        review_service.require(user)
+        async with get_session_context() as session:
+            row = await repository.get(session, request_id)
+            warehouse = await reviews.managed(session, row.warehouse_id, user) if row else None
+            if row is None or warehouse is None or row.status_code != "pending_review":
+                raise AppException("申请不在前置审批阶段或无权转交", 404)
+            return {"users": [{**item, "id": str(item["id"])} for item in await review_service.reviewer_options_in_session(session, warehouse, user)]}
+
+    async def transfer_review(self, request_id, payload, user):
+        from app.modules.inventory.warehouse.review_repository import repository as reviews
+        from app.modules.inventory.warehouse.review_service import service as review_service, valid_reviewer
+        review_service.require(user)
+        async with get_session_context() as session:
+            row = await repository.get(session, request_id, for_update=True)
+            warehouse = await reviews.managed(session, row.warehouse_id, user) if row else None
+            if row is None or warehouse is None:
+                raise AppException("申请不存在或无权转交", 404)
+            self._check_version(row, payload.version_no)
+            if row.status_code != "pending_review":
+                raise AppException("只有待前置审批申请可以转交", 409)
+            if payload.reviewer_user_id == row.reviewer_user_id:
+                raise AppException("请选择其他前置审批人", 422)
+            options = {item["id"] for item in await review_service.reviewer_options_in_session(session, warehouse, user)}
+            if payload.reviewer_user_id not in options:
+                raise AppException("请选择有效且具有前置审批权限的科室账号", 422)
+            previous = row.reviewer_name_snapshot or str(row.reviewer_user_id)
+            row.reviewer_user_id = payload.reviewer_user_id
+            # SQL 查询前 flush，使新的指定关系参与统一数据范围校验；失败由事务回滚。
+            session.add(row)
+            await session.flush()
+            candidate = await valid_reviewer(session, row.reviewer_user_id, row)
+            account = await reviews.reviewer(session, candidate.user_id)
+            row.reviewer_name_snapshot = account.display_name if account and account.display_name else str(candidate.user_id)
+            row.updated_at = utc_now()
+            row.updated_by = user.user_id
+            row.version_no += 1
+            session.add(row)
+            session.add(self._event(row, user, "review_transfer", "pending_review", "pending_review",
+                f"从{previous}转交给{row.reviewer_name_snapshot}；原因：{payload.note}"))
+            await self._sync_todos(session, row, user)
+            await self._notify_transition(session, row, user, scene_key="inventory.requisition_submitted",
+                event_suffix="review_transferred", title=f"物资申领前置审批已转交：{row.request_no}", content=payload.note)
+            await session.commit()
+            return await self._serialize(session, row)
+
     async def withdraw(self, request_id: UUID, payload: RequisitionVersion, user: AuthenticatedUser) -> dict:
         async with get_session_context() as session:
             row = await repository.get(session, request_id, for_update=True)
             if row is None or row.applicant_user_id != user.user_id:
                 raise AppException("物资领用申请不存在", status_code=status.HTTP_404_NOT_FOUND)
             self._check_version(row, payload.version_no)
-            if row.status_code != "submitted":
+            if row.status_code not in {"pending_review", "submitted"}:
                 raise AppException("只有待审批申请可以撤回", status_code=status.HTTP_409_CONFLICT)
+            from_status = row.status_code
             now = utc_now()
             row.status_code = "withdrawn"
             row.withdrawn_at = now
@@ -488,7 +634,7 @@ class RequisitionService:
             row.updated_at = now
             row.version_no += 1
             session.add(row)
-            session.add(self._event(row, user, "withdraw", "submitted", "withdrawn", "申请人撤回"))
+            session.add(self._event(row, user, "withdraw", from_status, "withdrawn", "申请人撤回"))
             await self._sync_todos(session, row, user)
             await session.commit()
             return await self._serialize(session, row)

@@ -445,6 +445,9 @@ async def _grant_new_menus_by_permissions(session: AsyncSession, menu_ids: list[
 
     menus = list((await session.exec(select(SysMenu).where(SysMenu.id.in_(menu_ids)))).scalars().all())
     specs = {item.key: item for item in catalog.menus}
+    menus = [menu for menu in menus if getattr(specs.get(menu.menu_key), "auto_grant_on_create", True)]
+    if not menus:
+        return
     extra_permissions = {
         key for menu in menus for key in getattr(specs.get(menu.menu_key), "auto_grant_permissions_any", ())
     }

@@ -71,6 +71,11 @@ async def account_briefs(session, user_ids):
     return await repository.account_briefs(session, user_ids)
 
 
+async def active_named_accounts(session, *, tenant_id, org_id, names):
+    """供已验证组织权限的业务精确匹配账号；不返回手机号、密码等字段，不创建账号。"""
+    return await repository.active_named_accounts(session, tenant_id=tenant_id, org_id=org_id, names=names)
+
+
 async def ensure_person_login(session, *, person, mobile, selected_user_id, full_name,
                               org_id, actor, permission, role_nos):
     """调用方先校验业务写权限、账号维护权限及目标组织范围；不单独提交。"""

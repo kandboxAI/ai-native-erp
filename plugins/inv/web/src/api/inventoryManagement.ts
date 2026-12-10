@@ -9,6 +9,26 @@
  * - 字段名与数据库字段一致（snake_case）；数量、金额以字符串返回（Decimal），数量展示保留字符串精度。
  */
 import { http } from "@/utils/http";
+
+type WarehouseReviewerOption = {
+  id: string;
+  display_name: string;
+  department_name: string | null;
+  is_selectable: boolean;
+};
+
+export type WarehouseReviewConfig = {
+  warehouse_id: string;
+  warehouse_name: string;
+  expected_updated_at: string;
+  is_requisition_review_required: boolean;
+  types: Array<{ key: string; label: string; users: WarehouseReviewerOption[] }>;
+  assignments: Array<{ applicant_type_key: string; reviewer_user_id: string }>;
+};
+export const getWarehouseReviewConfig = (id: string) =>
+  http.request<{ code: number; message: string; data: WarehouseReviewConfig }>("get", `/api/inventory_warehouse/${id}/requisition-review`);
+export const saveWarehouseReviewConfig = (id: string, data: Pick<WarehouseReviewConfig, "expected_updated_at" | "is_requisition_review_required" | "assignments">) =>
+  http.request<{ code: number; message: string; data: WarehouseReviewConfig }>("put", `/api/inventory_warehouse/${id}/requisition-review`, { data });
 import { formatQuantity as formatQuantityDisplay } from "@/utils/quantity";
 
 export type ApiResponse<T> = { code: number; message: string; data: T };

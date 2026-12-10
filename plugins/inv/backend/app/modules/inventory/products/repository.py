@@ -131,13 +131,19 @@ async def _normalize_item(session: AsyncSession, data: dict[str, Any], current_u
     if entity is None and not data.get("item_no"):
         data["item_no"] = new_item_no()
     if data.get("category_id") is not None:
-        exists = (
+        category_name = (
             await session.exec(
-                select(MdItemCategory.id).where(MdItemCategory.id == data["category_id"], MdItemCategory.deleted_at.is_(None))
+                select(MdItemCategory.category_name).where(MdItemCategory.id == data["category_id"], MdItemCategory.deleted_at.is_(None))
             )
         ).first()
-        if exists is None:
+        if category_name is None:
             raise AppException("物料分类不存在", status_code=status.HTTP_400_BAD_REQUEST)
+        if entity is None and data.get("unit_weight_kg") is None:
+            from ..item_policy import required_unit_weights
+            if data.get("unit_code") in required_unit_weights(current_user).get(category_name, set()):
+                raise AppException("请填写每个基本单位的物料重量", status_code=422)
+    if entity is not None and "unit_weight_kg" not in data and data.get("unit_code", entity.unit_code) != entity.unit_code:
+        data["unit_weight_kg"] = None
     if data.get("default_supplier_id") is not None:
         exists = (
             await session.exec(
@@ -183,7 +189,7 @@ class ItemRepository(SqlModelCrudRepository):
     async def warehouse_category_options(
         self, session: AsyncSession, current_user: AuthenticatedUser, *,
         permission_key: str, category_name: str, warehouse_no: str | None = None,
-        item_ids: set[UUID] | None = None,
+        item_ids: set[UUID] | None = None, require_warehouse_relation: bool = True,
     ) -> list[ItemOption]:
         """严格交集：可访问仓库已有余额/未删除设置关系，且分类匹配的启用物料。
 
@@ -212,8 +218,12 @@ class ItemRepository(SqlModelCrudRepository):
             MdItem.is_active.is_(True),
             MdItemCategory.category_name == category_name,
             MdItemCategory.deleted_at.is_(None),
-            or_(has_balance, has_setting),
         ).order_by(MdItem.item_name, MdItem.item_no)
+        if require_warehouse_relation:
+            statement = statement.where(or_(has_balance, has_setting))
+        else:
+            from .warehouse_repository import material_catalog_scope_conditions
+            statement = statement.where(*material_catalog_scope_conditions(MdItem, current_user, permission_key))
         if item_ids is not None:
             statement = statement.where(MdItem.id.in_(item_ids))
         else:
@@ -223,6 +233,7 @@ class ItemRepository(SqlModelCrudRepository):
             id=row.id, item_no=row.item_no, item_name=row.item_name,
             category_id=row.category_id, category_name=category_name,
             specification=row.specification, unit_code=row.unit_code,
+            unit_weight_kg=row.unit_weight_kg,
             unit_price=row.unit_price, is_lot_controlled=row.is_lot_controlled,
             is_asset_managed=row.is_asset_managed, default_asset_type_code=row.default_asset_type_code,
             default_asset_management_mode_code="individual" if row.is_asset_managed else None,
@@ -489,6 +500,7 @@ item_repository = ItemRepository(
         "specification",
         "unit_code",
         "sub_unit_code",
+        "unit_weight_kg",
         "unit_price",
         "default_supplier_id",
         "is_asset_managed",

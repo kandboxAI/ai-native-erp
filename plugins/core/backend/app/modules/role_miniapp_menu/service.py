@@ -24,10 +24,10 @@ from .schemas import (
 BUILTIN_ADMIN_MESSAGE = "内置管理员可见全部小程序菜单，不能减少"
 
 
-async def grant_for_permission(session, menu_id, permission_key):
+async def grant_for_permission(session, menu_id, permission_key, *, remove_unmatched=False):
     """租户开通/显式补齐菜单授权；复用角色已有业务权限。"""
     from .repository import grant_for_permission as grant
-    await grant(session, menu_id, permission_key)
+    await grant(session, menu_id, permission_key, remove_unmatched=remove_unmatched)
 
 
 async def ensure_default_grants(session, menu_id, role_nos):

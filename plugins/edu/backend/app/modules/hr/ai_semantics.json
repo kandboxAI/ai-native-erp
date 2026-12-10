@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "resources": {
+    "hr_employee": {
+      "label": "员工",
+      "description": "员工类型、在职状态、最高学历、聘任职称等脱敏信息；不提供姓名、工号和入离职日期",
+      "aliases": [
+        "职工",
+        "教职工",
+        "学历结构",
+        "职称结构"
+      ],
+      "relations": [],
+      "field_aliases": {},
+      "domain": "hr"
+    },
+    "hr_position_assignment": {
+      "label": "任职",
+      "description": "员工在部门、岗位、职务上的任职记录，区分主岗和兼岗，带有效期",
+      "aliases": [
+        "岗位任职",
+        "部门人员"
+      ],
+      "relations": [
+        {
+          "field": "employee_id",
+          "target": "hr_employee",
+          "cardinality": "many_to_one"
+        },
+        {
+          "field": "department_id",
+          "target": "sys_department",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "field_aliases": {},
+      "domain": "hr"
+    }
+  },
+  "metrics": {}
+}

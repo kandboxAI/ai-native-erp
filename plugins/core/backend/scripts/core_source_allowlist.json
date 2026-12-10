@@ -3,7 +3,9 @@
   "web_shared_entries": [
     "web/src/components/ActionButton/index.vue",
     "web/src/components/ListPagination/index.vue",
-    "web/src/utils/quantity.ts"
+    "web/src/utils/quantity.ts",
+    "web/src/utils/knowledgeCitation.ts",
+    "web/src/components/KnowledgeMarkdownEditor/index.vue"
   ],
   "backend_tests": [
     "backend/tests/test_auth_sessions.py",

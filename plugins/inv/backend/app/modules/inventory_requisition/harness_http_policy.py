@@ -40,6 +40,7 @@ def project_requisition(_body, data):
 
 
 READ_ROUTES = {
+    ("GET", "/api/inventory_requisition/review-list"): (project_requisition, "inventory_requisition:review"),
     ("GET", "/api/inventory_requisition/detail/{request_id}"): (project_requisition, None),
     ("GET", "/api/inventory_requisition/my"): (project_requisition, "inventory_requisition:create"),
     ("GET", "/api/inventory_requisition/list"): (project_requisition, "inventory_requisition:list"),
