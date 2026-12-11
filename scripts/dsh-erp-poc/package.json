@@ -1,0 +1,11 @@
+{
+  "name": "dsh-erp-poc",
+  "version": "0.1.1",
+  "private": true,
+  "description": "Local DSH bundle for the ERP management panel and tools",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

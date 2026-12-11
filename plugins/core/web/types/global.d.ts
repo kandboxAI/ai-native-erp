@@ -110,6 +110,7 @@ declare global {
     VITE_CDN: boolean;
     VITE_HIDE_HOME: string;
     VITE_COMPRESSION: ViteCompression;
+    VITE_DSH_EMBED_ORIGIN?: string;
     VITE_AGENT_RUNTIME_API_BASE_URL?: string;
     VITE_AGENT_RUNTIME_MOCK?: string;
     VITE_AGENT_RUNTIME_WIDGET_ASSET_BASE_URL?: string;

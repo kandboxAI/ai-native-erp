@@ -18,6 +18,7 @@ function loadAuth({
   sessionValues = new Map()
 } = {}) {
   let contextResets = 0;
+  const dshCredentials = [];
   const cookieValues = new Map();
   const cookieOptions = new Map();
   const cookies = {
@@ -72,6 +73,10 @@ function loadAuth({
           return cookies;
         case "@/store/modules/user":
           return { useUserStoreHook: () => userStore };
+        case "@/utils/dshErpBridge":
+          return {
+            publishDshErpCredential: token => dshCredentials.push(token)
+          };
         case "@pureadmin/utils":
           return {
             storageLocal: () => storage,
@@ -85,6 +90,7 @@ function loadAuth({
   });
   return {
     auth: exports,
+    dshCredentials,
     contextResetCount: () => contextResets,
     cookieValues,
     cookieOptions,
@@ -118,6 +124,14 @@ test("login keeps its cookie and multi-tab behavior", () => {
   auth.removeToken();
   assert.equal(cookieValues.size, 0);
   assert.equal(userValues.has(auth.asyncRoutesKey), false);
+});
+
+test("DSH receives the access token on login and refresh, then a revocation", () => {
+  const { auth, dshCredentials } = loadAuth();
+  auth.setToken(login("new-login"));
+  auth.setToken(login("rotated"));
+  auth.removeToken();
+  assert.deepEqual(dshCredentials, ["new-login", "rotated", null]);
 });
 
 test("temporary desktop login survives reload but not a new client window", () => {

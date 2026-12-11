@@ -2,6 +2,7 @@ import App from "./App.vue";
 import router from "./router";
 import { installDesktopNavigation } from "@/utils/desktopNavigation";
 import { installDesktopSession } from "@/utils/desktopSession";
+import { installDshErpBridge } from "@/utils/dshErpBridge";
 import { installAcademicFinanceFeedback } from "@/utils/academicFinanceFeedback";
 import { getToken } from "@/utils/auth";
 import { configureListState } from "@/utils/listState";
@@ -79,6 +80,18 @@ app.use(VueTippy);
 
 getPlatformConfig(app).then(async config => {
   setupStore(app);
+  const disposeDshErpBridge = installDshErpBridge(
+    router,
+    import.meta.env.VITE_DSH_EMBED_ORIGIN,
+    () => {
+      const token = getToken();
+      return token &&
+        Math.min(token.expires, token.sessionExpires ?? token.expires) > Date.now()
+        ? token.accessToken
+        : null;
+    }
+  );
+  import.meta.hot?.dispose(disposeDshErpBridge);
   app.use(router);
   await router.isReady();
   installDesktopNavigation(router);

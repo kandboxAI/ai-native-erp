@@ -214,46 +214,26 @@ function handleAsyncRoutes(routeList) {
   addPathMatch();
 }
 
-/** 初始化路由（`new Promise` 写法防止在异步请求中造成无限循环）*/
+/** 初始化当前账号的授权路由。菜单请求失败时仍注册静态页签和 404。 */
 async function initRouter() {
-  // 菜单与页面操作权限都使用当前租户的服务端授权；不沿用旧登录缓存。
-  // 请求失败时 store 已清空操作权限，菜单仍按现有降级流程处理。
-  await useUserStoreHook()
-    .refreshCurrentUser()
-    .catch(() => undefined);
-  if (getConfig()?.CachingAsyncRoutes) {
-    // 开启动态路由缓存本地localStorage
-    const key = asyncRoutesKey;
-    const asyncRouteList = storageLocal().getItem(key) as any;
-    if (asyncRouteList && asyncRouteList?.length > 0) {
-      return new Promise(resolve => {
-        handleAsyncRoutes(asyncRouteList);
-        resolve(router);
-      });
-    } else {
-      return new Promise(resolve => {
-        getAsyncRoutes().then(({ code, data }) => {
-          if (code === 0) {
-            handleAsyncRoutes(cloneDeep(data));
-            storageLocal().setItem(key, data);
-            resolve(router);
-          } else {
-            resolve(router);
-          }
-        });
-      });
+  // 菜单和页面操作权限均从当前租户的服务端授权读取。
+  await useUserStoreHook().refreshCurrentUser().catch(() => undefined);
+  const cacheEnabled = getConfig()?.CachingAsyncRoutes;
+  if (cacheEnabled) {
+    const cached = storageLocal().getItem<RouteRecordRaw[]>(asyncRoutesKey);
+    if (cached?.length) {
+      handleAsyncRoutes(cached);
+      return router;
     }
-  } else {
-    return new Promise(resolve => {
-      getAsyncRoutes()
-        .then(({ code, data }) => {
-          handleAsyncRoutes(code === 0 ? cloneDeep(data) : []);
-        })
-        // 菜单接口失败时仍要初始化静态路由的固定页签（首页、工作台）
-        .catch(() => handleAsyncRoutes([]))
-        .finally(() => resolve(router));
-    });
   }
+  const response = await getAsyncRoutes().catch(() => undefined);
+  if (response?.code === 0) {
+    handleAsyncRoutes(cloneDeep(response.data));
+    if (cacheEnabled) storageLocal().setItem(asyncRoutesKey, response.data);
+  } else {
+    handleAsyncRoutes([]);
+  }
+  return router;
 }
 
 /**

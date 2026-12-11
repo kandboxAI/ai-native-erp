@@ -12,7 +12,6 @@ import {
   isUrl,
   openLink,
   cloneDeep,
-  isAllEmpty,
   storageLocal
 } from "@pureadmin/utils";
 import {
@@ -122,7 +121,7 @@ const whiteList = ["/login"];
 
 const { VITE_HIDE_HOME } = import.meta.env;
 
-router.beforeEach((to: ToRouteType, _from) => {
+router.beforeEach(async (to: ToRouteType, _from) => {
   to.meta.loaded = loadedPaths.has(to.path);
 
   if (!to.meta.loaded) {
@@ -153,6 +152,11 @@ router.beforeEach((to: ToRouteType, _from) => {
   }
   const authenticated = isLoginSessionActive();
   if (authenticated && userInfo) {
+    if (!_from.name && to.path !== "/login" && !router.hasRoute("PageNotFound")) {
+      // 首次导航完成前注册当前账号的授权菜单，避免宿主提前发起跳转。
+      await initRouter();
+      return to.fullPath;
+    }
     // 动态菜单未注册的已知业务地址属于无权访问；未知地址仍进入 404。
     if (to.name === "PageNotFound" && isBusinessRoutePath(to.path)) {
       return { path: "/access-denied" };
@@ -168,28 +172,12 @@ router.beforeEach((to: ToRouteType, _from) => {
     if (VITE_HIDE_HOME === "true" && to.fullPath === "/welcome") {
       return { path: "/error/404" };
     }
-    if (_from?.name) {
-      // name为超链接
-      if (externalLink) {
-        openLink(to?.name as string);
-        NProgress.done();
-        return false;
-      } else {
-        return toCorrectRoute();
-      }
-    } else {
-      // 刷新
-      if (
-        usePermissionStoreHook().wholeMenus.length === 0 &&
-        to.path !== "/login"
-      ) {
-        initRouter().then((router: Router) => {
-          // 确保动态路由完全加入路由列表并且不影响静态路由（注意：动态路由刷新时router.beforeEach可能会触发两次，第一次触发动态路由还未完全添加，第二次动态路由才完全添加到路由列表，如果需要在router.beforeEach做一些判断可以在to.name存在的条件下去判断，这样就只会触发一次）
-          if (isAllEmpty(to.name)) router.push(to.fullPath);
-        });
-      }
-      return toCorrectRoute();
+    if (_from.name && externalLink) {
+      openLink(to?.name as string);
+      NProgress.done();
+      return false;
     }
+    return toCorrectRoute();
   } else {
     if (to.path !== "/login") {
       if (whiteList.indexOf(to.path) !== -1) {

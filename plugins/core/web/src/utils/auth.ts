@@ -2,6 +2,7 @@ import Cookies from "js-cookie";
 import { store } from "@/store";
 import { useAiPageContextStore } from "@/store/modules/aiPageContext";
 import { useUserStoreHook } from "@/store/modules/user";
+import { publishDshErpCredential } from "@/utils/dshErpBridge";
 import { storageLocal, isString, isIncludeAllChildren } from "@pureadmin/utils";
 
 export interface DataInfo<T> {
@@ -166,6 +167,11 @@ export function setToken(data: DataInfo<Date>) {
       permissions
     });
   }
+  publishDshErpCredential(
+    accessToken && Math.min(expires, sessionExpires) > Date.now()
+      ? accessToken
+      : null
+  );
 }
 
 /** 删除`token`以及key值为`user-info`的localStorage信息 */
@@ -178,6 +184,7 @@ export function removeToken() {
   window.sessionStorage.removeItem(TokenKey);
   storageLocal().removeItem(userKey);
   clearAsyncRoutesCache();
+  publishDshErpCredential(null);
 }
 
 /** 格式化token（jwt格式） */

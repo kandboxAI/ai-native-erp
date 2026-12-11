@@ -8,7 +8,7 @@
     "build": "vite build",
     "typecheck": "vue-tsc --noEmit --skipLibCheck",
     "preview": "vite preview",
-    "test:auth": "node --test tests/auth-cookie.test.mjs tests/desktop-session.test.mjs tests/http-session.test.mjs tests/user-api-auth.test.mjs tests/authorization-refresh.test.mjs",
+    "test:auth": "node --test tests/auth-cookie.test.mjs tests/desktop-session.test.mjs tests/http-session.test.mjs tests/user-api-auth.test.mjs tests/authorization-refresh.test.mjs tests/dsh-erp-bridge.test.mjs",
     "test:routes": "node --test tests/core-export-routes.test.mjs"
   },
   "keywords": [

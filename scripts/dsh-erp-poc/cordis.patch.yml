@@ -1,0 +1,12 @@
+- insert:
+    - id: erp-web-panel
+      name: '@deepseek-ai/dsh-client-ui-erp-web'
+      config:
+        url: !!js process.env.ERP_DEV_URL || 'http://127.0.0.1:8848/'
+        openOnStartup: true
+    - id: erp-api
+      name: '@deepseek-ai/dsh-tool-erp'
+      config:
+        baseUrl: !!js process.env.ERP_API_URL || 'http://127.0.0.1:8000/'
+    - id: erp-navigation-guidance
+      name: './navigation-guidance.mjs'
