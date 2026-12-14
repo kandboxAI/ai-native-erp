@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     debug: bool = True
     api_prefix: str = "/api"
     # 页面自助接入：主密钥仅在服务器保存；来源白名单防止管理员表单成为任意网络代理。
+    person_identity_encryption_key: SecretStr | None = None
     knowledge_credential_encryption_key: SecretStr | None = None
     knowledge_engine_allowed_origins: list[str] = Field(default_factory=list)
     database_url: str

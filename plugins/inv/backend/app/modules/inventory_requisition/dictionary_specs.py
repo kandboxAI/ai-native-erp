@@ -7,3 +7,5 @@ DICTIONARIES[0]["items"] += [("pending_receipt", "待签收"), ("receipt_excepti
 DICTIONARIES[1]["items"] += [("receive", "确认收货"), ("receipt_exception", "收货异常"), ("resolve_exception", "异常处理")]
 DICTIONARIES.append({"dict_code": "inv_requisition_receipt_exception_type", "dict_name": "领用收货异常类型", "scope": "global", "items": [("shortage", "少发"), ("wrong_item", "错发"), ("damaged", "破损"), ("not_received", "未收到")]})
 DICT_ITEMS = {}
+DICTIONARIES[0]["items"].append(("pending_review", "待前置审批"))
+DICTIONARIES[1]["items"] += [("review", "前置审批通过"), ("review_reject", "前置审批驳回"), ("review_transfer", "转交前置审批")]

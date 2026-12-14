@@ -1,0 +1,21 @@
+button.interview-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10rpx;
+  min-height: 64rpx;
+  padding: 12rpx 20rpx;
+  box-sizing: border-box;
+  border: 1px solid #dce5f1;
+  border-radius: 12rpx;
+  background: #fff;
+  color: #1768c3;
+  font-size: 24rpx;
+  line-height: 1.35;
+}
+button.interview-secondary::after {
+  border: 0;
+}
+button.interview-secondary[disabled] {
+  opacity: 0.5;
+}

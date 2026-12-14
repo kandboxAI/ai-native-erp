@@ -28,10 +28,13 @@ const choices = computed(() => {
       seen.add(parent.id);
       parent = parent.parent_id ? byId.get(parent.parent_id) : undefined;
     }
+    const unavailableHint = row.id === scope.value?.owner_org_id
+      ? "本组织无需额外开放，请移除"
+      : "已失效或不在当前可选范围，请移除";
     return {
       ...row,
       label:
-        labels.join(" / ") + (row.is_available ? "" : "（已失效，请移除）"),
+        labels.join(" / ") + (row.is_available ? "" : `（${unavailableHint}）`),
     };
   });
 });

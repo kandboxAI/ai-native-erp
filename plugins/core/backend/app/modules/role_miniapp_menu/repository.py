@@ -133,8 +133,9 @@ async def ensure_default_grants(session, menu_id, role_nos):
     await session.flush()
 
 
-async def grant_for_permission(session, menu_id, permission_key):
-    """配置时按已有有效权限补齐菜单绑定，不增加业务权限、不删除已有绑定。"""
+async def grant_for_permission(session, menu_id, permission_key, *, remove_unmatched=False):
+    """按有效权限补齐菜单。显式收紧时清理当前菜单不匹配的绑定，保留内置管理员。"""
+    from app.auth.data_scope import DATA_SCOPE_ALL
     from app.modules.permission.models import SysPermission
     from app.modules.role_permission.models import SysRolePermission
     role_ids = (await session.execute(select(SysRole.id).join(
@@ -143,6 +144,15 @@ async def grant_for_permission(session, menu_id, permission_key):
         SysRole.is_active.is_(True), SysRole.deleted_at.is_(None),
         SysPermission.permission_key == permission_key, SysPermission.is_active.is_(True),
         SysPermission.deleted_at.is_(None)))).scalars().all()
+    if remove_unmatched:
+        protected_roles = select(SysRole.id).where(
+            SysRole.is_builtin.is_(True), SysRole.data_scope_code == DATA_SCOPE_ALL,
+        )
+        await session.execute(delete(SysRoleMiniappMenu).where(
+            SysRoleMiniappMenu.miniapp_menu_id == menu_id,
+            SysRoleMiniappMenu.role_id.not_in(role_ids),
+            SysRoleMiniappMenu.role_id.not_in(protected_roles),
+        ).execution_options(synchronize_session=False))
     for role_id in role_ids:
         if menu_id not in await repository.menu_ids_for_role(session, role_id):
             session.add(SysRoleMiniappMenu(role_id=role_id, miniapp_menu_id=menu_id))

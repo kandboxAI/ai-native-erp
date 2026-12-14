@@ -17,6 +17,8 @@ from .requisition_scope_repository import SCOPE_PERMISSION
 from .access_service import service as access_service
 from .access_repository import AUTHORIZE
 from .schemas import WarehouseAccessSave
+from .schemas import WarehouseReviewSave
+from .review_service import service as review_service
 
 warehouse_router = build_crud_router(
     module_name="inventory_warehouse",
@@ -85,3 +87,15 @@ async def management_access_detail(warehouse_id: UUID,
 async def management_access_save(warehouse_id: UUID, payload: WarehouseAccessSave,
     current_user: AuthenticatedUser = Depends(require_permissions([AUTHORIZE]))):
     return success_response(await access_service.save(warehouse_id, payload, current_user))
+
+
+@warehouse_router.get("/{warehouse_id}/requisition-review")
+async def requisition_review_detail(warehouse_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_permissions([AUTHORIZE]))):
+    return success_response(await review_service.detail(warehouse_id, current_user))
+
+
+@warehouse_router.put("/{warehouse_id}/requisition-review")
+async def requisition_review_save(warehouse_id: UUID, payload: WarehouseReviewSave,
+    current_user: AuthenticatedUser = Depends(require_permissions([AUTHORIZE]))):
+    return success_response(await review_service.save(warehouse_id, payload, current_user))

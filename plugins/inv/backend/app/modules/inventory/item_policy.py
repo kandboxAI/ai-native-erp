@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from sqlmodel.ext.asyncio.session import AsyncSession
+from app.auth.schemas import AuthenticatedUser
 
 GENERAL_WAREHOUSE_SCOPE = "general_warehouse"
 CANTEEN_WAREHOUSE_SCOPE = "canteen_warehouse"
@@ -21,6 +22,20 @@ RestrictedItemProvider = Callable[
 
 _providers: list[RestrictedItemProvider] = []
 _candidate_providers: list[RestrictedItemProvider] = []
+_unit_weight_providers: list[Callable[[AuthenticatedUser], dict[str, frozenset[str]]]] = []
+
+
+def register_unit_weight_provider(provider: Callable[[AuthenticatedUser], dict[str, frozenset[str]]]) -> None:
+    if provider not in _unit_weight_providers:
+        _unit_weight_providers.append(provider)
+
+
+def required_unit_weights(user: AuthenticatedUser) -> dict[str, set[str]]:
+    requirements: dict[str, set[str]] = {}
+    for provider in _unit_weight_providers:
+        for category_name, unit_codes in provider(user).items():
+            requirements.setdefault(category_name, set()).update(unit_codes)
+    return requirements
 
 
 def register_restricted_item_provider(provider: RestrictedItemProvider) -> None:

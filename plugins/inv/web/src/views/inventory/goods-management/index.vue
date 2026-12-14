@@ -152,6 +152,8 @@
             >
               <template #actions="{ row }">
                 <el-button v-if="hasPerms('inventory_warehouse:authorize')" link type="primary"
+                  :disabled="!row.is_active" @click="reviewWarehouseId = row.id; reviewVisible = true">审批配置</el-button>
+                <el-button v-if="hasPerms('inventory_warehouse:authorize')" link type="primary"
                   :disabled="!row.is_active" @click="accessWarehouseId = row.id; accessVisible = true">管理账号</el-button>
                 <el-button
                   v-if="hasPerms('inventory_warehouse:requisition_scope')"
@@ -327,6 +329,7 @@
         :warehouse-id="scopeWarehouseId"
       />
       <WarehouseAccessDialog v-if="accessWarehouseId" v-model="accessVisible" :warehouse-id="accessWarehouseId" />
+      <WarehouseReviewDialog v-if="reviewWarehouseId" v-model="reviewVisible" :warehouse-id="reviewWarehouseId" />
       <el-dialog
         v-model="accountsVisible"
         :title="`收款账户 - ${accountSupplier?.supplier_name ?? ''}`"
@@ -482,6 +485,7 @@ import ItemTab from "./ItemTab.vue";
 import SimpleCrudTab, { type CrudApi } from "./SimpleCrudTab.vue";
 import WarehouseRequisitionScopeDialog from "./WarehouseRequisitionScopeDialog.vue";
 import WarehouseAccessDialog from "./WarehouseAccessDialog.vue";
+import WarehouseReviewDialog from "./WarehouseReviewDialog.vue";
 import { accessibleMaterialTabs, selectMaterialTab } from "./tabAccess";
 
 defineOptions({ name: "LogisticsMaterialProducts" });
@@ -521,6 +525,8 @@ const permissionsLoading = ref(true);
 const permissionError = ref("");
 const accessWarehouseId = ref("");
 const accessVisible = ref(false);
+const reviewWarehouseId = ref("");
+const reviewVisible = ref(false);
 const itemTabRef = ref<InstanceType<typeof ItemTab>>();
 const categoryImportVisible = ref(false);
 const orgOptions = ref<{ label: string; value: string }[]>([]);

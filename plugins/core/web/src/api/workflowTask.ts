@@ -22,6 +22,7 @@ export type PageResult<T> = {
 
 /** 待办（wf_task）；候选人来自 wf_task_candidate */
 export type WorkflowTaskRow = {
+  business_approval_url?: string | null;
   business_avatar_url?: string | null;
   id: string;
   instance_id: string;
@@ -123,6 +124,10 @@ export type WorkflowBusinessDetail = {
 export type WorkflowTaskDetail = WorkflowTaskRow & {
   comment: string | null;
   can_act: boolean;
+  can_approve?: boolean;
+  can_reject?: boolean;
+  approval_evidence?: { scene_code: string; title: string; confirmation: string; max_count: number; submit_label?: string | null } | null;
+  approval_evidence_items?: import("@/api/systemFile").FileItem[];
   business_detail?: WorkflowBusinessDetail;
   timeline?: WorkflowTimelineItem[];
 };
@@ -269,11 +274,11 @@ export const listWorkflowSupervision = (params: {
     { params }
   );
 
-export const completeWorkflowTask = (taskId: string, comment?: string) => {
+export const completeWorkflowTask = (taskId: string, comment?: string, attachmentIds?: string[]) => {
   return http.request<ApiResponse<Record<string, unknown>>>(
     "post",
     `/api/workflow_task/complete/${taskId}`,
-    { data: comment ? { comment } : {}, timeout: 120000 }
+    { data: { comment, attachment_ids: attachmentIds }, timeout: 120000 }
   );
 };
 

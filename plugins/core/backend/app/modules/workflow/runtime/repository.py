@@ -8,6 +8,8 @@ from uuid import UUID
 from sqlalchemy import String, cast, desc, exists, func, literal, or_, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.auth.user_org_access import user_can_access_org_condition
+from app.modules.user_profile.models import SysUser
 from app.framework.db.models import utc_now
 from app.modules.permission.models import SysPermission
 from app.modules.role.models import SysRole
@@ -198,6 +200,14 @@ class WorkflowRuntimeRepository:
             return [or_(WfTask.completed_by == user_id, acted)]
         return [or_(candidate & self.current_approver_condition(user_id), WfTask.completed_by == user_id, acted)]
 
+    async def todo_rows(self, session: AsyncSession, user_id: UUID, task_ids: list[UUID]):
+        if not task_ids:
+            return []
+        # 同页任务与实例一次联查；沿用候选人、未投票及当前审批资格条件。
+        stmt = select(WfTask, WfInstance).join(WfInstance, WfInstance.id == WfTask.instance_id).where(
+            WfTask.id.in_(task_ids), *self._user_task_conditions(user_id, TASK_PENDING))
+        return (await session.exec(stmt)).all()
+
     async def list_user_tasks(
         self,
         session: AsyncSession,
@@ -346,3 +356,32 @@ class WorkflowRuntimeRepository:
 
 
 runtime_repository = WorkflowRuntimeRepository()
+
+
+async def list_user_ids_with_role(session: AsyncSession, *, role_no: str, org_id: UUID | None) -> list[UUID]:
+    """按启用角色及组织范围选候选人，办理仍经过工作流权限校验。"""
+    try:
+        role_condition = SysRole.id == UUID(role_no)
+    except ValueError:
+        # 内置跨租户模板及旧流程使用角色编号，管理端新选择保存角色ID。
+        role_condition = SysRole.role_no == role_no
+    stmt = (
+        select(SysUser.id)
+        .join(SysUserRole, SysUserRole.user_id == SysUser.id)
+        .join(SysRole, SysRole.id == SysUserRole.role_id)
+        .where(
+            SysUser.is_active.is_(True), SysUser.deleted_at.is_(None), role_condition, SysRole.is_active.is_(True),
+            SysRole.deleted_at.is_(None),
+        )
+    )
+    if org_id is not None:
+        stmt = stmt.where(user_can_access_org_condition(org_id))
+    return list(dict.fromkeys((await session.exec(stmt)).scalars().all()))
+
+
+async def role_display_name(session, reference):
+    try:
+        condition = SysRole.id == UUID(reference)
+    except ValueError:
+        condition = SysRole.role_no == reference
+    return (await session.exec(select(SysRole.role_name).where(condition, SysRole.deleted_at.is_(None)))).scalars().first()

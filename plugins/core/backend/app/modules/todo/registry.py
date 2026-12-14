@@ -14,6 +14,7 @@ class TodoType:
     execute: Callable[..., Awaitable[dict]]
     sources: Callable[..., Awaitable[object]]
     create: Callable[..., Awaitable[object]] | None = None
+    prepare: Callable[..., Awaitable[None]] | None = None
 
 
 def registered_types(user=None) -> dict[str, TodoType]:

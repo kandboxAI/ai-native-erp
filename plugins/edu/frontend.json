@@ -1,0 +1,644 @@
+{
+  "format_version": 1,
+  "web_calendar_provider": "api/eduWorkbenchCalendar.ts",
+  "workflow_routes": {
+    "finance_reimbursement": "FinExpenseClaim",
+    "edu_safe_duty_review": "StuDutyEight",
+    "tkt_repair_order": "RepairOrderManagement",
+    "edu_warn_ticket": "RiskWarningAI",
+    "education_schedule_review": "EduTimetable",
+    "education_schedule_release": "EduTimetable",
+    "education_calendar_adjustment": "EduTimetableQuery"
+  },
+  "branding": {
+    "title": "教育管理",
+    "subtitle": "教育教学与校园管理平台",
+    "english_name": "EDUCATION MANAGEMENT",
+    "mark": "教",
+    "assistant_name": "校园助手",
+    "description": "统一校园业务入口，协同教育教学与日常管理。"
+  },
+  "web_view_roots": [
+    "admissions",
+    "daily",
+    "education",
+    "finance",
+    "logistics",
+    "logistics-management",
+    "personnel",
+    "risk-warning",
+    "students",
+    "training-room",
+    "head-teacher-supervision"
+  ],
+  "miniapp_pages": [
+    "pages/reimbursement/index",
+    "pages/reimbursement-form/index",
+    "pages/reimbursement-detail/index",
+    "pages/family-receipts/index",
+    "pages/attendance/index",
+    "pages/apply/index",
+    "pages/leave-detail/gate",
+    "pages/checkin/index",
+    "pages/rollcall/index",
+    "pages/leave-form/index",
+    "pages/leave-detail/index",
+    "pages/attendance-form/index",
+    "pages/feature/index",
+    "pages/hygiene/index",
+    "pages/stay/index",
+    "pages/patrol/index",
+    "pages/patrol-records/index",
+    "pages/patrol-record-detail/index",
+    "pages/phone/index",
+    "pages/phone-submit/index",
+    "pages/phone-records/index",
+    "pages/department-workspace/index",
+    "pages/timetable/index",
+    "pages/timetable-query/index",
+    "pages/lesson-resources/index",
+    "pages/lesson-resource-detail/index",
+    "pages/lesson-resource-progress/index",
+    "pages/schedule-change/index",
+    "pages/schedule-change-form/index",
+    "pages/schedule-change-detail/index",
+    "pages/holiday-homework/index",
+    "pages/holiday-homework-detail/index",
+    "pages/holiday-checkin/index",
+    "pages/student-works/index",
+    "pages/student-work-detail/index",
+    "pages/satisfaction/index",
+    "pages/taste-survey/index",
+    "pages/canteen-plate-count/index",
+    "pages/leadership-meal/index",
+    "pages/leadership-meal/form",
+    "pages/leadership-meal/detail",
+    "pages/grades/index",
+    "pages/grade-sheet-detail/index",
+    "pages/courseware/index",
+    "pages/courseware-detail/index",
+    "pages/class-log/index",
+    "pages/class-log-form/index",
+    "pages/class-log-recording/index",
+    "pages/class-log-detail/index",
+    "pages/class-log-transcript/index",
+    "pages/parent-feed/index",
+    "pages/parent-feed-detail/index",
+    "pages/safety-incident/index",
+    "pages/safety-incident-form/index",
+    "pages/safety-incident-detail/index",
+    "pages/eval-ledger/index",
+    "pages/dorm-check/index",
+    "pages/dorm-check-rooms/index",
+    "pages/dorm-check-submit/index",
+    "pages/league/index",
+    "pages/league-application/index",
+    "pages/duty-eight/index",
+    "pages/duty-eight-punch/index",
+    "pages/anonymous-report/index",
+    "pages/work-trace/index",
+    "pages/admissions-info/index",
+    "pages/repair/index",
+    "pages/repair-form/index",
+    "pages/repair-detail/index",
+    "pages/repair-handle/index",
+    "pages/admission-brochures/index",
+    "pages/fee-status/index",
+    "pages/homework/index",
+    "pages/homework-detail/index",
+    "pages/teaching-logs/index",
+    "pages/student-warning/index",
+    "pages/student-portrait/index",
+    "pages/student-portrait/detail",
+    "pages/student-digital-resume-demo/index",
+    "pages/insurance-record/index",
+    "pages/insurance-purchase-notice/index",
+    "pages/fee-collection/index",
+    "pages/teacher-leave/index",
+    "pages/payslip/index"
+  ],
+  "miniapp_service_provider": "miniprogram/services.ts",
+  "web_applications": [
+    {
+      "title": "招生管理",
+      "summary": "招生申请、招生老师与招生名额",
+      "icon": "ri:ticket-2-line",
+      "path": "/admissions/applicants",
+      "rootPath": "/admissions",
+      "tone": "blue"
+    },
+    {
+      "title": "教务管理",
+      "summary": "学期、教师、课程、场地与班级基础数据",
+      "icon": "ri:school-line",
+      "path": "/education/academic-terms",
+      "rootPath": "/education",
+      "tone": "cyan"
+    },
+    {
+      "title": "学生管理",
+      "summary": "学籍、班主任与考勤请假",
+      "icon": "ri:user-3-line",
+      "path": "/students/list",
+      "rootPath": "/students",
+      "tone": "violet"
+    },
+    {
+      "title": "财务监管",
+      "summary": "预算、收费、报销与资产",
+      "icon": "ri:funds-box-line",
+      "path": "/finance/dashboard",
+      "rootPath": "/finance",
+      "tone": "orange"
+    },
+    {
+      "title": "后勤管理",
+      "summary": "食堂、仓储、巡查与设备资产管理",
+      "icon": "ri:building-2-line",
+      "path": "/logistics-management",
+      "rootPath": "/logistics-management",
+      "tone": "rose"
+    }
+  ],
+  "web_sidebar": {
+    "anchors": [
+      "Admissions",
+      "Education",
+      "Students",
+      "LogisticsManagement",
+      "Finance",
+      "RiskWarning",
+      "HeadTeacherSupervision"
+    ],
+    "items": [
+      {
+        "title": "我的事务",
+        "showParent": true,
+        "children": [
+          "WorkflowApprovals",
+          "WorkflowCopies",
+          "EduMySchedule",
+          "EduMyTeacherPortrait",
+          "KnowledgeAuthorization",
+          "AiControlMine"
+        ],
+        "icon": "ri:dashboard-line"
+      },
+      {
+        "title": "招生管理",
+        "children": [
+          "AdmApplicants",
+          "AdmBrochures",
+          "AdmTeachers",
+          "AdmSettlement"
+        ],
+        "menu": "Admissions"
+      },
+      {
+        "title": "教务管理",
+        "children": [
+          {
+            "title": "基础资料",
+            "children": [
+              "EduAcademicYears",
+              "EduPrograms",
+              "EduCourses",
+              "EduInstructors",
+              "EduRooms",
+              "EduClasses",
+              "EduTimeSlots"
+            ],
+            "menu": "EduFoundation"
+          },
+          {
+            "title": "排课与调课",
+            "children": [
+              "EduCourseOfferings",
+              "EduTeacherScheduleProfiles",
+              "EduSchedulingRules",
+              "EduTimetable",
+              "EduTimetableQuery",
+              "EduScheduleChanges"
+            ],
+            "menu": "EduSchedulingPreparation"
+          },
+          {
+            "title": "课堂与作业",
+            "children": [
+              "EduTeachingLogs",
+              "EduHomeworkCollection",
+              "EduStudentWorks"
+            ],
+            "menu": "EduTeachingOperation"
+          },
+          {
+            "title": "教学检查",
+            "children": [
+              "EduLessonPlanCheck",
+              "EduTeachingChecks",
+              "EduTeachingCheckStatistics",
+              "EduInspectionMaterialTasks",
+              "EduInspectionMaterialsTemplates"
+            ],
+            "icon": "ri:clipboard-line"
+          },
+          {
+            "title": "教研与评价",
+            "children": [
+              "EduLessonEvaluations",
+              "EduTeachingQualityEvaluation",
+              "EduTeacherSatisfaction",
+              "EduTeachingAssessments",
+              "EduTeacherPortraitSummary"
+            ],
+            "menu": "EduTeachingEvaluation"
+          },
+          {
+            "title": "考试与成绩",
+            "children": [
+              "EduExamQuestionBank",
+              "EduExamQuestionReview",
+              "EduAiPaperGenerate",
+              "EduExamPaperManagement",
+              "EduExamSchedule",
+              "EduGradeSheets",
+              "EduExamGrades",
+              "EduExamGradeStatistics",
+              "EduExamPaperLogs",
+              "EduGradeExams"
+            ],
+            "menu": "EduExamSecurity"
+          },
+          {
+            "title": "教师事务",
+            "children": [
+              "EduTeacherLeaves",
+              "EduTeacherOffboarding"
+            ],
+            "menu": "EduTeacherAffairs"
+          },
+          {
+            "menu": "EduEmployment",
+            "title": "就业登记与统计",
+            "children": [
+              "EduEmploymentRegistration",
+              "EduEmploymentFollowups",
+              "EduEmploymentStatistics"
+            ]
+          },
+          {
+            "title": "教学资源",
+            "children": [
+              "EduCourseware",
+              "EduTrainingRoom",
+              "EduLessonResources"
+            ],
+            "menu": "EduTeachingResources"
+          },
+          "EduTeacherDuty"
+        ],
+        "menu": "Education"
+      },
+      {
+        "title": "学生管理",
+        "children": [
+          {
+            "title": "学生信息",
+            "children": [
+              "StuList",
+              "StuAcademicStatusApplications",
+              "StuGuardians",
+              "StuLeague",
+              "StuLeagueRecord"
+            ],
+            "menu": "StudentsRecords"
+          },
+          {
+            "title": "考勤与请假",
+            "icon": "ri:calendar-check-line",
+            "children": [
+              "StuAttendanceSessions",
+              "StuAttendanceAbsences",
+              "StuAttendanceReviews",
+              "StuLeaveApplications",
+              "StuLeaveGate"
+            ]
+          },
+          {
+            "title": "住宿管理",
+            "children": [
+              "StuDormitoryOverview",
+              "StuDormitoryRecords",
+              "StuDormitoryAdjustments",
+              "StuBoardingStay",
+              "StuDormitoryChecks",
+              "StuDormitoryAbsences",
+              "StuDormitoryWeekendDuty"
+            ],
+            "menu": "StudentsDormitory"
+          },
+          {
+            "title": "班级日常",
+            "icon": "ri:group-line",
+            "showParent": true,
+            "children": [
+              "StuClassTasks",
+              "StuPhoneHandover",
+              "StuPublicHygiene",
+              "StuDutyEight",
+              "EduFeeCollections"
+            ]
+          },
+          {
+            "title": "假期作业",
+            "menu": "StuHolidayHomework",
+            "icon": "ri:calendar-check-line",
+            "showParent": true,
+            "children": [
+              "StuHolidayAssignments",
+              "StuHolidayTracking"
+            ]
+          },
+          {
+            "title": "学生安全",
+            "icon": "ri:shield-check-line",
+            "children": [
+              "StuSafetyNotices",
+              "StuSafetyIncidents",
+              "StuStudentPatrol",
+              "StuHazardReports",
+              "StuAnonymousReport"
+            ]
+          },
+          {
+            "title": "班主任考核",
+            "children": [
+              "StuHomeroomEvalLedger",
+              "StuHomeroomEvalOverview",
+              "StuHomeroomEvalBase",
+              "StuHomeroomEvalPayroll"
+            ],
+            "menu": "StudentsHomeroomEval"
+          }
+        ],
+        "trailing": [
+          "HeadTeacherSupervisionMonitor"
+        ],
+        "menu": "Students",
+        "icon": "ri:graduation-cap-line",
+        "showParent": true
+      },
+      {
+        "title": "后勤管理",
+        "children": [
+          {
+            "title": "食堂管理",
+            "children": [
+              "CanteenProcurementPlan",
+              "CanteenRecipes",
+              "CanteenIngredients",
+              "LogisticsCanteenDishes",
+              "LogisticsCanteenSurveys",
+              "CanteenPlateCountReport",
+              "CanteenElectronicLedger"
+            ],
+            "menu": "LogisticsCanteen"
+          },
+          {
+            "title": "巡查管理",
+            "children": [
+              "LogisticsPatrolRecords"
+            ],
+            "menu": "LogisticsPatrolManagement"
+          },
+          "LogisticsLeadershipMealRecords"
+        ],
+        "menu": "LogisticsManagement"
+      },
+      {
+        "title": "物资资产",
+        "children": [
+          {
+            "title": "物料与供应商",
+            "children": [
+              "InventoryProducts",
+              "InventoryProductCategories",
+              "InventorySuppliers",
+              "InventorySupplierCategories"
+            ],
+            "icon": "ri:truck-line"
+          },
+          {
+            "title": "库存查询",
+            "children": [
+              "InventoryStockSummary",
+              "InventoryStockBalances",
+              "InventoryStockMovements",
+              "LogisticsWarehouseStockAlerts"
+            ],
+            "icon": "ri:search-eye-line"
+          },
+          {
+            "title": "出入库与调拨",
+            "children": [
+              "InventoryInbound",
+              "InventoryOutbound",
+              "InventoryTransfer",
+              "InventoryBorrow",
+              "InventoryDamage"
+            ],
+            "icon": "ri:arrow-left-right-line"
+          },
+          {
+            "title": "申领与发放",
+            "children": [
+              "LogisticsWarehouseRequisitionApply",
+              "LogisticsWarehouseRequisitions"
+            ],
+            "icon": "ri:inbox-unarchive-line"
+          },
+          {
+            "title": "仓储配置",
+            "children": [
+              "InventoryWarehouses",
+              "InventoryStockSettings"
+            ],
+            "icon": "ri:settings-3-line"
+          },
+          {
+            "title": "教材物资",
+            "children": [
+              "EduAcademicMaterialApply",
+              "EduAcademicMaterialStock",
+              "EduAcademicMaterialInbound",
+              "EduAcademicMaterialApproval",
+              "EduAcademicMaterialMovements"
+            ],
+            "icon": "ri:book-open-line"
+          },
+          {
+            "title": "设备与资产",
+            "children": [
+              "AssetManagementLedger",
+              "AssetHandovers",
+              "RepairOrderManagement",
+              "AssetDisposalManagement",
+              "StudentExitAssetChecks"
+            ],
+            "menu": "LogisticsEquipmentAssets"
+          },
+          {
+            "title": "采购办理",
+            "children": [
+              "FinMaterialRequest",
+              "FinPurchaseOrder",
+              "FinPurchaseReceipt"
+            ],
+            "icon": "ri:shopping-cart-2-line"
+          }
+        ],
+        "icon": "ri:archive-line"
+      },
+      {
+        "title": "财务监管",
+        "children": [
+          {
+            "title": "学费管理",
+            "menu": "EducationFee",
+            "showParent": true,
+            "icon": "ri:file-excel-2-line",
+            "children": [
+              "EduFeeLedgerBills",
+              "EduFeeLedgerReceipts",
+              "EduFeeLedgerOverview",
+              "EduFeeLedgerStatistics"
+            ]
+          },
+          {
+            "title": "工资管理",
+            "menu": "FinPayroll",
+            "showParent": true,
+            "icon": "ri:wallet-3-line",
+            "children": [
+              "FinSalaryCalc",
+              "FinTeacherWorkload",
+              "FinMyPayslips"
+            ]
+          },
+          {
+            "title": "预算与收支留痕",
+            "children": [
+              "FinCostCenter",
+              "FinBudget",
+              "FinJournalEntry",
+              "FinPaymentEntry",
+              "FinGlEntry"
+            ],
+            "menu": "FinanceBudgetLedger"
+          },
+          {
+            "title": "报销",
+            "children": [
+              "FinExpenseClaim",
+              "FinEmployeeAdvance",
+              "FinExpenseClaimType"
+            ],
+            "menu": "FinanceExpense"
+          },
+          {
+            "title": "采购与销售单据",
+            "children": [
+              "FinSupplier",
+              "FinPurchaseInvoice"
+            ],
+            "icon": "ri:bill-line"
+          },
+          {
+            "title": "固定资产",
+            "children": [
+              "FinAsset",
+              "FinAssetMovement",
+              "FinAssetDepreciationSchedule",
+              "FinAssetRepair",
+              "FinAssetCategory",
+              "FinLocation"
+            ],
+            "menu": "FinanceFixedAssets"
+          },
+          "FinDashboard"
+        ],
+        "menu": "Finance"
+      },
+      {
+        "title": "系统管理",
+        "children": [
+          "LocationRoot",
+          {
+            "title": "用户与授权",
+            "showParent": true,
+            "children": [
+              "SystemUser",
+              "SystemDept",
+              "SystemPosition",
+              "SystemRole",
+              "PermissionManagement"
+            ],
+            "icon": "ri:user-settings-line"
+          },
+          {
+            "title": "平台配置",
+            "children": [
+              "SystemMenu",
+              "MiniappMenuManagement",
+              "PluginManagement",
+              "DictionaryTypes",
+              "DictionaryItems",
+              "KnowledgeConnections"
+            ],
+            "icon": "ri:apps-2-line"
+          },
+          {
+            "title": "风险预警中心",
+            "menu": "RiskWarning",
+            "icon": "ri:alarm-warning-line",
+            "showParent": true,
+            "children": [
+              "RiskWarningCenter",
+              "RiskWarningAI",
+              "RiskWarningSafety",
+              "RiskWarningRules"
+            ]
+          },
+          {
+            "title": "流程与通知",
+            "children": [
+              "WorkflowDefinition",
+              "NoticeAnnouncement",
+              "NotificationScenes",
+              "NotificationHistory",
+              "NotificationReceipts"
+            ],
+            "icon": "ri:flow-chart"
+          },
+          {
+            "title": "监控与审计",
+            "children": [
+              "OnlineUser",
+              "LoginLog",
+              "OperationLog",
+              "SystemLog",
+              "SensitiveDataAudit",
+              "NotificationDeliveryLogs",
+              "NotificationEventLogs"
+            ],
+            "icon": "ri:file-search-line"
+          },
+          "AiControlQueue"
+        ],
+        "menu": "SystemManagement",
+        "icon": "ri:settings-3-line",
+        "showParent": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,126 @@
+"""独立Excel学费台账：不引用或改写原AR账单、收款、收费安排。独立资金生命周期。"""
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+from sqlalchemy import DateTime, Index, Numeric, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlmodel import SQLModel, Field
+from app.framework.db.models import id_field, org_field, created_at_field, updated_at_field, audit_user_field, deleted_at_field, flex_form_field
+
+class EduFeeLedgerStudent(SQLModel, table=True):
+    __tablename__ = 'edu_fee_ledger_student'
+    __table_args__ = (Index('uk_edu_fee_ledger_student_org_id_identity_no_hash', 'org_id', 'identity_no_hash', unique=True), {'comment': '独立学费学生：一行为财务台账中一个证件身份，不要求在读学籍'})
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete='RESTRICT')
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field('创建人', ondelete='RESTRICT')
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field('修改人', ondelete='RESTRICT')
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field('删除人', ondelete='RESTRICT')
+    flex_form: dict[str, Any] = flex_form_field()
+    name_snapshot: str = Field(max_length=128, nullable=False, sa_column_kwargs={'comment': '首次建档姓名；敏感个人信息'})
+    identity_no_hash: str = Field(max_length=64, nullable=False, sa_column_kwargs={'comment': '规范化证件号SHA256摘要；精确匹配，不保存原号'})
+    identity_no_masked: str = Field(max_length=64, nullable=False, sa_column_kwargs={'comment': '脱敏证件号；敏感个人信息'})
+
+class EduFeeLedgerBatch(SQLModel, table=True):
+    __tablename__ = 'edu_fee_ledger_batch'
+    __table_args__ = ({'comment': '独立学费导入批次：一行为账单或新增收款的一次导入'},)
+    status_code: str = Field(default='active', max_length=32, nullable=False, sa_column_kwargs={'server_default': 'active', 'comment':'单据状态；字典 edu_fee_ledger_record_status'})
+    voided_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={'comment':'单据撤销时间，保留原始账务和来源'})
+    voided_by: UUID | None = audit_user_field('撤销人',ondelete='RESTRICT')
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete='RESTRICT')
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field('创建人', ondelete='RESTRICT')
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field('修改人', ondelete='RESTRICT')
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field('删除人', ondelete='RESTRICT')
+    flex_form: dict[str, Any] = flex_form_field()
+    kind_key: str = Field(max_length=32, nullable=False, sa_column_kwargs={'comment': '程序来源键bill/cash/finance/manual_receipt'})
+    file_digest: str = Field(max_length=64, nullable=False, sa_column_kwargs={'comment': '源文件SHA256摘要；同类同学期防重复'})
+    file_name_snapshot: str = Field(max_length=255, nullable=False, sa_column_kwargs={'comment': '来源文件名称'})
+    term_id: UUID | None = Field(default=None, foreign_key='edu_term.id', ondelete='RESTRICT', sa_column_kwargs={'comment': '选定学期；收款批次可空'})
+    cutoff_date: date | None = Field(default=None, sa_column_kwargs={'comment': '初始账务截至日期；不表示实际收到款项日期'})
+
+class EduFeeLedgerBill(SQLModel, table=True):
+    __tablename__ = 'edu_fee_ledger_bill'
+    __table_args__ = (Index('uk_edu_fee_ledger_bill_student_id_term_id', 'student_id', 'term_id', unique=True, postgresql_where=text("deleted_at IS NULL AND status_code = 'active'"), sqlite_where=text("deleted_at IS NULL AND status_code = 'active'")), {'comment': '独立学期学费账单：一行为某学生某学期的初始账务快照'})
+    status_code: str = Field(default='active', max_length=32, nullable=False, sa_column_kwargs={'server_default': 'active', 'comment':'单据状态；字典 edu_fee_ledger_record_status'})
+    voided_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={'comment':'单据撤销时间，保留原始账务和来源'})
+    voided_by: UUID | None = audit_user_field('撤销人',ondelete='RESTRICT')
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete='RESTRICT')
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field('创建人', ondelete='RESTRICT')
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field('修改人', ondelete='RESTRICT')
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field('删除人', ondelete='RESTRICT')
+    flex_form: dict[str, Any] = flex_form_field()
+    student_id: UUID = Field(foreign_key='edu_fee_ledger_student.id', ondelete='RESTRICT', nullable=False, sa_column_kwargs={'comment': '独立台账学生'})
+    term_id: UUID = Field(foreign_key='edu_term.id', ondelete='RESTRICT', nullable=False, sa_column_kwargs={'comment': '费用所属学期'})
+    batch_id: UUID | None = Field(default=None, foreign_key='edu_fee_ledger_batch.id', ondelete='RESTRICT', sa_column_kwargs={'comment': '初始账单来源批次；手工新增可空'})
+    period_start_snapshot: date = Field(nullable=False, sa_column_kwargs={'comment': '学期开始日期快照；冲抵排序依据'})
+    cutoff_date: date = Field(nullable=False, sa_column_kwargs={'comment': '初始账务截至日期；该日期及以前收款已包含在初始已缴'})
+    version_no: int = Field(default=1, nullable=False, sa_column_kwargs={'comment': '账单编辑并发版本'})
+    initial_due_amount: Decimal = Field(sa_type=Numeric(18, 2), nullable=False, sa_column_kwargs={'comment': '初始应缴学费，元；固定原始导入值'})
+    initial_paid_amount: Decimal = Field(sa_type=Numeric(18, 2), nullable=False, sa_column_kwargs={'comment': '初始累计已缴，元；不作为本期新增收款'})
+    initial_arrears_amount: Decimal = Field(sa_type=Numeric(18, 2), nullable=False, sa_column_kwargs={'comment': '初始欠费，元；需等于初始应缴减初始已缴'})
+    initial_work_study_amount: Decimal = Field(sa_type=Numeric(18, 2), nullable=False, sa_column_kwargs={'comment': '初始勤工俭学缓缴，元；包含在初始欠费内，不减应收'})
+    class_name_snapshot: str | None = Field(default=None, max_length=128, sa_column_kwargs={'comment': '原表现班级，仅财务历史快照'})
+    source_snapshot: dict[str, Any] = Field(default_factory=dict, sa_type=JSONB, sa_column_kwargs={'comment': '已校验原表辅助字段；固定结构见独立台账设计，不含证件原号'})
+
+class EduFeeLedgerReceipt(SQLModel, table=True):
+    __tablename__ = 'edu_fee_ledger_receipt'
+    __table_args__ = (Index('uk_edu_fee_ledger_receipt_org_id_fingerprint', 'org_id', 'fingerprint', unique=True, postgresql_where=text("deleted_at IS NULL AND status_code = 'active'"), sqlite_where=text("deleted_at IS NULL AND status_code = 'active'")), {'comment': '独立新增学费收款：一行为截止时间后的一笔实际新增收款'})
+    status_code: str = Field(default='active', max_length=32, nullable=False, sa_column_kwargs={'server_default': 'active', 'comment':'单据状态；字典 edu_fee_ledger_record_status'})
+    voided_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={'comment':'单据撤销时间，保留原始账务和来源'})
+    voided_by: UUID | None = audit_user_field('撤销人',ondelete='RESTRICT')
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete='RESTRICT')
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field('创建人', ondelete='RESTRICT')
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field('修改人', ondelete='RESTRICT')
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field('删除人', ondelete='RESTRICT')
+    flex_form: dict[str, Any] = flex_form_field()
+    student_id: UUID = Field(foreign_key='edu_fee_ledger_student.id', ondelete='RESTRICT', nullable=False, sa_column_kwargs={'comment': '独立台账学生'})
+    batch_id: UUID = Field(foreign_key='edu_fee_ledger_batch.id', ondelete='RESTRICT', nullable=False, sa_column_kwargs={'comment': '来源收款导入批次'})
+    version_no: int = Field(default=1, nullable=False, sa_column_kwargs={'server_default':'1','comment':'收款手工更正并发版本'})
+    pay_method_name_snapshot: str | None = Field(default=None,max_length=64,sa_column_kwargs={'comment':'手工登记或更正的收款方式名称快照；原导入值另留在来源信息'})
+    bank_name_snapshot: str | None = Field(default=None,max_length=128,sa_column_kwargs={'comment':'手工登记或更正的收款银行名称快照，不保存银行账号'})
+    remark: str | None = Field(default=None,max_length=1000,sa_column_kwargs={'comment':'手工收款业务备注，敏感业务信息，不进入AI'})
+    fingerprint: str = Field(max_length=64, nullable=False, sa_column_kwargs={'comment': '学生、单据或日期金额组合的防重复摘要'})
+    source_snapshot: dict[str, Any] = Field(default_factory=dict, sa_type=JSONB, sa_column_kwargs={'comment': '来源表辅助信息快照，不保存证件明文、核心金额或关系ID'})
+    received_date: date = Field(nullable=False, sa_column_kwargs={'comment': '实际收款日期；不得以导入日期代替未知日期'})
+    amount: Decimal = Field(sa_type=Numeric(18, 2), nullable=False, sa_column_kwargs={'comment': '本次实际新增收款，元；不含初始已缴'})
+    source_no: str | None = Field(default=None, max_length=128, sa_column_kwargs={'comment': '外部单据或缴费单号；跨表重叠需核对'})
+    source_due_amount_snapshot: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={'comment': '原表应缴金额；现金表应缴费金额或财务缴费单应缴金额，元；仅来源快照，不改变本系统初始账单'})
+    source_item_due_amount_snapshot: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={'comment': '财务清单明细应缴金额，元；仅来源快照，不改变本系统初始账单'})
+    source_waiver_amount_snapshot: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={'comment': '财务清单明细减免金额，元；仅来源快照，不改变本系统初始账单'})
+    source_refunded_amount_snapshot: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={'comment': '财务清单已退金额，元；仅来源快照，不改变本系统初始账单'})
+    unallocated_amount: Decimal = Field(sa_type=Numeric(18, 2), nullable=False, sa_column_kwargs={'comment': '尚未抵扣余额，元；超收保留，不能丢弃'})
+
+class EduFeeLedgerAllocation(SQLModel, table=True):
+    __tablename__ = 'edu_fee_ledger_allocation'
+    __table_args__ = ({'comment': '独立学费收款分配：一行为一笔新增收款抵扣某学期的组成金额'},)
+    trigger_key: str = Field(default='receipt_import', max_length=32, nullable=False, sa_column_kwargs={'server_default':'receipt_import','comment':'分配触发键：receipt_import收款入账，balance_apply新增账单自动使用余额；稳定程序键'})
+    reversed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={'comment':'分配冲回时间；已冲回分配不再抵扣欠费'})
+    reversed_by: UUID | None = audit_user_field('冲回人',ondelete='RESTRICT')
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete='RESTRICT')
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field('创建人', ondelete='RESTRICT')
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field('修改人', ondelete='RESTRICT')
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field('删除人', ondelete='RESTRICT')
+    flex_form: dict[str, Any] = flex_form_field()
+    receipt_id: UUID = Field(index=True, foreign_key='edu_fee_ledger_receipt.id', ondelete='RESTRICT', nullable=False, sa_column_kwargs={'comment': '来源新增收款'})
+    bill_id: UUID = Field(index=True, foreign_key='edu_fee_ledger_bill.id', ondelete='RESTRICT', nullable=False, sa_column_kwargs={'comment': '被冲抵的学期账单'})
+    ordinary_amount: Decimal = Field(sa_type=Numeric(18, 2), nullable=False, sa_column_kwargs={'comment': '冲抵普通欠费，元'})
+    work_study_amount: Decimal = Field(sa_type=Numeric(18, 2), nullable=False, sa_column_kwargs={'comment': '冲抵勤工俭学缓缴欠费，元'})

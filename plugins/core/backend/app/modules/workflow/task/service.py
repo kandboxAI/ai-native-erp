@@ -21,7 +21,7 @@ from app.modules.workflow.design_models import (
     FlowNodeV3,
     normalize_flow_design,
 )
-from app.modules.workflow.integration.registry import get_business_adapter
+from app.modules.workflow.integration.registry import get_business_adapter, task_decision_provider
 from app.modules.workflow.models import WfDefinitionVersion, WfInstance, WfTask, WfTaskAction
 from app.modules.workflow.runtime.assignee_resolver import (
     assignee_label,
@@ -224,6 +224,7 @@ class WorkflowTaskService:
             can_read_analysis = analysis.pop("_analysis_access",False)
             adapter = get_business_adapter(instance.business_type_code)
             can_direct = bool(adapter and adapter.allow_quick_approve and instance.status_code == "running"
+                and task_decision_provider(adapter, task) is None
                 and can_read_analysis
                 and can_act_on_task(current_user.permissions,current_user.user_id,task.status_code,set(task_candidates),
                     assignee_type_code=task.assignee_type_code,assignee_value=task.assignee_value))
@@ -280,11 +281,14 @@ class WorkflowTaskService:
             actions.append({"key": "retry_analysis", "label": "重新分析", "confirm": True})
         summary = item.task_name
         adapter = get_business_adapter(item.business_type_code)
-        if adapter and adapter.todo_summary:
+        detail_adapter = None
+        if adapter and (adapter.todo_summary or adapter.approval_web_path or adapter.approval_miniapp_path):
             if not adapter.detail_access or await adapter.detail_access(session, item.business_id, current_user):
-                summary = await adapter.todo_summary(session, item.business_id) or summary
+                detail_adapter = adapter
+                if adapter.todo_summary:
+                    summary = await adapter.todo_summary(session, item.business_id) or summary
         return {"title": item.business_summary or item.task_name, "summary": summary,
-                "targets": task_targets(task.id), "avatar_url": item.business_avatar_url,
+                "targets": task_targets(task.id, detail_adapter, item.business_id), "avatar_url": item.business_avatar_url,
                 "ai_analysis": item.ai_analysis, "ai_analysis_status_code": item.ai_analysis_status_code,
                 "actions": actions}
 
@@ -356,6 +360,16 @@ class WorkflowTaskService:
     async def detail(self, task_id: UUID, current_user: AuthenticatedUser) -> dict:
         async with get_session_context() as session:
             task, instance, candidates = await self._visible_task(session, task_id, current_user)
+            adapter = get_business_adapter(instance.business_type_code)
+            can_act = instance.status_code == "running" and can_act_on_task(
+                current_user.permissions, current_user.user_id, task.status_code, set(candidates),
+                assignee_type_code=task.assignee_type_code, assignee_value=task.assignee_value,
+            ) and not await runtime_repository.has_voted(session, task.id, current_user.user_id)
+            provider = task_decision_provider(adapter, task)
+            decision = await provider(session, instance, current_user) if provider and can_act else None
+            evidence_items = await adapter.approval_evidence_items(session, instance, current_user) if (
+                adapter and adapter.approval_evidence_items
+            ) else []
             item = (await self._task_items(session, [(task, instance)], current_user))[0]
             timeline = await self.build_timeline(session, instances=await runtime_repository.instances_for_business(
                 session, instance.business_type_code, instance.business_id
@@ -368,15 +382,20 @@ class WorkflowTaskService:
             return {
                 **item.model_dump(mode="json"),
                 "comment": task.comment,
-                "can_act": can_act_on_task(current_user.permissions, current_user.user_id, task.status_code, set(candidates),
-                                           assignee_type_code=task.assignee_type_code, assignee_value=task.assignee_value)
-                and not await runtime_repository.has_voted(session, task.id, current_user.user_id),
+                "can_act": can_act and (decision is None or decision.can_approve or decision.can_reject),
+                "can_approve": can_act and (decision is None or decision.can_approve),
+                "can_reject": can_act and (decision is None or decision.can_reject),
+                "approval_evidence": decision.evidence.form() if decision and decision.evidence else None,
+                "approval_evidence_items": evidence_items,
                 "business_detail": business_detail,
                 "timeline": [entry.model_dump(mode="json") for entry in timeline],
             }
 
-    async def complete(self, task_id: UUID, comment: str | None, current_user: AuthenticatedUser) -> dict:
-        return await workflow_runtime_service.advance_task(task_id=task_id, comment=comment, current_user=current_user)
+    async def complete(self, task_id: UUID, comment: str | None, current_user: AuthenticatedUser,
+                       *, attachment_ids: list[UUID] | None = None) -> dict:
+        return await workflow_runtime_service.advance_task(
+            task_id=task_id, comment=comment, current_user=current_user, attachment_ids=attachment_ids,
+        )
 
     async def reject(self, task_id: UUID, comment: str | None, current_user: AuthenticatedUser) -> dict:
         return await workflow_runtime_service.reject_instance(task_id=task_id, comment=comment, current_user=current_user)

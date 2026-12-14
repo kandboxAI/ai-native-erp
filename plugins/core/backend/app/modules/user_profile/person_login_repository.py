@@ -11,6 +11,18 @@ from app.framework.db.models import utc_now
 
 
 class PersonLoginRepository:
+    async def active_named_accounts(self, session, *, tenant_id, org_id, names):
+        """最小账号匹配契约：调用方已验证组织业务权限；仅返回同租户同组织有效账号ID和姓名。"""
+        from .models import SysUserOrg
+        from app.modules.masterdata.models import MdPerson
+        from app.modules.organization.repository import repository as organization_repository
+        if not names:
+            return []
+        orgs = organization_repository.descendant_ids_query([org_id])
+        related = select(SysUserOrg.id).where(SysUserOrg.user_id == SysUser.id, SysUserOrg.org_id.in_(orgs)).exists()
+        rows = (await session.execute(select(SysUser.id, SysUser.display_name, MdPerson.full_name).join(AuthUser, AuthUser.id == SysUser.auth_user_id).join(AuthMembership, (AuthMembership.auth_user_id == AuthUser.id) & (AuthMembership.tenant_id == tenant_id)).outerjoin(MdPerson, (MdPerson.user_id == SysUser.id) & MdPerson.deleted_at.is_(None)).where(SysUser.deleted_at.is_(None), SysUser.is_active.is_(True), AuthUser.is_active.is_(True), AuthMembership.is_active.is_(True), SysUser.org_id.in_(orgs) | related, func.replace(func.trim(SysUser.display_name), ' ', '').in_(names) | func.replace(func.trim(MdPerson.full_name), ' ', '').in_(names)))).all()
+        return [dict(user_id=r[0], display_name=r[1], person_name=r[2]) for r in rows]
+
     async def user_by_id(self, session, user_id):
         return await session.get(SysUser, UUID(str(user_id)))
 

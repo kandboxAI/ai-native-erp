@@ -39,7 +39,7 @@ plugins/<key>/
 - 小程序资源放在自己的 `miniprogram/src/`，按小程序支持的导入方式引用；需要 `/static/...` 的文件放在插件的 `miniprogram/src/static/<key>/`，使用 key 防止重名。
 - 小程序底部导航对所有账号固定为“常用、通知、智能助手、应用、我的”，分别对应原首页、消息、助手、工作台和个人页面。业务入口由工作台的服务端授权菜单承载，旧提供器的 `getSecondTab` 不再改变底部导航或排除工作台入口。常规导航使用星标、应用网格、通知铃铛和个人头像图标，由 `plugins/core/miniprogram/scripts/generate-tab-icons.py` 生成默认与选中态 PNG。
 - “常用”只展示当前账号已选的应用；在“应用”页点击每行右侧居中的星标加入或取消，直接通过现有常用菜单接口保存，无独立的“全部应用”页面。取消全部星标后展示空状态，不回退到使用频率推荐；常用数量不设上限，顺序按加入先后保留。
-- 常用页顶部显示当前账号头像、名称及服务端角色名称，下方图片轮播由“系统管理 → 小程序菜单管理 → 首页轮播图”维护。无启用图片时不显示轮播区，模型、权限、文件绑定与升级步骤见小程序常用页与轮播配置（开发仓库/插件中的 `foundation-platform/miniapp-home-design.md`，未随纯底座分发）。
+- 常用页顶部显示当前账号头像、名称及服务端角色名称，下方图片轮播由“系统管理 → 平台配置 → 小程序菜单管理 → 首页轮播图”维护。无启用图片时不显示轮播区，模型、权限、文件绑定与升级步骤见小程序常用页与轮播配置（开发仓库/插件中的 `foundation-platform/miniapp-home-design.md`，未随纯底座分发）。
 - 常用页以五列展示收藏，应用页通过吸顶搜索及后台菜单分组筛选；两页共用 `ApplicationIcon` 彩色图标组件，其他业务场景仍可使用 `ServiceIcon`。提供器可导出 `getServiceIcon(path)` 返回本插件的本地 PNG 路径（如 `/static/edu/service-icons/grades.png`），彩色版本为同目录 `grades-tile.png`，缺失时回退原图；展示映射独立于角色权限筛选，不授予菜单访问权，未配置时使用通用应用图标。图标源在 `plugins/core/miniprogram/scripts/generate-service-icons.py`，可用 `plugins/core/backend/.venv` 的 Python（需 Pillow）重新生成。
 - 菜单 `component`、小程序路由和清单 `package_files` 仍填写逻辑路径，例如 `inventory/goods/index`、`pages/material/index`、`web/src/api/invGoodsManagement.ts`，不要加物理目录前缀。
 - 构建只装配 deployment 中的插件及已声明依赖。租户停用由服务端鉴权，已发布包中的源码不会被远程删除。

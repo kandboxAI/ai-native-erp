@@ -4,6 +4,8 @@ import { onLoad } from "@dcloudio/uni-app";
 import {
   receiveMaterialRequisition,
   requisitionStatusLabels,
+  requisitionStatusText,
+  requisitionReviewProgress,
   requisitionEventLabels,
   receiptExceptionLabels,
   type ReceiptLine,
@@ -146,8 +148,7 @@ async function submitReceipt() {
 }
 const canApprove = computed(() =>
   Boolean(
-    request.value?.status_code === "submitted" &&
-    hasPermission("inventory_requisition:approve"),
+    request.value?.can_review || request.value?.can_approve,
   ),
 );
 const canWithdraw = computed(() => Boolean(request.value?.can_withdraw));
@@ -250,7 +251,7 @@ async function issued(value: MaterialRequisition) {
 <template>
   <view v-if="request" class="page-shell detail-page">
     <view class="status-card" :class="request.status_code"
-      ><text>当前状态</text><text>{{ statusLabels[request.status_code] }}</text
+      ><text>当前状态</text><text>{{ requisitionStatusText(request) }}</text
       ><text>{{ request.request_no }}</text></view
     >
     <view class="card section-gap"
@@ -258,7 +259,7 @@ async function issued(value: MaterialRequisition) {
       ><view class="info"
         ><text>申请人</text><text>{{ request.applicant_name_snapshot }}</text
         ><text>发放仓库</text><text>{{ request.warehouse_name || "—" }}</text
-        ><text>当前审批部门</text><text>{{ request.requisition_approval_department_name || '未配置' }}</text
+        ><text>仓库审批部门</text><text>{{ request.requisition_approval_department_name || '未配置' }}</text
         ><text>申请来源组织</text
         ><text>{{ request.applicant_org_name_snapshot || "历史未记录" }}</text
         ><text>所属部门</text
@@ -273,6 +274,13 @@ async function issued(value: MaterialRequisition) {
         ><text v-if="request.received_at">{{ request.received_at }}</text></view
       ></view
     >
+    <view v-if="request.review_label_snapshot" class="card section-gap">
+      <text class="title-md">{{ requisitionReviewProgress(request) || request.review_label_snapshot }}</text>
+      <view class="info"><text>指定审批人</text><text>{{ request.reviewer_name_snapshot || '—' }}</text>
+        <text v-if="request.reviewed_at">通过时间</text><text v-if="request.reviewed_at">{{ request.reviewed_at }}</text>
+      </view>
+      <text v-if="request.review_note" class="note">{{ request.review_note }}</text>
+    </view>
     <view v-if="request.personal_custody_assets?.length" class="card section-gap">
       <text class="title-md">个人保管资产</text>
       <view class="info"><text>发放保管人</text><text>{{ request.applicant_name_snapshot }}</text></view>

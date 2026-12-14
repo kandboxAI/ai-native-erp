@@ -1,0 +1,368 @@
+{
+  "version": 1,
+  "resources": {
+    "edu_term": {
+      "label": "教学学期",
+      "aliases": [
+        "本学期",
+        "校历",
+        "教学周",
+        "学年"
+      ],
+      "grain": "一条记录代表一个教学学期",
+      "field_aliases": {},
+      "relations": [],
+      "domain": "education"
+    },
+    "edu_time_slot": {
+      "label": "上课时间段",
+      "aliases": [
+        "节次",
+        "作息时间",
+        "课时段"
+      ],
+      "field_aliases": {},
+      "relations": [],
+      "domain": "education"
+    },
+    "edu_major": {
+      "label": "专业",
+      "aliases": [
+        "专业设置",
+        "专业目录"
+      ],
+      "relations": [
+        {
+          "field": "department_id",
+          "target": "sys_department",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "field_aliases": {},
+      "domain": "education"
+    },
+    "edu_teacher": {
+      "label": "教师",
+      "description": "教师类型、是否在任等脱敏信息；学历、职称、在职状态在员工（hr_employee），部门在任职（hr_position_assignment）；不提供姓名和联系方式",
+      "aliases": [
+        "老师",
+        "师资",
+        "教师人数",
+        "学历结构"
+      ],
+      "relations": [
+        {
+          "field": "employee_id",
+          "target": "hr_employee",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "field_aliases": {},
+      "domain": "education"
+    },
+    "edu_course": {
+      "label": "课程",
+      "aliases": [
+        "课程设置",
+        "学科"
+      ],
+      "relations": [
+        {
+          "field": "major_id",
+          "target": "edu_major",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "field_aliases": {},
+      "domain": "education"
+    },
+    "edu_sched_teacher_course": {
+      "label": "教师课程能力",
+      "aliases": [
+        "任教能力",
+        "教师能教的课程"
+      ],
+      "relations": [
+        {
+          "field": "teacher_id",
+          "target": "edu_teacher",
+          "cardinality": "many_to_one"
+        },
+        {
+          "field": "course_id",
+          "target": "edu_course",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "field_aliases": {},
+      "domain": "education"
+    },
+    "edu_room": {
+      "label": "教室与教学场地",
+      "aliases": [
+        "实训室",
+        "场地容量",
+        "教学场地"
+      ],
+      "field_aliases": {},
+      "relations": [],
+      "domain": "education"
+    },
+    "edu_class": {
+      "label": "班级",
+      "description": "班级基本信息；实际班级成员来自 edu_class_member，不含人工维护人数列",
+      "aliases": [
+        "教学班",
+        "班级人数",
+        "学员人数"
+      ],
+      "grain": "一条记录代表一个班级",
+      "field_aliases": {
+        "class_name": [
+          "班级名称"
+        ]
+      },
+      "relations": [
+        {
+          "field": "default_room_id",
+          "target": "edu_room",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "domain": "education"
+    },
+    "edu_class_major": {
+      "label": "班级专业分配",
+      "description": "一个班级可关联多个专业，不能直接连接后重复计数",
+      "aliases": [
+        "班级专业",
+        "专业分组",
+        "班级所属专业"
+      ],
+      "grain": "一条记录代表一次班级与专业分配",
+      "relations": [
+        {
+          "field": "class_id",
+          "target": "edu_class",
+          "cardinality": "many_to_one"
+        },
+        {
+          "field": "major_id",
+          "target": "edu_major",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "field_aliases": {},
+      "domain": "education"
+    },
+    "edu_sched_teacher_profile": {
+      "label": "教师排课约束",
+      "aliases": [
+        "每周课时上限",
+        "线上教学",
+        "排课画像"
+      ],
+      "relations": [
+        {
+          "field": "teacher_id",
+          "target": "edu_teacher",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "field_aliases": {},
+      "domain": "education"
+    },
+    "edu_sched_course_offering": {
+      "label": "开课计划",
+      "aliases": [
+        "开课",
+        "课时",
+        "本学期课程",
+        "授课安排"
+      ],
+      "relations": [
+        {
+          "field": "term_id",
+          "target": "edu_term",
+          "cardinality": "many_to_one"
+        },
+        {
+          "field": "class_id",
+          "target": "edu_class",
+          "cardinality": "many_to_one"
+        },
+        {
+          "field": "course_id",
+          "target": "edu_course",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "field_aliases": {},
+      "domain": "education"
+    },
+    "edu_sched_teacher_unavailable": {
+      "label": "教师不可排课时间",
+      "aliases": [
+        "教师空闲",
+        "不能上课",
+        "排课冲突"
+      ],
+      "relations": [
+        {
+          "field": "teacher_id",
+          "target": "edu_teacher",
+          "cardinality": "many_to_one"
+        },
+        {
+          "field": "term_id",
+          "target": "edu_term",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "field_aliases": {},
+      "domain": "education"
+    },
+    "edu_sched_rule": {
+      "label": "排课规则",
+      "aliases": [
+        "排课约束",
+        "排课权重"
+      ],
+      "field_aliases": {},
+      "relations": [],
+      "domain": "education"
+    },
+    "edu_class_member": {
+      "label": "班级成员",
+      "aliases": [
+        "班级人数",
+        "班级学生",
+        "学生分班"
+      ],
+      "grain": "一条记录代表一段班级成员关系；统计当前人数须按 valid_from 和 valid_to 筛选，再按学生去重",
+      "relations": [
+        {
+          "field": "class_id",
+          "target": "edu_class",
+          "cardinality": "many_to_one"
+        },
+        {
+          "field": "student_id",
+          "target": "edu_student",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "domain": "education"
+    },
+    "edu_student": {
+      "label": "学生",
+      "aliases": [
+        "学籍",
+        "学生人数"
+      ],
+      "grain": "一条记录代表一名学生；当前学籍和在校口径需结合状态、注册及有效期",
+      "domain": "education",
+      "description": "学生在校身份；admissions_teacher_id 指向招生老师。招生老师负责区域只能作为招生负责地区；仅当一位老师负责单一省份且学生归属唯一时，才可代理生源地。",
+      "relations": [
+        {
+          "field": "admissions_teacher_id",
+          "target": "edu_adm_teacher",
+          "cardinality": "many_to_one"
+        }
+      ]
+    },
+    "edu_registration": {
+      "label": "学籍注册",
+      "aliases": [
+        "注册",
+        "学生专业",
+        "学制"
+      ],
+      "grain": "一条记录代表一段学籍注册，不等于唯一学生人数",
+      "domain": "education"
+    },
+    "edu_class_head_teacher": {
+      "label": "班主任任职",
+      "aliases": [
+        "班主任",
+        "班主任安排"
+      ],
+      "grain": "一条记录代表一段班主任任职，须按有效期筛选",
+      "domain": "education"
+    },
+    "edu_adm_teacher": {
+      "label": "招生老师负责地区",
+      "description": "responsible_area 是人工填写的招生负责区域，可能包含多个地区；不能无条件当作学生真实生源地。演示老师各只负责一个省；不提供老师姓名。",
+      "aliases": [
+        "招生地区",
+        "招生负责省份",
+        "生源地代理"
+      ],
+      "grain": "一条记录代表一位招生老师的招生身份",
+      "field_aliases": {
+        "responsible_area": [
+          "招生负责区域",
+          "负责省份"
+        ]
+      },
+      "relations": [],
+      "domain": "education"
+    },
+    "edu_fee_account": {
+      "label": "学生收费账户",
+      "description": "通过 student_id 关联学生，通过 account_id 关联成功收款；按缴费学生人数统计时，以 edu_student 为主表并去重，不按收款笔数统计。",
+      "aliases": [
+        "学生缴费账户",
+        "学费账户"
+      ],
+      "grain": "一条记录代表一名学生的收费账户",
+      "field_aliases": {},
+      "relations": [
+        {
+          "field": "student_id",
+          "target": "edu_student",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "domain": "education"
+    },
+    "ar_payment": {
+      "label": "收款记录",
+      "description": "status_code=succeeded 且 amount>0 才表示成功收款。统计哪个地区缴费学生最多：以 edu_student 为主表，关联招生老师、收费账户、收款记录，按 responsible_area 分组并按学生主键去重计数；多笔缴费只计一名学生。该地区是招生老师负责区域的代理口径。",
+      "aliases": [
+        "学生缴费",
+        "已缴费学生",
+        "收款",
+        "缴费人数"
+      ],
+      "grain": "一条记录代表一笔收款，不等于一名缴费学生",
+      "field_aliases": {},
+      "relations": [
+        {
+          "field": "account_id",
+          "target": "edu_fee_account",
+          "target_field": "account_id",
+          "cardinality": "many_to_one"
+        }
+      ],
+      "domain": "education"
+    }
+  },
+  "metrics": {
+    "teacher_record_count": {
+      "label": "教师档案记录数",
+      "description": "统计当前用户范围内的教师档案记录，未指定条件时包含不在任的教师；学历、职称请按员工统计",
+      "aliases": [
+        "教师人数",
+        "师资记录数量"
+      ],
+      "resource": "edu_teacher",
+      "function": "count",
+      "dimensions": [
+        "teacher_type_code",
+        "is_active"
+      ],
+      "unit": "条"
+    }
+  }
+}

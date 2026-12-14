@@ -39,8 +39,17 @@ class PositionKnowledge(BaseModel):
     can_contribute: bool = False
 
 
+class ReadableKnowledgeBase(BaseModel):
+    knowledge_base_id: UUID
+    knowledge_base_name: str
+    description: str = ""
+    sample_documents: list[str] = Field(default_factory=list)
+
+
 class ContextContribution(BaseModel):
-    """提供器只返回本人岗位说明和安全变量，不返回业务记录或人员姓名。"""
+    """提供器只返回本人岗位说明、可读知识库索引和安全变量，不返回业务记录或人员姓名。"""
     facts: list[str] = Field(default_factory=list)
     variables: dict[str, str] = Field(default_factory=dict)
     position_knowledge: list[PositionKnowledge] = Field(default_factory=list)
+    readable_knowledge_bases: list[ReadableKnowledgeBase] = Field(default_factory=list)
+    readable_knowledge_base_total: int = 0

@@ -8,10 +8,14 @@ import { getHttpErrorMessage } from "@/utils/http";
 import {
   approveMaterialRequisition,
   rejectMaterialRequisition,
-  requisitionStatusLabels,
+  requisitionApprovalStage,
+  requisitionStatusText,
+  requisitionReviewProgress,
   requisitionEventLabels,
   receiptExceptionLabels,
   type MaterialRequisition,
+  getReviewTransferOptions,
+  transferRequisitionReview,
 } from "@plugins/inv/web/src/api/inventoryRequisition";
 import RequisitionActionDialog from "./RequisitionActionDialog.vue";
 const props = defineProps<{ request: MaterialRequisition }>();
@@ -19,6 +23,35 @@ const emit = defineEmits<{ (e: "changed"): void }>();
 const action = ref<"issue" | "receive" | "exception" | "resolve">("receive");
 const actionVisible = ref(false);
 const busy = ref(false);
+const transferVisible = ref(false);
+const transferUsers = ref<Array<{ id: string; display_name: string; department_name: string }>>([]);
+const transferUserId = ref("");
+const transferNote = ref("");
+async function openTransfer() {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    transferUsers.value = (await getReviewTransferOptions(props.request.id)).data.users;
+    transferUserId.value = "";
+    transferNote.value = "";
+    transferVisible.value = true;
+  } catch (error) {
+    ElMessage.error(getHttpErrorMessage(error, "转交人员加载失败"));
+  } finally { busy.value = false; }
+}
+async function transfer() {
+  if (busy.value) return;
+  if (!transferUserId.value || !transferNote.value.trim()) return ElMessage.warning("请选择新审批人并填写转交原因");
+  busy.value = true;
+  try {
+    await transferRequisitionReview(props.request.id, props.request.version_no, transferUserId.value, transferNote.value.trim());
+    transferVisible.value = false;
+    ElMessage.success("前置审批已转交");
+    emit("changed");
+  } catch (error) {
+    ElMessage.error(getHttpErrorMessage(error, "转交失败"));
+  } finally { busy.value = false; }
+}
 const lineNames = computed(() =>
   Object.fromEntries(
     props.request.lines.map((line) => [
@@ -63,7 +96,7 @@ async function decide(reject: boolean) {
 </script>
 <template>
   <h2>{{ request.request_no }}</h2>
-  <el-tag>{{ requisitionStatusLabels[request.status_code] }}</el-tag>
+  <el-tag>{{ requisitionStatusText(request) }}</el-tag>
   <el-descriptions :column="2" border style="margin-top: 16px">
     <el-descriptions-item v-for="field in request.extension_fields || []" :key="field.label" :label="field.label">{{ field.value }}</el-descriptions-item>
     <el-descriptions-item label="申请人">{{
@@ -82,6 +115,15 @@ async function decide(reject: boolean) {
     <el-descriptions-item label="发放仓库">{{
       request.warehouse_name
     }}</el-descriptions-item>
+    <template v-if="request.review_label_snapshot">
+      <el-descriptions-item v-if="requisitionReviewProgress(request)" label="前置审批结果">{{ requisitionReviewProgress(request) }}</el-descriptions-item>
+      <el-descriptions-item label="前置审批环节">{{ request.review_label_snapshot }}</el-descriptions-item>
+      <el-descriptions-item label="指定前置审批人">{{ request.reviewer_name_snapshot || '—' }}</el-descriptions-item>
+      <el-descriptions-item label="前置审批通过人">{{ request.reviewed_by_name_snapshot || '—' }}</el-descriptions-item>
+      <el-descriptions-item label="前置审批通过时间">{{ formatDateTime(request.reviewed_at, '—') }}</el-descriptions-item>
+      <el-descriptions-item v-if="request.review_note" label="前置审批意见" :span="2">{{ request.review_note }}</el-descriptions-item>
+    </template>
+    <el-descriptions-item v-if="['pending_review', 'submitted'].includes(request.status_code)" label="当前审批环节">{{ requisitionApprovalStage(request) }}</el-descriptions-item>
     <el-descriptions-item label="出库单号">{{
       request.stock_order_no || "尚未生成"
     }}</el-descriptions-item>
@@ -183,22 +225,21 @@ async function decide(reject: boolean) {
       </div>
     </el-timeline-item>
   </el-timeline>
-  <div class="requisition-actions">
+  <footer class="erp-form-actions"><div class="erp-form-actions__primary">
+    <el-button :disabled="busy" @click="emit('changed')">刷新记录与照片</el-button>
+    <el-button v-if="request.can_transfer_review" :disabled="busy" @click="openTransfer">转交前置审批</el-button>
     <template
       v-if="
-        request.status_code === 'submitted' &&
-        hasPerms('inventory_requisition:approve')
+        request.can_review || request.can_approve
       "
-      ><el-button type="primary" :disabled="busy" @click="decide(false)"
-        >审批通过</el-button
       ><el-button type="danger" plain :disabled="busy" @click="decide(true)"
         >驳回</el-button
-      ></template
+      ><el-button type="primary" :disabled="busy" @click="decide(false)"
+        >{{ request.can_review ? '前置审批通过，转仓库审批' : '审批通过' }}</el-button></template
     >
     <el-button
       v-if="
-        request.status_code === 'approved' &&
-        hasPerms('inventory_requisition:issue')
+        request.can_issue
       "
       type="success"
       @click="open('issue')"
@@ -219,8 +260,19 @@ async function decide(reject: boolean) {
       @click="open('resolve')"
       >登记异常处理</el-button
     >
-    <el-button @click="emit('changed')">刷新记录与照片</el-button>
-  </div>
+  </div></footer>
+  <el-dialog v-model="transferVisible" title="转交前置审批" width="min(560px, 94vw)" append-to-body :close-on-click-modal="!busy">
+    <el-form label-position="top">
+      <el-form-item label="新审批人" required><el-select v-model="transferUserId" style="width: 100%" :disabled="busy">
+        <el-option v-for="user in transferUsers" :key="user.id" :value="user.id" :label="`${user.department_name} · ${user.display_name}`" />
+      </el-select></el-form-item>
+      <el-form-item label="转交原因" required><el-input v-model="transferNote" type="textarea" maxlength="500" :disabled="busy" /></el-form-item>
+    </el-form>
+    <template #footer><div class="erp-form-actions"><div class="erp-form-actions__primary">
+      <el-button :disabled="busy" @click="transferVisible = false">取消</el-button>
+      <el-button type="primary" :loading="busy" @click="transfer">确认转交</el-button>
+    </div></div></template>
+  </el-dialog>
   <RequisitionActionDialog
     v-model="actionVisible"
     :request="request"
@@ -242,17 +294,5 @@ h3 {
   width: 100px;
   height: 100px;
   border-radius: 6px;
-}
-.requisition-actions {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 16px 0;
-  background: var(--el-bg-color);
-}
-.requisition-actions .el-button {
-  margin-left: 0;
 }
 </style>

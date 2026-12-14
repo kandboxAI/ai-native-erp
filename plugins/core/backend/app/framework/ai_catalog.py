@@ -29,6 +29,7 @@ class AiProvider:
     semantics_path: Path | None = None
     read_routes: tuple[tuple[str, str], ...] = ()
     inherit_http_policy: bool = False
+    deny_routes: frozenset[tuple[str, str]] = frozenset()
     # Maintenance group for an unbundled shared module; never grants runtime access.
     metadata_key: str = "core"
     http_modules: tuple[str, ...] = ()

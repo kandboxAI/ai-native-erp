@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.schema import conv
 from sqlmodel import Field, SQLModel
 from app.framework.db.models import audit_user_field, bool_field, created_at_field, deleted_at_field, flex_form_field, id_field, org_field, updated_at_field
+from .warehouse.review_models import InvWarehouseReviewRule  # noqa: F401  同所属模块模型统一收集
 
 class MdItemCategory(SQLModel, table=True):
     """物料分类：一行为一个物料分类。"""
@@ -40,6 +41,7 @@ class MdItem(SQLModel, table=True):
     specification: str | None = Field(default=None, max_length=128, nullable=True, sa_column_kwargs={'comment': '规格型号'})
     unit_code: str = Field(max_length=64, nullable=False, sa_column_kwargs={'comment': '基本单位；字典 md_unit'})
     sub_unit_code: str | None = Field(default=None, max_length=64, nullable=True, sa_column_kwargs={'comment': '辅助单位；字典 md_unit'})
+    unit_weight_kg: Decimal | None = Field(default=None, sa_type=Numeric(12, 6), sa_column_kwargs={"comment": "每基本单位的采购净重（千克）；不含外包装，未知时为空"})
     unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), nullable=True, sa_column_kwargs={'comment': '参考单价'})
     # 迁移兼容：保留旧值供人工核对；当前预警只读取 inv_item_warehouse_setting。
     min_quantity: Decimal | None = Field(default=None, sa_type=Numeric(18, 3), nullable=True, sa_column_kwargs={'comment': '旧全局库存下限；仅迁移兼容留存，当前预警使用物料仓库设置'})
@@ -67,6 +69,7 @@ class InvWarehouse(SQLModel, table=True):
         sa_column_kwargs={"comment": "仓库所在物理位置；引用 md_location.id；历史仓库待人工关联"})
     __table_args__ = (Index('uk_inv_warehouse_org_id_warehouse_no', 'org_id', 'warehouse_no', unique=True, postgresql_where=text('deleted_at is null')), {'comment': '仓库：一行为一个仓库。'})
     id: UUID = id_field()
+    is_requisition_review_required: bool = bool_field('是否启用按申领人分类指定人员前置审批；默认关闭，仅对之后的新申请生效', default=False)
     requisition_approval_department_id: UUID | None = Field(default=None, foreign_key='sys_department.id', ondelete='RESTRICT', index=True, sa_column_kwargs={'comment': '领用审批展示部门；引用仓库本级或有效下级组织的启用部门；按当前配置展示，不授予审批权限，不作为历史审批部门快照；敏感级别：内部'})
     default_asset_department_id: UUID | None = Field(default=None, foreign_key='sys_department.id', ondelete='RESTRICT', sa_column_kwargs={'comment': '仓库责任部门；入库自动登记时默认带出，可在单据明细调整；可选本级及有效下级组织中已启用且未删除的部门'})
     default_asset_custodian_user_id: UUID | None = Field(default=None, foreign_key='sys_user.id', ondelete='RESTRICT', sa_column_kwargs={'comment': '仓库资产保管人；登记资产时默认带出，可调整；引用本级及有效下级组织的启用租户用户；敏感级别：个人'})

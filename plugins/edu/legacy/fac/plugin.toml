@@ -1,0 +1,34 @@
+
+key = "fac"
+
+name = "后勤与设施"
+
+layer = "L2"
+
+version = "0.1.1"
+
+module_names = ["canteen", "patrol", "asset_disposal"]
+
+module_codes = ["canteen", "facility"]
+
+table_prefixes = ["fac_", "asset_"]
+
+requires = ["inv>=0.1", "tkt>=0.1"]
+
+routers = ["app.modules.canteen.api:router", "app.modules.patrol.api:router", "app.modules.asset_disposal.api:router"]
+
+menu_keys = []
+
+miniapp_menu_keys = []
+
+ai_providers = ["app.modules.patrol.ai_catalog:PROVIDER"]
+
+ai_skill_keys = []
+
+migration_base = "core"
+
+migration_location = "alembic/versions/plugins/fac"
+
+frontend_manifest = "frontend.json"
+
+package_files = ["web/src/api/facAssetDisposal.ts", "web/src/api/facCanteenLedger.ts"]

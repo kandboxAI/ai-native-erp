@@ -1,0 +1,1 @@
+declare module "qrcode/lib/core/qrcode.js" { const QRCode: { create(value: string | Array<{data: Uint8Array; mode: string}>, options?: Record<string, unknown>): { modules: { size: number; data: Uint8Array; get(row: number, column: number): boolean } } }; export default QRCode; }

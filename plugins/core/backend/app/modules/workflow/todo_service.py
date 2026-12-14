@@ -1,11 +1,30 @@
 """工作流拥有来源状态；调用待办公共能力同步，不在通知投递中创建审批事项。"""
+import re
+from urllib.parse import urlencode
+from uuid import UUID
+
 from app.modules.todo import service as todos
+from .integration.registry import WorkflowBusinessAdapter
 from .runtime.repository import APPROVAL_TODO_TYPE, runtime_repository
 
 
-def task_targets(task_id):
-    return {"web": f"/system/workflow-task/approval?task_id={task_id}",
-            "miniapp": f"/pages/todo-detail/index?id={task_id}"}
+def _approval_target(path: str | None, business_id: UUID | None) -> str | None:
+    if not path or business_id is None:
+        return None
+    if not re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", path):
+        raise ValueError("业务审批页面必须是站内绝对路径")
+    return f"{path}?{urlencode({'id': str(business_id)})}"
+
+
+def task_targets(
+    task_id: UUID, adapter: WorkflowBusinessAdapter | None = None, business_id: UUID | None = None
+) -> dict[str, str]:
+    web = _approval_target(adapter.approval_web_path, business_id) if adapter else None
+    miniapp = _approval_target(adapter.approval_miniapp_path, business_id) if adapter else None
+    return {
+        "web": web or f"/system/workflow-task/approval?task_id={task_id}",
+        "miniapp": miniapp or f"/pages/todo-detail/index?id={task_id}",
+    }
 
 
 async def sync_task(session, task, user_id=None):

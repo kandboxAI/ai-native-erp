@@ -2,12 +2,23 @@
 import { ref } from "vue";
 import { onLoad } from "@dcloudio/uni-app";
 import { requestApi } from "@/api/client";
+import { discardFile, fileUrl, uploadPhoto } from "@/api/systemFile";
 import { confirmAction, hasPermission } from "@/utils/permissions";
 
 interface Detail {
   task_name: string;
   status_code: string;
   business_summary?: string;
+  can_approve?: boolean;
+  can_reject?: boolean;
+  approval_evidence?: {
+    scene_code: string;
+    title: string;
+    confirmation: string;
+    max_count: number;
+    submit_label?: string;
+  } | null;
+  approval_evidence_items?: { id: string; url: string }[];
   business_detail?: { fields?: { label: string; value: string; type?: string }[] };
 }
 
@@ -17,6 +28,22 @@ const error = ref("");
 const busy = ref(false);
 const loading = ref(false);
 const comment = ref("");
+const evidencePaths = ref<string[]>([]);
+
+function selectEvidence(maxCount: number) {
+  uni.chooseImage({
+    count: maxCount,
+    success(result) {
+      evidencePaths.value = typeof result.tempFilePaths === "string"
+        ? [result.tempFilePaths] : result.tempFilePaths;
+    }
+  });
+}
+
+function previewEvidence(url: string) {
+  const urls = (detail.value?.approval_evidence_items || []).map(item => fileUrl(item.url));
+  uni.previewImage({ current: url, urls });
+}
 
 function statusLabel(status: string) {
   if (status === "pending") return "待处理";
@@ -47,6 +74,13 @@ onLoad((options) => {
 });
 
 async function act(action: "complete" | "reject") {
+  const task = detail.value;
+  if (!task || busy.value || (action === "complete" ? task.can_approve === false : task.can_reject === false)) return;
+  const evidence = action === "complete" ? task.approval_evidence : undefined;
+  if (evidence && !evidencePaths.value.length) {
+    error.value = "请上传审批凭证";
+    return;
+  }
   if (action === "reject" && !comment.value.trim()) {
     error.value = "请填写驳回原因";
     return;
@@ -55,19 +89,28 @@ async function act(action: "complete" | "reject") {
     busy.value ||
     !(await confirmAction(
       "确认办理",
-      action === "complete" ? "确认通过此待办？" : "确认驳回此待办？",
+      evidence?.confirmation || (action === "complete" ? "确认通过此待办？" : "确认驳回此待办？"),
     ))
   )
     return;
+  if (busy.value) return;
   busy.value = true;
+  const attachments: string[] = [];
   try {
+    if (evidence) {
+      for (const path of evidencePaths.value) {
+        attachments.push(await uploadPhoto(path, evidence.scene_code));
+      }
+    }
     await requestApi({
       path: `/api/workflow_task/${action}/${encodeURIComponent(id.value)}`,
       method: "POST",
-      data: { comment: comment.value.trim() },
+      data: { comment: comment.value.trim(), ...(attachments.length ? { attachment_ids: attachments } : {}) },
     });
+    evidencePaths.value = [];
     await load();
   } catch (reason) {
+    await Promise.allSettled(attachments.map(discardFile));
     error.value = reason instanceof Error ? reason.message : "办理失败";
   } finally {
     busy.value = false;
@@ -117,7 +160,13 @@ async function act(action: "complete" | "reject") {
         </view>
       </view>
 
-      <view v-if="detail.status_code === 'pending'" class="action-card card">
+      <view v-if="detail.approval_evidence_items?.length" class="detail-card card">
+        <text class="block-title">审批凭证</text>
+        <image v-for="file in detail.approval_evidence_items" :key="file.id"
+          class="field-avatar" :src="fileUrl(file.url)" mode="aspectFill" @tap="previewEvidence(fileUrl(file.url))" />
+      </view>
+
+      <view v-if="detail.status_code === 'pending' && (detail.can_approve !== false || detail.can_reject !== false)" class="action-card card">
         <text class="block-title">办理意见</text>
         <textarea
           v-model="comment"
@@ -125,9 +174,16 @@ async function act(action: "complete" | "reject") {
           maxlength="200"
           placeholder="同意时选填，驳回时必须填写原因"
         />
+        <view v-if="detail.approval_evidence">
+          <text>{{ detail.approval_evidence.title }}</text>
+          <button :disabled="busy" @tap="selectEvidence(detail.approval_evidence.max_count)">
+            {{ evidencePaths.length ? '已选 ' + evidencePaths.length + ' 张照片，重新选择' : '选择照片' }}
+          </button>
+        </view>
         <text v-if="error" class="inline-error">{{ error }}</text>
         <view v-if="hasPermission('workflow_task:complete')" class="action-row">
           <button
+            v-if="detail.can_reject !== false"
             class="action-button action-button--reject"
             :disabled="busy"
             @tap="act('reject')"
@@ -135,11 +191,12 @@ async function act(action: "complete" | "reject") {
             驳回
           </button>
           <button
+            v-if="detail.can_approve !== false"
             class="action-button action-button--approve"
             :disabled="busy"
             @tap="act('complete')"
           >
-            {{ busy ? "处理中…" : "通过" }}
+            {{ busy ? "处理中…" : (detail.approval_evidence?.submit_label || "通过") }}
           </button>
         </view>
         <view v-else class="permission-note">当前账号没有办理此任务的权限</view>

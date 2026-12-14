@@ -2,6 +2,7 @@
 export type AuthMenu = {
   id: string;
   parent_id?: string | null;
+  route_aliases?: string[];
   menu_key: string;
   menu_name: string;
   menu_type_code: "directory" | "menu" | "button" | string;
@@ -67,6 +68,7 @@ function toRoute(menu: AuthMenu, inheritedFeedback = false, level = 1): any {
         ? undefined
         : menu.component || undefined,
     redirect,
+    ...(!isExternal && menu.route_aliases?.length ? { alias: menu.route_aliases } : {}),
     meta: {
       ...(routeConfig.meta ?? {}),
       businessErrorFeedback,

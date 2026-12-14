@@ -154,3 +154,23 @@ class WarehouseAccessSave(BaseModel):
         if len(values) != len(set(values)):
             raise ValueError("管理账号不能重复")
         return values
+
+
+class WarehouseReviewAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    applicant_type_key: str = Field(min_length=1, max_length=64)
+    reviewer_user_id: UUID
+
+
+class WarehouseReviewSave(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_updated_at: AwareDatetime
+    is_requisition_review_required: bool
+    assignments: list[WarehouseReviewAssignment] = Field(default_factory=list, max_length=50)
+
+    @field_validator("assignments")
+    @classmethod
+    def unique_types(cls, values):
+        if len({value.applicant_type_key for value in values}) != len(values):
+            raise ValueError("申领人分类不能重复配置")
+        return values

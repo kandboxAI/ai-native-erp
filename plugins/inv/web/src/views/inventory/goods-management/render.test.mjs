@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { createRenderer, h, nextTick, ref } from "vue";
-import * as vue from "vue";
-import { parse, compileScript } from "vue/compiler-sfc";
-import ts from "typescript";
+
+const requireWeb = createRequire(new URL("../../../../../../core/web/package.json", import.meta.url));
+const vue = requireWeb("vue");
+const { createRenderer, h, nextTick, ref } = vue;
+const { parse, compileScript } = requireWeb("vue/compiler-sfc");
+const ts = requireWeb("typescript");
 
 const { descriptor } = parse(
   readFileSync(new URL("./index.vue", import.meta.url), "utf8"),
@@ -153,7 +156,7 @@ async function render(grants, error, props = {}) {
         return { __esModule: true, default: crudTab };
       if (id === "./GoodsImportDialog.vue")
         return { __esModule: true, default: () => null };
-      if (id === "./WarehouseRequisitionScopeDialog.vue" || id === "./WarehouseAccessDialog.vue")
+      if (id === "./WarehouseRequisitionScopeDialog.vue" || id === "./WarehouseAccessDialog.vue" || id === "./WarehouseReviewDialog.vue")
         return { __esModule: true, default: () => null };
       if (id.startsWith("@/api/") || id.startsWith("@plugins/inv/web/src/api/"))
         return api;

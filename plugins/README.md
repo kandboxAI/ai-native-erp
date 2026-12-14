@@ -8,11 +8,13 @@
 
 在仓库根目录用 `python scripts/erp.py use <key>` 选择并检查已有源码；`python scripts/erp.py install <ZIP>` 导入并检查；`python scripts/erp.py pack <key>` 交付。Linux 使用 python3。随后重启前后端，在管理端为租户开通。
 
+客户交付时，在 ERP 部署中统一设置系统名称、Logo 和登录页。 [客户品牌配置](../README.md#客户品牌配置)
+
 ## 当前开发目录中的业务
 
 | 插件 | 职责 | 使用说明 |
 | --- | --- | --- |
-| edu | 教育及 hr/ar/fac/tkt 内部模块，套件仅包含共享 inv | 教育使用（开发仓库/插件中的 `core/docs/edu-plugin-integration.md`，未随纯底座分发）、插件说明（开发仓库/插件中的 `edu/README.md`，未随纯底座分发） |
+| edu | 教育、人事、应收、设施和工单，依赖 inv、knowledge | [EDU 使用](edu/docs/edu-plugin-integration.md)、[插件说明](edu/README.md) |
 | mes | 制造执行，套件入口 | [MES 使用](core/docs/mes-plugin-integration.md)、插件说明（开发仓库/插件中的 `mes/README.md`，未随纯底座分发） |
 | inv | 物资与库存，教育/MES 共享 | 库存说明（开发仓库/插件中的 `inv/README.md`，未随纯底座分发） |
 

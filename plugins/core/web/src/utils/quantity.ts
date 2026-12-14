@@ -19,3 +19,15 @@ export function formatQuantity(
   const sign = match[1] === "-" && (integer !== "0" || fraction) ? "-" : "";
   return `${sign}${integer}${fraction ? `.${fraction}` : ""}`;
 }
+
+export function normalizeDecimalInput(
+  value: number | null | undefined,
+  maximumFractionDigits: number
+): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  const rounded = new Intl.NumberFormat("en-US", {
+    useGrouping: false,
+    maximumFractionDigits
+  }).format(value);
+  return Number(rounded);
+}

@@ -1,0 +1,11 @@
+format_version = 1
+key = "edu"
+name = "教育套件"
+version = "0.2.38"
+# Dependencies are resolved from plugin.toml; do not duplicate their versions here.
+plugins = ["edu"]
+
+[desktop]
+product_name = "教育智能助手"
+app_id = "org.ai-native-erp.edu"
+artifact_prefix = "edu-erp"

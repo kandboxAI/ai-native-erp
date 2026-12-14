@@ -291,7 +291,7 @@
           <el-col :span="12">
             <el-form-item label="基本单位" prop="unit_code">
               <el-select
-                v-model="form.unit_code" :disabled="basicFieldsLocked"
+                v-model="form.unit_code" :disabled="basicFieldsLocked" @change="form.unit_weight_kg = null"
                 filterable
                 style="width: 100%"
               >
@@ -319,6 +319,20 @@
                   :value="o.value"
                 />
               </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col v-if="showUnitWeight" :span="12">
+            <el-form-item label="单位净重（千克）" prop="unit_weight_kg">
+              <el-input-number
+                v-model="form.unit_weight_kg"
+                :disabled="basicFieldsLocked"
+                :min="0.000001"
+                :max="999999.999999"
+                :precision="6"
+                :controls="false"
+                placeholder="填写不含外包装的重量"
+                class="w-full"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -463,7 +477,7 @@ const downloadingTemplate = ref(false);
 const exporting = ref(false);
 const rows = ref<Item[]>([]);
 const total = ref(0);
-const categories = ref<{ id: string; category_name: string }[]>([]);
+const categories = ref<{ id: string; category_name: string; unit_weight_required_codes?: string[] }[]>([]);
 const suppliers = ref<SupplierOption[]>([]);
 const warehouseOptions = ref<ItemWarehouseOption[]>([]);
 const editableWarehouseOptions = ref<ItemWarehouseOption[]>([]);
@@ -493,8 +507,9 @@ const formWarehouseOptions = computed(() => {
 });
 const formRef = ref<FormInstance>();
 
-type ItemForm = Omit<ItemBody, "unit_price"> & {
+type ItemForm = Omit<ItemBody, "unit_price" | "unit_weight_kg"> & {
   unit_price?: number | null;
+  unit_weight_kg?: number | null;
 };
 const emptyForm = (): ItemForm => ({
   warehouse_ids: [],
@@ -505,6 +520,7 @@ const emptyForm = (): ItemForm => ({
   unit_code: "piece",
   sub_unit_code: null,
   unit_price: null,
+  unit_weight_kg: null,
   default_supplier_id: null,
   is_asset_managed: false,
   default_asset_type_code: null,
@@ -514,11 +530,18 @@ const emptyForm = (): ItemForm => ({
   remark: ""
 });
 const form = reactive<ItemForm>(emptyForm());
-const rules: FormRules = {
+const requiresUnitWeight = computed(() => Boolean(
+  categories.value.find(category => category.id === form.category_id)?.unit_weight_required_codes?.includes(form.unit_code)
+));
+const showUnitWeight = computed(() => requiresUnitWeight.value || form.unit_weight_kg != null);
+const rules = computed<FormRules>(() => ({
   warehouse_ids: [{ required: true, type: "array", min: 1, message: "请选择至少一个适用仓库", trigger: "change" }],
   item_name: [{ required: true, message: "请输入物料名称", trigger: "blur" }],
-  unit_code: [{ required: true, message: "请选择单位", trigger: "change" }]
-};
+  unit_code: [{ required: true, message: "请选择单位", trigger: "change" }],
+  unit_weight_kg: requiresUnitWeight.value && !editing.value
+    ? [{ required: true, type: "number", min: 0.000001, message: "请输入大于 0 的重量", trigger: "change" }]
+    : []
+}));
 
 async function load() {
   loading.value = true;
@@ -614,6 +637,7 @@ function openDialog(row?: Item) {
     Object.assign(form, {
       ...row,
       warehouse_ids: [...(row.warehouse_ids || [])],
+      unit_weight_kg: row.unit_weight_kg == null ? null : Number(row.unit_weight_kg),
       unit_price: row.unit_price == null ? null : Number(row.unit_price)
     });
   }
@@ -657,6 +681,7 @@ async function save() {
       specification: form.specification || null,
       unit_code: form.unit_code,
       sub_unit_code: form.sub_unit_code || null,
+      ...(showUnitWeight.value || editing.value?.unit_weight_kg != null ? { unit_weight_kg: form.unit_weight_kg } : {}),
       unit_price: form.unit_price ?? null,
       default_supplier_id: form.default_supplier_id || null,
       is_asset_managed: form.is_asset_managed,

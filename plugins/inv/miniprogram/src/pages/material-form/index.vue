@@ -21,7 +21,15 @@ const purpose = ref("");
 const custodyLocationNote = ref("");
 const warehouseId = ref("");
 const warehouses = ref<RequisitionWarehouseOption[]>([]);
-const approvalDepartmentName = computed(() => warehouses.value.find((item) => item.id === warehouseId.value)?.requisition_approval_department_name);
+const selectedWarehouse = computed(() => warehouses.value.find((item) => item.id === warehouseId.value));
+const approvalError = computed(() => selectedWarehouse.value?.requisition_approval_error || "");
+const approvalPath = computed(() => {
+  if (approvalError.value) return "审批配置待完善";
+  const warehouse = selectedWarehouse.value;
+  return warehouse?.requisition_approval_steps?.length
+    ? warehouse.requisition_approval_steps.join(" → ")
+    : warehouse?.requisition_approval_label || warehouse?.requisition_approval_department_name || "仓库审批";
+});
 const materials = ref<MaterialOption[]>([]);
 const quantities = ref<Record<string, number>>({});
 const optionKey = (item: MaterialOption) => `${item.warehouse_id}:${item.id}`;
@@ -113,6 +121,8 @@ function clearKeyword() {
 
 async function submit() {
   if (submitting.value) return;
+  if (approvalError.value)
+    return uni.showToast({ title: approvalError.value, icon: "none" });
   if (photos.value.some((item) => item.status !== "ready"))
     return uni.showToast({
       title: "请等待照片上传完成或移除失败照片",
@@ -205,7 +215,8 @@ onMounted(initialize);
       </view>
     </view>
     <view v-if="warehouseId" class="card section-gap">
-      <text>审批部门：{{ approvalDepartmentName || '未配置' }}</text>
+      <text>审批流程：{{ approvalPath }}</text>
+      <text v-if="approvalError" class="approval-error">{{ approvalError }}</text>
     </view>
     <view class="card purpose-card"
       ><text class="title-md">领用用途</text
@@ -311,7 +322,7 @@ onMounted(initialize);
       ><button
         class="btn-primary"
         :loading="submitting"
-        :disabled="submitting || !warehouseId || selectedCount === 0"
+        :disabled="submitting || !warehouseId || selectedCount === 0 || Boolean(approvalError)"
         @tap="submit"
       >
         提交申请
@@ -323,6 +334,12 @@ onMounted(initialize);
 <style scoped lang="scss">
 .form-page {
   padding-bottom: 150rpx;
+}
+.approval-error {
+  display: block;
+  margin-top: 12rpx;
+  color: #c45656;
+  font-size: 24rpx;
 }
 .warehouse-card {
   margin-bottom: 18rpx;

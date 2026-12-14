@@ -16,7 +16,7 @@ from app.modules.role_menu.models import SysRoleMenu
 from app.modules.user_role.models import SysUserRole
 from app.modules.navigation.repository import RETIRED_MENU_KEYS
 from app.framework.deployment import is_menu_enabled, menu_plugin_owner
-from app.framework.catalog import default_menu_permissions, menu_display_component, menu_display_icon, menu_display_name, embedded_menu_owners, hidden_navigation_directories, retired_menu_keys, menu_display_parent_definitions, menu_navigation_meta
+from app.framework.catalog import default_menu_permissions, menu_display_component, menu_display_icon, menu_display_name, embedded_menu_owners, hidden_navigation_directories, retired_menu_keys, menu_display_parent_definitions, menu_navigation_meta, menu_previous_paths
 from app.framework.menu_composition import compose_menus
 
 from .models import SysMenu
@@ -106,14 +106,19 @@ def _node(row: SysMenu, permission_keys: dict[UUID, str]) -> dict[str, Any]:
     return {**item.model_dump(mode="json"), "children": []}
 
 
-def build_tree(rows: list[SysMenu], permission_keys: dict[UUID, str], *, embedded_owners=None, navigation_meta=None, hidden_directories=frozenset()) -> list[dict[str, Any]]:
+def build_tree(rows: list[SysMenu], permission_keys: dict[UUID, str], *, embedded_owners=None, navigation_meta=None, hidden_directories=frozenset(), previous_paths=None) -> list[dict[str, Any]]:
     nodes = {row.id: _node(row, permission_keys) for row in rows}
     for row in rows:
         if row.menu_type_code == "directory" and row.menu_key in hidden_directories:
             nodes[row.id]["is_visible"] = False
     visible_owners = {row.menu_key: row for row in rows if row.is_active and nodes[row.id]["is_visible"] and row.path}
+    authorized_paths = {row.path for row in rows if row.is_active and not row.is_external}
     for row in rows:
         node = nodes[row.id]
+        if previous_paths and row.is_active and row.menu_type_code == "menu" and not row.is_external:
+            aliases = [path for path in previous_paths.get(row.menu_key, ()) if path not in authorized_paths]
+            if aliases:
+                node["route_aliases"] = aliases
         navigation = (navigation_meta or {}).get(row.menu_key)
         if navigation and row.path == navigation[0] and row.menu_type_code == "menu" and not row.is_external:
             node.setdefault("flex_form", {}).setdefault("route", {}).setdefault("meta", {}).update(navigation[1])
@@ -237,6 +242,13 @@ class MenuRepository(SqlModelCrudRepository):
             row.updated_at, row.updated_by = utc_now(), user_id
         return changed
 
+    async def restore_declared_entry(self,session,menu_key,expected_path,user_id):
+        from app.framework.db.models import utc_now
+        row=(await session.execute(select(SysMenu).where(SysMenu.menu_key==menu_key,SysMenu.path==expected_path,SysMenu.deleted_at.is_(None)).with_for_update())).scalars().first()
+        if row is None or row.menu_type_code!='menu' or row.is_external or row.is_visible:return False
+        row.is_visible=True;row.updated_at=utc_now();row.updated_by=user_id
+        return True
+
     async def hide_legacy_entry(self, session, menu_key, expected_path, user_id) -> bool:
         """保留旧路由、授权和 ID，仅收起重复导航入口。"""
         from app.framework.db.models import utc_now
@@ -334,7 +346,7 @@ class MenuRepository(SqlModelCrudRepository):
         authorized = await self.authorized_rows_for_user(session, current_user)
         roots = build_tree(authorized, await self._permission_keys(session, [row.permission_id for row in authorized]),
                            embedded_owners=embedded_menu_owners(), navigation_meta=menu_navigation_meta(),
-                           hidden_directories=hidden_navigation_directories())
+                           hidden_directories=hidden_navigation_directories(), previous_paths=menu_previous_paths())
         roots = compose_menus(roots, set(current_user.enabled_plugin_keys))
         return _prune_empty_directories(roots)
 

@@ -1,11 +1,11 @@
 """物料适用仓库的范围查询与有效期持久化；不修改库存或安全阈值。"""
-from sqlalchemy import func, inspect, text, union
+from sqlalchemy import and_, func, inspect, or_, text, union
 from sqlmodel import select
-from app.auth.scope_filters import scoped_conditions, register_related_scope, resolve_effective_data_scope
+from app.auth.scope_filters import has_all_organization_access, scoped_conditions, register_related_scope, resolve_effective_data_scope
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.modules.organization.models import SysOrg
-from ..models import InvItemWarehouse, InvWarehouse, InvStockBalance, InvStockTransaction
+from ..models import InvItemWarehouse, InvItemWarehouseSetting, InvWarehouse, InvStockBalance, InvStockTransaction
 from ..warehouse.access_repository import authorized_warehouse_ids
 
 SHARED_PERMISSION = "inventory_product:manage_shared"
@@ -21,6 +21,33 @@ def related_material_condition(model, user):
 
 
 register_related_scope("md_item", related_material_condition)
+
+
+def material_catalog_scope_conditions(model, user, permission_key):
+    conditions = scoped_conditions(model, user, permission_key)
+    scope = resolve_effective_data_scope(user, permission_key)
+    if scope not in ("organization", "department") or has_all_organization_access(user, permission_key):
+        return conditions
+
+    now = utc_now()
+    applicability = select(InvItemWarehouse.warehouse_id).where(
+        InvItemWarehouse.item_id == model.id, InvItemWarehouse.valid_from <= now,
+        or_(InvItemWarehouse.valid_to.is_(None), InvItemWarehouse.valid_to > now),
+    )
+    settings = select(InvItemWarehouseSetting.warehouse_id).where(
+        InvItemWarehouseSetting.item_id == model.id, InvItemWarehouseSetting.deleted_at.is_(None),
+    )
+    balances = select(InvStockBalance.warehouse_id).where(InvStockBalance.item_id == model.id)
+    warehouses = select(InvWarehouse.id).where(
+        *scoped_conditions(InvWarehouse, user, permission_key), InvWarehouse.is_active.is_(True),
+    )
+    # 无仓库关系的刚导入物料可由建档人维护；已有关系的物料仍按仓库范围授权。
+    return [*conditions, or_(
+        applicability.where(InvItemWarehouse.warehouse_id.in_(warehouses)).exists(),
+        settings.where(InvItemWarehouseSetting.warehouse_id.in_(warehouses)).exists(),
+        balances.where(InvStockBalance.warehouse_id.in_(warehouses)).exists(),
+        and_(model.created_by == user.user_id, ~applicability.exists(), ~settings.exists(), ~balances.exists()),
+    )]
 
 
 class ItemWarehouseRepository:

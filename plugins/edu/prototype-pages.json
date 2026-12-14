@@ -1,0 +1,25 @@
+{
+  "description": "保留的旧原型页面已显示提示，不代表真实后端功能。",
+  "pages": [
+    "miniprogram/src/pages/league/index.vue",
+    "miniprogram/src/pages/stay/index.vue",
+    "miniprogram/src/pages/student-work-detail/index.vue",
+    "miniprogram/src/pages/student-works/index.vue",
+    "web/src/views/admissions/enrollment/index.vue",
+    "web/src/views/education/exam-security/components/PaperPreviewDialog.vue",
+    "web/src/views/education/exam-security/components/QuestionDetailDrawer.vue",
+    "web/src/views/education/exam-security/paper-generate.vue",
+    "web/src/views/education/exam-security/paper-management.vue",
+    "web/src/views/education/exam-security/question-bank.vue",
+    "web/src/views/education/exam-security/question-review.vue",
+    "web/src/views/education/teacher-business/index.vue",
+    "web/src/views/education/teacher-config/index.vue",
+    "web/src/views/education/teacher-duty/index.vue",
+    "web/src/views/education/teacher-portrait/TeacherPortraitOverview.vue",
+    "web/src/views/education/teacher-portrait/index.vue",
+    "web/src/views/education/teacher-rules/index.vue",
+    "web/src/views/education/teaching-quality/index.vue",
+    "web/src/views/students/homeroom-eval/index.vue",
+    "web/src/views/students/league/index.vue"
+  ]
+}

@@ -262,7 +262,7 @@ async def list_item_lots(session, item_id: UUID) -> list[dict]:
 async def warehouse_category_item_options(
     session: AsyncSession, current_user: AuthenticatedUser, *,
     permission_key: str, category_name: str, warehouse_no: str | None = None,
-    item_ids: set[UUID] | None = None,
+    item_ids: set[UUID] | None = None, require_warehouse_relation: bool = True,
 ) -> list[ItemOption]:
     """跨模块只读契约：返回已关联授权仓库、指定分类的启用物料元数据。
 
@@ -275,7 +275,14 @@ async def warehouse_category_item_options(
     return await item_repository.warehouse_category_options(
         session, current_user, permission_key=permission_key,
         warehouse_no=warehouse_no, category_name=category_name, item_ids=item_ids,
+        require_warehouse_relation=require_warehouse_relation,
     )
+
+
+def material_catalog_scope_conditions(user: AuthenticatedUser, permission_key: str):
+    """共享物料不要求已经入库时所用的查询范围。"""
+    from .products.warehouse_repository import material_catalog_scope_conditions as conditions
+    return conditions(MdItem, user, permission_key)
 
 
 __all__ = [

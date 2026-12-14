@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, tuple_
+from sqlalchemy import and_, case, false, func, not_, or_, true, tuple_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -31,6 +31,46 @@ from .schemas import RequisitionListQuery
 
 
 class RequisitionRepository:
+    @staticmethod
+    def management_scopes(user):
+        """原仓库查询范围与指定本人范围独立授权，合并只用于领用管理读取。"""
+        from app.modules.inventory.warehouse.review_repository import reviewer_scope_condition
+        warehouse_scope = false()
+        if "inventory_requisition:list" in user.permissions:
+            scope = table_scope_condition(InvMaterialRequisition, user, "inventory_requisition:list")
+            warehouse_scope = true() if scope is None else scope
+        return warehouse_scope, reviewer_scope_condition(InvMaterialRequisition, user)
+
+    @staticmethod
+    def management_type(warehouse_scope, review_scope):
+        # 同一单据仅展示一行：待本人前置优先；前置完成后有仓库范围则进入原仓库办理。
+        return case((and_(review_scope, or_(InvMaterialRequisition.status_code == "pending_review",
+            not_(warehouse_scope))), "review"), else_="warehouse")
+
+    async def management_requests(self, session, query, user):
+        warehouse_scope, review_scope = self.management_scopes(user)
+        handling_type = self.management_type(warehouse_scope, review_scope)
+        conditions = [or_(warehouse_scope, review_scope), *self.query_conditions(query)]
+        if query.handling_type_key:
+            conditions.append(handling_type == query.handling_type_key)
+        # 类型与单据在同一查询返回，避免审批/转交并发时二次查询得到不同的归属。
+        base = select(InvMaterialRequisition, handling_type.label("handling_type_key")).where(*conditions)
+        return await self.page_requests(session, query, base)
+
+    async def management_warehouses(self, session, user):
+        """筛选选项：原可管理仓库加上已有指定本人申请的仓库，不授予管理关系。"""
+        _, review_scope = self.management_scopes(user)
+        warehouse_scope = false()
+        if "inventory_requisition:list" in user.permissions:
+            scope = table_scope_condition(InvWarehouse, user, "inventory_requisition:list")
+            warehouse_scope = true() if scope is None else scope
+        review_warehouse = select(InvMaterialRequisition.id).where(
+            InvMaterialRequisition.warehouse_id == InvWarehouse.id, review_scope).exists()
+        rows = (await session.exec(select(InvWarehouse).where(
+            InvWarehouse.deleted_at.is_(None), InvWarehouse.is_active.is_(True),
+            or_(warehouse_scope, review_warehouse)).order_by(InvWarehouse.warehouse_name, InvWarehouse.id))).all()
+        return {row.id: row for row in rows}
+
     async def personal_custody_recipient(self, session, request):
         """已鉴权申请的最小人员引用；仅核对原申领人及其当前部门，不发布人员目录。"""
         recipient = (await session.exec(select(SysUser).where(
@@ -65,7 +105,11 @@ class RequisitionRepository:
         ))).first()
 
     async def is_visible(self, session, row, user, permission: str) -> bool:
-        condition = table_scope_condition(InvMaterialRequisition, user, permission)
+        if permission == "inventory_requisition:review":
+            from app.modules.inventory.warehouse.review_repository import reviewer_scope_condition
+            condition = reviewer_scope_condition(InvMaterialRequisition, user)
+        else:
+            condition = table_scope_condition(InvMaterialRequisition, user, permission)
         if condition is None:
             return True
         return (await session.exec(select(InvMaterialRequisition.id).where(
@@ -85,7 +129,7 @@ class RequisitionRepository:
     async def has_open_warehouse_requests(self, session: AsyncSession, warehouse_id: UUID) -> bool:
         return (await session.exec(select(InvMaterialRequisition.id).where(
             InvMaterialRequisition.warehouse_id == warehouse_id,
-            InvMaterialRequisition.status_code.in_(["submitted", "approved"]),
+            InvMaterialRequisition.status_code.in_(["pending_review", "submitted", "approved"]),
         ).limit(1))).first() is not None
 
     async def department_name(self, session: AsyncSession, department_id: UUID | None) -> str | None:
@@ -290,20 +334,32 @@ class RequisitionRepository:
         current_user: AuthenticatedUser,
         *,
         mine: bool,
+        review: bool = False,
     ) -> tuple[int, list[InvMaterialRequisition]]:
         conditions: list[Any] = []
-        if mine:
+        if review:
+            from app.modules.inventory.warehouse.review_repository import reviewer_scope_condition
+            conditions.append(reviewer_scope_condition(InvMaterialRequisition, current_user))
+        elif mine:
             conditions.append(InvMaterialRequisition.applicant_user_id == current_user.user_id)
         else:
             scope = table_scope_condition(InvMaterialRequisition, current_user, "inventory_requisition:list")
             if scope is not None:
                 conditions.append(scope)
+        base = select(InvMaterialRequisition).where(*conditions, *self.query_conditions(query))
+        return await self.page_requests(session, query, base)
+
+    @staticmethod
+    def query_conditions(query):
+        conditions = []
         if query.status_code:
             conditions.append(InvMaterialRequisition.status_code == query.status_code)
         if query.department_id:
             conditions.append(InvMaterialRequisition.department_id == query.department_id)
         if query.warehouse_id:
             conditions.append(InvMaterialRequisition.warehouse_id == query.warehouse_id)
+        if query.review_type_key:
+            conditions.append(InvMaterialRequisition.review_type_key == query.review_type_key)
         if query.keyword:
             pattern = f"%{query.keyword.strip()}%"
             conditions.append(
@@ -314,11 +370,14 @@ class RequisitionRepository:
                     InvMaterialRequisition.purpose.ilike(pattern),
                 )
             )
-        base = select(InvMaterialRequisition).where(*conditions)
+        return conditions
+
+    @staticmethod
+    async def page_requests(session, query, base):
         total = (await session.exec(select(func.count()).select_from(base.subquery()))).one()
         rows = (
             await session.exec(
-                base.order_by(InvMaterialRequisition.created_at.desc())
+                base.order_by(InvMaterialRequisition.created_at.desc(), InvMaterialRequisition.id.desc())
                 .limit(query.page_size)
                 .offset((query.page - 1) * query.page_size)
             )

@@ -9,6 +9,7 @@ from app.auth.schemas import AuthenticatedUser
 from app.core.response import success_response
 from app.framework.crud.router import build_crud_router
 
+from ..item_policy import required_unit_weights
 from .schemas import (
     ItemCategoryCreate,
     ItemCategoryListQuery,
@@ -37,7 +38,12 @@ async def category_options(
         require_any_permissions(["inventory_product_category:list", "inventory_product:list", "inventory_item:list"])
     ),
 ) -> dict[str, Any]:
-    return success_response({"items": await category_service.options()})
+    items = await category_service.options()
+    requirements = required_unit_weights(current_user)
+    for item in items:
+        if unit_codes := requirements.get(item["category_name"]):
+            item["unit_weight_required_codes"] = sorted(unit_codes)
+    return success_response({"items": items})
 
 
 item_router = build_crud_router(

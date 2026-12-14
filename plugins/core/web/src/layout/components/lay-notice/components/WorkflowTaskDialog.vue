@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
-import { getFileUrl } from "@/api/systemFile";
+import { ElMessage, type UploadRequestOptions } from "element-plus";
+import { discardFile, getFileUrl, uploadFile, type FileItem } from "@/api/systemFile";
 import {
   completeWorkflowTask,
   getWorkflowTaskDetail,
+  listWorkflowTaskBusinessTypes,
+  type WorkflowTaskBusinessTypeOption,
   rejectWorkflowTask,
   type WorkflowBusinessDetailTable,
   type WorkflowTaskDetail
@@ -19,6 +21,7 @@ import WorkflowApprovalProgress from "@/components/workflow/WorkflowApprovalProg
 import WorkflowContractPreview from "@/components/workflow/WorkflowContractPreview.vue";
 import MarkdownPreview from "@/components/MarkdownPreview/index.vue";
 import MarkdownComparison from "@/components/MarkdownComparison/index.vue";
+import ActionButton from "@/components/ActionButton/index.vue";
 
 export type WorkflowTaskDialogFallback = {
   id?: string | null;
@@ -69,7 +72,40 @@ const emit = defineEmits<{
 const todoDetailLoading = ref(false);
 const todoActionLoading = ref(false);
 const todoDetail = ref<WorkflowTaskDetail | null>(null);
+const businessTypeOptions = ref<WorkflowTaskBusinessTypeOption[]>([]);
 const approvalComment = ref("");
+const evidenceFiles = ref<FileItem[]>([]);
+const evidenceConfirmed = ref(false);
+const evidenceUploading = ref(false);
+const evidenceForm = computed(() => todoDetail.value?.approval_evidence);
+const savedEvidence = computed(() => todoDetail.value?.approval_evidence_items ?? []);
+
+async function uploadEvidence({ file }: UploadRequestOptions) {
+  const detail = todoDetail.value;
+  const form = evidenceForm.value;
+  if (!detail || !form || evidenceUploading.value || evidenceFiles.value.length >= form.max_count) return;
+  evidenceUploading.value = true;
+  try {
+    const item = await uploadFile(file, form.scene_code);
+    if (todoDetail.value === detail && props.modelValue) evidenceFiles.value.push(item);
+    else await discardFile(item.id).catch(() => undefined);
+  } catch (error) {
+    ElMessage.error(getHttpErrorMessage(error, "凭证上传失败"));
+  } finally {
+    evidenceUploading.value = false;
+  }
+}
+
+function removeEvidence(id: string) {
+  evidenceFiles.value = evidenceFiles.value.filter(file => file.id !== id);
+  void discardFile(id).catch(() => undefined);
+}
+
+function clearEvidence() {
+  for (const file of evidenceFiles.value) void discardFile(file.id).catch(() => undefined);
+  evidenceFiles.value = [];
+  evidenceConfirmed.value = false;
+}
 
 async function openOriginal(fileId: string) {
   try {
@@ -140,7 +176,20 @@ const dialogWidth = computed(() =>
 
 function businessTypeLabel(type?: string | null) {
   if (!type) return "—";
-  return type;
+  return (
+    businessTypeOptions.value.find(option => option.value === type)?.label ?? type
+  );
+}
+
+async function loadBusinessTypeOptions() {
+  businessTypeOptions.value = [];
+  try {
+    const res = await listWorkflowTaskBusinessTypes();
+    if (res.code !== 0) throw new Error(res.message || "加载业务类型失败");
+    businessTypeOptions.value = res.data ?? [];
+  } catch (e: unknown) {
+    ElMessage.warning(getHttpErrorMessage(e, "加载业务类型失败"));
+  }
 }
 
 function displayValue(value: unknown) {
@@ -214,10 +263,14 @@ async function loadDetail() {
     return;
   }
   todoDetail.value = null;
+  clearEvidence();
   approvalComment.value = "";
   todoDetailLoading.value = true;
   try {
-    const res = await getWorkflowTaskDetail(taskId);
+    const [res] = await Promise.all([
+      getWorkflowTaskDetail(taskId),
+      loadBusinessTypeOptions()
+    ]);
     if (res.code !== 0) throw new Error(res.message || "加载待办详情失败");
     todoDetail.value = res.data;
   } catch (e: unknown) {
@@ -231,6 +284,7 @@ async function loadDetail() {
 function onClosed() {
   todoDetail.value = null;
   approvalComment.value = "";
+  clearEvidence();
   emit("closed");
 }
 
@@ -249,6 +303,11 @@ async function handleTodoAction(action: "complete" | "reject") {
   if (todoActionLoading.value) return;
   const taskId = todoDetail.value?.id || resolvedTaskId.value;
   if (!taskId) return;
+  if (action === "complete" && evidenceForm.value &&
+      (!evidenceConfirmed.value || !evidenceFiles.value.length || evidenceUploading.value)) {
+    ElMessage.warning("请上传凭证并确认已核实家长同意");
+    return;
+  }
   const comment = actionComment(action);
   if (comment === null) return;
 
@@ -256,10 +315,11 @@ async function handleTodoAction(action: "complete" | "reject") {
   try {
     const res =
       action === "complete"
-        ? await completeWorkflowTask(taskId, comment)
+        ? await completeWorkflowTask(taskId, comment, evidenceForm.value ? evidenceFiles.value.map(file => file.id) : undefined)
         : await rejectWorkflowTask(taskId, comment);
     if (res.code !== 0) throw new Error(res.message || "操作失败");
-    ElMessage.success(action === "complete" ? "已同意" : "已驳回");
+    ElMessage.success(evidenceForm.value ? "家长同意凭证已提交" : action === "complete" ? "已同意" : "已驳回");
+    evidenceFiles.value = [];
     emitter.emit("workflowBusinessChanged", {
       business_type:
         todoDetail.value?.business_type_code ||
@@ -334,7 +394,9 @@ watch(
             <el-descriptions-item label="到达时间">
               {{
                 formatDetailTime(
-                  props.fallbackTask?.arrived_at || props.fallbackTask?.time
+                  todoDetail?.arrived_at ||
+                    props.fallbackTask?.arrived_at ||
+                    props.fallbackTask?.time
                 )
               }}
             </el-descriptions-item>
@@ -497,8 +559,30 @@ watch(
           :business-id="todoDetail?.business_id || ''"
         />
 
+        <div v-if="savedEvidence.length" class="todo-detail-section">
+          <div class="todo-detail-section-title">审批凭证</div>
+          <div class="todo-attachment-list">
+            <el-image v-for="(file, index) in savedEvidence" :key="file.id"
+              class="todo-attachment-thumb" :src="file.url" fit="cover"
+              :preview-src-list="savedEvidence.map(item => item.url)" :initial-index="index" preview-teleported />
+          </div>
+        </div>
+        <div v-if="evidenceForm" class="todo-detail-section">
+          <div class="todo-detail-section-title">{{ evidenceForm.title }}</div>
+          <p>上传能核对本次外出时段的聊天截图或纸质签字照片。</p>
+          <el-upload :http-request="uploadEvidence" :show-file-list="false" accept="image/jpeg,image/png,image/webp"
+            :disabled="todoActionLoading || evidenceUploading || evidenceFiles.length >= evidenceForm.max_count">
+            <ActionButton intent="upload" :loading="evidenceUploading">上传图片</ActionButton>
+          </el-upload>
+          <div v-for="file in evidenceFiles" :key="file.id">
+            <el-link :href="file.url" target="_blank" rel="noopener noreferrer">{{ file.name }}</el-link>
+            <el-button link :disabled="todoActionLoading" @click="removeEvidence(file.id)">移除</el-button>
+          </div>
+          <el-checkbox v-model="evidenceConfirmed" :disabled="todoActionLoading">{{ evidenceForm.confirmation }}</el-checkbox>
+        </div>
+
         <div
-          v-if="todoDetail?.status_code === 'pending'"
+          v-if="todoDetail?.can_act"
           class="todo-detail-section"
         >
           <div class="todo-detail-section-title">
@@ -546,8 +630,9 @@ watch(
         >
           {{ props.secondaryActionLabel }}
         </el-button>
-        <template v-if="todoDetail?.status_code === 'pending'">
+        <template v-if="todoDetail?.can_act">
           <el-button
+            v-if="todoDetail.can_reject !== false"
             data-action="warning"
             type="danger"
             :loading="todoActionLoading"
@@ -556,12 +641,13 @@ watch(
             驳回
           </el-button>
           <el-button
+            v-if="todoDetail.can_approve !== false"
             data-action="success"
             type="primary"
             :loading="todoActionLoading"
             @click="handleTodoAction('complete')"
           >
-            同意
+            {{ evidenceForm ? evidenceForm.submit_label || `提交${evidenceForm.title}` : "同意" }}
           </el-button>
         </template>
       </div>

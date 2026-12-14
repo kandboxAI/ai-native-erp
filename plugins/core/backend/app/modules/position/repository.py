@@ -1,4 +1,6 @@
 """岗位配置查询与关联校验，复用通用 CRUD 的范围和审计。"""
+from contextvars import ContextVar
+
 from sqlmodel import select
 
 from app.auth.scope_filters import scoped_conditions
@@ -8,6 +10,12 @@ from app.modules.department.models import SysDepartment
 
 from .models import SysPosition
 from .schemas import PositionItem, PositionWrite
+
+
+# 仅向生命周期扩展传递本次保存的建库选项，不写入岗位表。
+create_knowledge_base = ContextVar("position_create_knowledge_base", default=True)
+is_knowledge_review_exempt = ContextVar("position_knowledge_review_exempt", default=True)
+knowledge_base_selection = ContextVar("position_knowledge_base_selection", default=())
 
 
 async def normalize_position(session, data, user, entity):
@@ -39,6 +47,27 @@ async def normalize_position(session, data, user, entity):
 
 
 class PositionRepository(SqlModelCrudRepository):
+    async def create(self, session, payload, current_user):
+        token = create_knowledge_base.set(payload.get("create_knowledge_base", True))
+        review_token = is_knowledge_review_exempt.set(payload.get("is_knowledge_review_exempt", True))
+        try:
+            return await super().create(session, payload, current_user)
+        finally:
+            is_knowledge_review_exempt.reset(review_token)
+            create_knowledge_base.reset(token)
+
+    async def update(self, session, item_id, payload, current_user):
+        token = create_knowledge_base.set(payload.get("create_knowledge_base", False))
+        review_token = is_knowledge_review_exempt.set(payload.get("is_knowledge_review_exempt", True))
+        selection_token = knowledge_base_selection.set(
+            (payload["knowledge_base_id"], payload.get("is_knowledge_review_exempt")) if "knowledge_base_id" in payload else ())
+        try:
+            return await super().update(session, item_id, payload, current_user)
+        finally:
+            knowledge_base_selection.reset(selection_token)
+            is_knowledge_review_exempt.reset(review_token)
+            create_knowledge_base.reset(token)
+
     async def before_commit(self, session, entity, user, action):
         from app.framework.catalog import iter_module_attr
         from app.framework.plugin import loaded_plugin_manifests
