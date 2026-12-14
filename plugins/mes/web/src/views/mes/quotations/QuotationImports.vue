@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { drawingAccept } from "../drawingFormats";
 import { actionMessage } from "@/utils/message";
 import ActionButton from "@/components/ActionButton/index.vue";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from "vue";
@@ -244,7 +245,7 @@ async function uploadDrawings() {
       hidden
       multiple
       type="file"
-      accept=".pdf,.stp,.step"
+      :accept="drawingAccept"
       @change="readDrawings"
     />
   </div>
@@ -369,7 +370,7 @@ async function uploadDrawings() {
       }}
     </p>
     <p class="drawing-import-help">
-      文件名与图号一致 · PDF / STP / STEP · 单份 ≤ 20MB
+      文件名与图号一致 · 一份 PDF 和一份其他原件（如 SLDPRT、PRT、STEP、IGES） · DXF ≤ 30MB，其他 ≤ 20MB
     </p>
     <el-alert
       v-if="drawings.length"

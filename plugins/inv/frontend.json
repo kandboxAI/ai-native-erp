@@ -16,6 +16,20 @@
     "pages/asset-handovers/index"
   ],
   "miniapp_service_provider": "miniprogram/services.ts",
+  "web_menu_icons": {
+    "InventoryTransfer": "ri:arrow-left-right-line",
+    "InventoryBorrow": "ri:exchange-line",
+    "InventoryDamage": "ri:file-damage-line",
+    "InventoryGoods": "ri:folder-3-line",
+    "InventoryProducts": "ri:box-3-line",
+    "InventoryProductCategories": "ri:price-tag-3-line",
+    "InventoryWarehouses": "ri:home-gear-line",
+    "InventorySuppliers": "ri:truck-line",
+    "InventorySupplierCategories": "ri:group-line",
+    "AssetManagement": "ri:archive-drawer-line",
+    "AssetManagementLedger": "ri:book-2-line",
+    "AssetHandovers": "ri:shake-hands-line"
+  },
   "web_applications": [
     {
       "title": "物资与库存",

@@ -241,7 +241,7 @@ class CncDrawingFile(SQLModel, table=True):
         sa_column_kwargs={"comment": "L1 文件原件；文件生命周期由文件服务管理"},
     )
     kind_code: str = Field(
-        default="pdf", max_length=20, sa_column_kwargs={"comment": "字典 mes_cnc_file_kind；PDF 或 STEP"}
+        default="pdf", max_length=20, sa_column_kwargs={"comment": "字典 mes_cnc_file_kind；询价原件类型"}
     )
     sha256: str = Field(default="", max_length=64, sa_column_kwargs={"comment": "已校验文件的 SHA256"})
 

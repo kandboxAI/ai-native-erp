@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelAccept } from "../drawingFormats";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
@@ -162,7 +163,7 @@ async function selectFiles(event: Event) {
       ...originalGroup(kind === "pdf" ? "model" : "pdf"),
       ...selected,
     ];
-    changeNote.value = `上传更新${kind === "pdf" ? "二维图纸" : "三维模型"}：${selected[0].name}`;
+    changeNote.value = `上传更新${kind === "pdf" ? "二维图纸" : "模型或其他原件"}：${selected[0].name}`;
     saveFailed.value = false;
     await save();
   } catch (cause: any) {
@@ -182,7 +183,7 @@ function undo(kind: Kind) {
 async function save() {
   if (saving.value || !canEdit.value || !data.value) return;
   if (kinds.some((kind) => group(kind).length > 1)) {
-    actionMessage("请为当前货品选定一份 PDF 和一份 STP/STEP。原有多余文件会保留到历史版本。", "warning");
+    actionMessage("请为当前货品选定一份 PDF 和一份其他原件。原有多余文件会保留到历史版本。", "warning");
     return;
   }
   if (!dirty.value) {
@@ -190,7 +191,7 @@ async function save() {
     return;
   }
   if (!recognized.value.length) {
-    actionMessage("请先选择 PDF 图纸或 STP/STEP 模型", "warning");
+    actionMessage("请先选择 PDF 图纸或 其他原件", "warning");
     return;
   }
   if (!changeNote.value.trim()) {
@@ -302,7 +303,7 @@ onBeforeUnmount(() => {
         <div v-for="kind in kinds" :key="kind" class="drawing-group">
           <div class="heading">
             <strong>{{
-              kind === "pdf" ? "二维图纸 · PDF" : "三维模型 · STP / STEP"
+              kind === "pdf" ? "二维图纸 · PDF" : "模型或其他原件"
             }}</strong>
             <el-button
               v-if="canEdit"
@@ -345,7 +346,7 @@ onBeforeUnmount(() => {
         type="file"
         hidden
         :disabled="saving"
-        :accept="selectedKind === 'pdf' ? '.pdf' : '.stp,.step'"
+        :accept="selectedKind === 'pdf' ? '.pdf' : modelAccept"
         @change="selectFiles"
       />
       <template v-if="canEdit">

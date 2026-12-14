@@ -870,8 +870,7 @@ async function exportQuote(zip = false) {
           >
         </div>
         <p v-if="business" class="quotation-muted">
-          可一次上传二维图纸和三维模型，按同名图号配对。每项最多一份
-          PDF 和一份模型。
+          按同名图号配对，每项最多一份 PDF 和一份其他原件。自动报价支持 PDF、图片、DXF、单实体 STEP / IGES 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。需同时保留原件和配套 STEP 时，请使用「加工询价」。
         </p>
         <p v-if="price" class="quotation-muted">
           工程确认采用并完善单价，提交后进入报价初审。

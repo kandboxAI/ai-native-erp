@@ -9,14 +9,18 @@ HIDDEN_NAVIGATION_DIRECTORIES = ("MesExtensions",)
 MENU_COMPOSITIONS = [MenuComposition(
     plugin_key="mes", source_key="Inventory", target_key="MesWarehouse",
     aliases=(("InventoryStock", "MesWarehouseStock"), ("InventoryInbound", "MesWarehouseInbound"),
-             ("InventoryOutbound", "MesWarehouseOutbound"), ("InventoryGoods", "MesArchiveGoods")),
+             ("InventoryOutbound", "MesWarehouseOutbound")),
     placements=(("InventoryTransfer", 7), ("InventoryBorrow", 8), ("InventoryDamage", 9), ("InventoryStockSettings", 10)),
     route_meta=(("warehouse_scope_key", "mes"),),
     hidden_placements=("InventoryTransfer", "InventoryBorrow", "InventoryDamage"),
 ), MenuComposition(
     plugin_key="mes", source_key="Inventory", target_key="MesArchives",
-    placements=(("AssetManagement", 10),),
-    hidden_placements=("AssetManagement",),
+    # 货品档案只展示物料，不能替代含分类、仓库等授权子菜单的整个目录。
+    placements=(("InventoryGoods", 9), ("AssetManagement", 10)),
+    placement_aliases=(
+        ("InventoryGoods", "InventoryProducts", "MesArchiveGoods"),
+        ("InventoryGoods", "InventorySuppliers", "MesArchiveSuppliers"),
+    ),
 )]
 
 PERMISSIONS = [

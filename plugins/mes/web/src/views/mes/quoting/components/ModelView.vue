@@ -88,7 +88,7 @@ async function load() {
   } catch (reason) {
     console.error("模型加载失败", reason);
     error.value =
-      "三维模型读取失败，请重新加载预览；仍失败时可下载上方 STEP 原件查看。";
+      "三维模型读取失败，请重新加载预览；仍失败时可下载上方模型原件查看。";
   } finally {
     if (current === generation) loading.value = false;
   }

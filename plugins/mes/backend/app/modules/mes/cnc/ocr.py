@@ -301,6 +301,10 @@ def cloud_ocr(
     with httpx.Client(timeout=httpx.Timeout(45, connect=10)) as client:
         for document in documents:
             source = sources[document["file_id"]]
+            if source.get("input_kind") == "drawing":
+                # 只发送与本地预览一致的派生 PDF，不上传 CAD 源文件。
+                pdf_path = output / f"{document['file_id']}-drawing.pdf"
+                source = dict(source, path=str(pdf_path), name=pdf_path.name)
             data = submit_document(
                 client, jobs_url, headers, source, config.paddleocr_model, deadline, progress
             )

@@ -239,8 +239,14 @@ def _validate_branding(branding: object, path: Path) -> None:
 def read_frontend_manifest(path: Path) -> dict:
     document = json.loads(path.read_text(encoding="utf-8"))
     fields = {"format_version", "web_view_roots", "miniapp_pages", "miniapp_service_provider"}
-    if not isinstance(document, dict) or not fields <= set(document) or set(document) - fields - {"web_applications", "web_workbench", "web_calendar_provider", "workflow_routes", "branding", "web_sidebar"} or type(document["format_version"]) is not int or document["format_version"] != 1:
+    if not isinstance(document, dict) or not fields <= set(document) or set(document) - fields - {"web_applications", "web_workbench", "web_calendar_provider", "workflow_routes", "branding", "web_sidebar", "web_menu_icons"} or type(document["format_version"]) is not int or document["format_version"] != 1:
         raise ValueError(f"{path}: 前端清单格式无效")
+    icons = document.get("web_menu_icons", {})
+    if not isinstance(icons, dict) or any(
+        not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", key) or not isinstance(icon, str)
+        or not re.fullmatch(r"ri:[a-z0-9-]+", icon) for key, icon in icons.items()
+    ):
+        raise ValueError(f"{path}: web_menu_icons 无效")
     if "branding" in document:
         _validate_branding(document["branding"], path)
     for field, pattern in (("web_view_roots", r"[a-z][a-z0-9-]*"), ("miniapp_pages", r"pages/[a-z][a-z0-9-]*/[a-z][a-z0-9-]*")):

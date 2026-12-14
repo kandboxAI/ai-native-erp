@@ -31,11 +31,62 @@ def test_real_manufacturing_catalog_has_one_warehouse_entry_and_preserves_asset_
     tree = compose_menus(build_tree(list(rows.values()), {}), {"inv", "mes"})
     roots = {menu["menu_key"]: menu for menu in tree}
     assert roots["MesWarehouse"]["is_visible"] and not roots["Inventory"]["is_visible"]
-    assert {"InventoryTransfer", "InventoryBorrow", "InventoryDamage", "InventoryStockSettings"} <= {
-        menu["menu_key"] for menu in roots["MesWarehouse"]["children"]}
+    warehouse = {menu["menu_key"]: menu for menu in roots["MesWarehouse"]["children"]}
+    assert warehouse["InventoryStockSettings"]["is_visible"]
+    for key in ("InventoryTransfer", "InventoryBorrow", "InventoryDamage"):
+        assert not warehouse[key]["is_visible"]
+        assert warehouse[key]["path"] == rows[key].path
     assert any(menu["menu_key"] == "LocationRoot" for menu in roots["SystemManagement"]["children"])
+    goods = next(menu for menu in roots["MesArchives"]["children"] if menu["menu_key"] == "InventoryGoods")
+    assert goods["is_visible"] and goods["parent_id"] == roots["MesArchives"]["id"]
+    assert {item["menu_key"] for item in goods["children"] if item["is_visible"]} == {
+        "InventoryProductCategories", "InventoryWarehouses", "InventorySupplierCategories"}
+    assert {item["path"] for item in goods["children"] if not item["is_visible"]} == {
+        "/inventory/goods/items", "/inventory/goods/suppliers"}
+    categories = next(menu for menu in goods["children"] if menu["menu_key"] == "InventoryProductCategories")
+    assert categories["is_visible"] and categories["path"] == "/inventory/goods/categories"
+    assert categories["id"] == str(rows["InventoryProductCategories"].id)
+    assert rows["InventoryGoods"].parent_id == rows["Inventory"].id
     assets = next(menu for menu in roots["MesArchives"]["children"] if menu["menu_key"] == "AssetManagement")
-    assert {menu["menu_key"] for menu in assets["children"]} == {"AssetManagementLedger", "AssetHandovers"}
+    assert assets["is_visible"]
+    assert {menu["menu_key"] for menu in assets["children"] if menu["is_visible"]} == {"AssetManagementLedger", "AssetHandovers"}
+
+
+@pytest.mark.parametrize("replacement", ["missing", "hidden", "visible"])
+def test_archive_alias_only_hides_duplicate_when_replacement_is_available(replacement):
+    from app.framework.menu_composition import compose_menus
+
+    def node(key, *children):
+        return dict(id=key, menu_key=key, is_visible=True, children=list(children))
+
+    product = node("InventoryProducts")
+    goods = node("InventoryGoods", product)
+    archives = node("MesArchives")
+    if replacement != "missing":
+        alias = node("MesArchiveGoods")
+        alias["is_visible"] = replacement == "visible"
+        archives["children"].append(alias)
+    compose_menus([node("Inventory", goods), archives], {"inv", "mes"})
+    assert goods["children"] == [product]
+    assert product["is_visible"] == goods["is_visible"] == (replacement != "visible")
+
+
+@pytest.mark.parametrize("archives_visible", [True, False])
+def test_goods_navigation_preserves_grants_and_falls_back_without_archives(archives_visible):
+    from app.framework.menu_composition import compose_menus
+
+    def node(key, *children):
+        return dict(id=key, menu_key=key, is_visible=True, children=list(children))
+
+    goods = node("InventoryGoods", node("InventoryProductCategories"))
+    inventory = node("Inventory", goods)
+    archives = node("MesArchives", node("MesArchiveGoods"))
+    archives["is_visible"] = archives_visible
+    compose_menus([inventory, node("MesWarehouse"), archives], {"inv", "mes"})
+    assert goods in (archives if archives_visible else inventory)["children"]
+    assert inventory["is_visible"] is not archives_visible
+    assert goods["is_visible"]
+    assert [child["menu_key"] for child in goods["children"]] == ["InventoryProductCategories"]
 
 
 @pytest.mark.parametrize("enabled,merged", [({"inv"}, False), ({"inv", "edu"}, False),

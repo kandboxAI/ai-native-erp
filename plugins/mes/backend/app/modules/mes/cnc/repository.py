@@ -76,6 +76,19 @@ class CncRepository:
             .all()
         )
 
+    async def from_sales(self, session, part):
+        # 已按动作范围取得的加工件，只检查是否有关联，不暴露销售单据。
+        from ..quotation_models import MesQuotationCnc
+
+        return bool(await session.scalar(select(MesQuotationCnc.id).where(
+            MesQuotationCnc.part_id == part.id, MesQuotationCnc.org_id == part.org_id
+        ).limit(1)))
+
+    async def remove_files(self, session, rows):
+        for row in rows:
+            await session.delete(row)
+        await session.flush()
+
     async def jobs(self, session, part_id):
         return (
             (

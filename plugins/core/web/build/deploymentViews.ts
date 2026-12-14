@@ -137,6 +137,11 @@ export function deploymentViews(plugins: string[]): Plugin {
           return layout ? [layout] : [];
         });
         const icons = new Set<string>();
+        const menuIcons: Record<string, string> = {};
+        for (const key of plugins) {
+          Object.assign(menuIcons, pluginFrontends[key]?.web_menu_icons);
+        }
+        for (const icon of Object.values(menuIcons)) icons.add(icon);
         sidebarIconImports(defaultSidebarItems, icons);
         for (const layout of layouts) sidebarIconImports(layout.items, icons);
         const imports = [...icons].map(
@@ -146,7 +151,7 @@ export function deploymentViews(plugins: string[]): Plugin {
         const entries = [...icons].map(
           (icon, index) => `${JSON.stringify(icon)}: icon${index}`
         );
-        return `${imports.join("\n")}\nexport const sidebarIcons = {${entries.join(",")}};\nexport default ${JSON.stringify(layouts)};`;
+        return `${imports.join("\n")}\nexport const sidebarIcons = {${entries.join(",")}};\nexport const menuIcons = ${JSON.stringify(menuIcons)};\nexport default ${JSON.stringify(layouts)};`;
       }
       if (id === "\0virtual:workflow-routes")
         return `export default ${JSON.stringify(Object.assign({}, ...plugins.map(key => pluginFrontends[key]?.workflow_routes || {})))};`;

@@ -4,19 +4,26 @@ import re
 
 from pydantic import ValidationError
 
+from .native_cad import converter, dwg_converter
 from .schemas import AnalysisRequest, Operation, Specs
 
 
 def analysis_plan(kinds: set[str], request: AnalysisRequest, config) -> dict:
+    if "native" in kinds and not kinds.intersection({"pdf", "step"}) and not converter(config):
+        raise ValueError("未配置本地 CAD 转换器，请加传配套 STEP，或使用 PDF 核价")
+    if "dwg" in kinds and "pdf" not in kinds and not dwg_converter(config):
+        raise ValueError("未安装 DWG 转换器，请提供 DXF 或 PDF")
+    if not kinds.intersection({"pdf", "step", "iges", "native", "drawing", "dwg", "mesh"}):
+        raise ValueError("该原件仅供下载，请提供可解析的图纸或模型后再生成报价")
     if request.mode == "local":
         return {"use_ai": False, "use_ocr": False}
     if not request.cloud_allowed:
         raise ValueError("自动解析会调用已配置的云服务，请确认允许发送本次图纸或模型几何摘要")
     if not config.ai_api_key.get_secret_value():
         raise ValueError("请先配置 DeepSeek API Key；自动解析需要生成制造要求与工艺初稿")
-    has_pdf = "pdf" in kinds
+    has_pdf = bool(kinds.intersection({"pdf", "drawing", "dwg"}))
     if has_pdf and not config.paddleocr_access_token.get_secret_value():
-        raise ValueError("PDF 自动解析需要配置 PaddleOCR Access Token")
+        raise ValueError("二维图纸自动解析需要配置 PaddleOCR Access Token")
     return {"use_ai": True, "use_ocr": has_pdf}
 
 

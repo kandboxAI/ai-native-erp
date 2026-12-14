@@ -1,3 +1,4 @@
+import { drawingKind } from "../drawingFormats";
 import {
   newLine,
   DEFAULT_DRAWING_REVISION,
@@ -94,8 +95,8 @@ export function planDrawings(
     ? target.drawing_no.trim() || files[0]?.name.replace(/\.[^.]+$/, "").trim()
     : "";
   const result = files.map((file) => {
-    const ext = file.name.split(".").pop()?.toLowerCase();
-    const kind: QuoteFile["kind"] = ext === "pdf" ? "pdf" : "model";
+    const detected = drawingKind(file.name);
+    const kind: QuoteFile["kind"] = detected ?? "model";
     const number = targetNumber || file.name.replace(/\.[^.]+$/, "").trim();
     let error = "",
       is_skipped = false,
@@ -105,10 +106,10 @@ export function planDrawings(
       is_skipped = !target && mode === "existing" && !line;
       if (is_skipped) action = "跳过未匹配";
       else {
-        if (!["pdf", "stp", "step"].includes(ext || ""))
-          throw Error("仅支持 PDF、STP、STEP");
-        if (!file.size || file.size > 20 * 1024 * 1024)
-          throw Error("文件须非空且不超过 20MB");
+        if (!detected) throw Error("不支持该图纸或模型格式");
+        const limit = /\.dxf$/i.test(file.name) ? 30 : 20;
+        if (!file.size || file.size > limit * 1024 * 1024)
+          throw Error('文件须非空且不超过 ' + limit + 'MB');
         if (!number || number.length > 64)
           throw Error("图号为空或超过 64 字，请调整文件名");
         if (line)
@@ -137,7 +138,7 @@ export function planDrawings(
   });
   included.forEach((row) => {
     if (counts.get(`${key(row.drawing_no)}:${row.kind}`)! > 1)
-      row.error = "同图号重复上传同类文件，请仅保留一份（STP/STEP 属于同类）";
+      row.error = "同图号重复上传同类文件，请仅保留一份（非 PDF 原件属于同类）";
   });
   const additions = new Set(
     included

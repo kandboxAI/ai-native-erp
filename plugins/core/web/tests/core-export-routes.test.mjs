@@ -11,6 +11,26 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import { isEqual } from "@pureadmin/utils";
 
 const exports = {};
+test("侧栏按插件声明补齐图标，保留自定义图标和未配置的三级菜单样式", () => {
+  const icons = {};
+  const registry = {
+    menuIcons: { Example: "ri:box-3-line" },
+    sidebarIcons: { "ri:box-3-line": "<svg/>" }
+  };
+  runInNewContext(ts.transpileModule(
+    readFileSync(new URL("../src/layout/components/lay-sidebar/menuIcon.ts", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS } }
+  ).outputText, {
+    exports: icons,
+    require: id => id === "vue" ? vue : registry
+  });
+  const icon = icons.sidebarMenuIcon;
+  assert.equal(icon({ meta: { menuKey: "Example" } }, 2), "<svg/>");
+  assert.equal(icon({ name: "Example", pathList: [1, 2, 3] }), "<svg/>");
+  assert.equal(icon({ meta: { menuKey: "Example", sidebarIcon: "ri:custom" } }, 3), "ri:custom");
+  assert.equal(icon({ meta: { menuKey: "Other", sidebarIcon: "ri:custom" } }, 3), undefined);
+});
+
 runInNewContext(ts.transpileModule(
   readFileSync(new URL("../src/router/authMenuRoutes.ts", import.meta.url), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS } },

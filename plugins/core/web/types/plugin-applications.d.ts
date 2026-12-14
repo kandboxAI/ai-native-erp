@@ -28,5 +28,6 @@ declare module "virtual:workflow-routes" {
 declare module "virtual:sidebar-layouts" {
   const layouts: import("../src/router/sidebarLayout").SidebarLayout[];
   export const sidebarIcons: Record<string, string>;
+  export const menuIcons: Record<string, string>;
   export default layouts;
 }

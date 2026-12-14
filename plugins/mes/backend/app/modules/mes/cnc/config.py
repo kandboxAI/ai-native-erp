@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     storage_dir: Path = ROOT / "storage/mes-cnc"
     max_concurrent_jobs: int = Field(default=1, ge=1, le=16)
     analysis_timeout_seconds: int = Field(default=240, ge=10, le=3600)
+    exchanger_path: str = ""
+    opensw_python: str = ""
+    dwg2dxf_path: str = ""
     ai_api_key: SecretStr = SecretStr("")
     ai_base_url: str = "https://api.deepseek.com"
     ai_model: str = "deepseek-flash"

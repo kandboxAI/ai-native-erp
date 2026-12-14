@@ -31,7 +31,7 @@ const api = load("../src/views/mes/quotations/api.ts", {
 });
 const { planDrawings, bindDrawing, mergeExcel } = load(
   "../src/views/mes/quotations/imports.ts",
-  { "./api": api },
+  { "./api": api, "../drawingFormats": load("../src/views/mes/drawingFormats.ts", {}) },
 );
 const line = (drawing_no = "") => ({ ...api.newLine(), drawing_no });
 const file = (name, size = 20) => ({ name, size });
@@ -209,4 +209,50 @@ test("existing mode at the goods limit ignores new drawing numbers", () => {
     () => planDrawings(lines, files, undefined, "add"),
     /超过 500 项/,
   );
+});
+
+test("customer originals pair with PDF and only supported geometry enters analysis", () => {
+  const { canAnalyze, drawingContentType } = load("../src/views/mes/drawingFormats.ts", {});
+  for (const ext of "prt sldprt dwg dxf igs iges x_t x_b xt xb step stp 3mt 3mf 3dxml sat amf ai psd cgr eprt sldftp hcg hsf ifc jpg jpeg sldlfp xaml prtdot ply png smg stl".split(" ").concat(["x t", "x b"])) {
+    const name = "A." + ext.toUpperCase();
+    const plan = planDrawings([line("A")], [file(name), file("A.pdf")], undefined, "add");
+    assert.ok(plan.every(row => !row.error && !row.is_skipped), name);
+    assert.equal(plan[0].kind, "model");
+    assert.equal(canAnalyze(name), ["stp", "step", "igs", "iges", "dxf", "jpg", "jpeg", "png", "stl", "3mf", "ply"].includes(ext));
+    assert.equal(drawingContentType(name), ["stp", "step"].includes(ext)
+      ? "application/step" : "application/octet-stream");
+  }
+  assert.ok(planDrawings([line("A")], [file("A.prt.exe")], undefined, "add")[0].error);
+});
+
+test("native inputs require a configured converter for direct analysis", () => {
+  const { canAnalyze } = load("../src/views/mes/drawingFormats.ts", {});
+  for (const name of ["A.sldprt", "B.PRT", "C.x_t", "D.x_b"]) {
+    assert.equal(canAnalyze(name), false);
+    assert.equal(canAnalyze(name, true), true);
+  }
+  assert.equal(canAnalyze("A.stl", true), true);
+  assert.equal(canAnalyze("A.dwg"), false);
+  assert.equal(canAnalyze("A.dwg", false, true), true);
+});
+
+test("large DXF is accepted within the dedicated 30 MB limit", () => {
+  const plan = size => planDrawings([line("A")], [file("A.DXF", size)], undefined, "add")[0];
+  assert.ok(!plan(30 * 1024 * 1024).error);
+  assert.ok(plan(30 * 1024 * 1024 + 1).error);
+});
+
+test("revise a failed quote without losing the other drawing or using stale geometry", () => {
+  const { replacedDrawingIds } = load("../src/views/mes/drawingFormats.ts", {});
+  const pdf = { id: "pdf", name: "A.pdf" };
+  const model = { id: "step", name: "A.step" };
+  const native = { id: "prt", name: "A_stp.prt" };
+  const removed = (current, ...names) =>
+    Array.from(replacedDrawingIds(current, names.map(name => ({ name }))));
+  assert.deepEqual(removed([pdf], "A.prt"), []);
+  assert.deepEqual(removed([pdf, model], "new.PDF"), ["pdf"]);
+  assert.deepEqual(removed([pdf, model], "new.igs"), ["step"]);
+  assert.deepEqual(removed([pdf, native], "A.stp"), []);
+  assert.deepEqual(removed([pdf, native, model], "A.prt"), ["prt", "step"]);
+  assert.deepEqual(removed([pdf, native, model], "B.step", "B.pdf"), ["pdf", "prt", "step"]);
 });
