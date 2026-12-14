@@ -11,6 +11,7 @@ from app.modules.mini.payroll_calc import (
     employer_cost,
     gross_pay,
     net_pay,
+    absence_pay,
     overtime_pay,
     book_balance,
     loan_outstanding,
@@ -35,6 +36,13 @@ BRACKETS = [
     {"min_amount": 0, "max_amount": 36000, "rate": 3, "quick_deduction": 0},
     {"min_amount": 36000, "max_amount": 144000, "rate": 10, "quick_deduction": 2520},
 ]
+
+
+def test_absence_pay_uses_standard_days():
+    assert absence_pay(21.75, 19.75, 21750, Decimal("21.75")) == Decimal("2000.00")
+    assert absence_pay(20, 20, 21750, Decimal("21.75")) == Decimal("0.00")
+    assert absence_pay(0, 0, 21750, Decimal("21.75")) == Decimal("0.00")
+    assert absence_pay(22, 24, 21750, Decimal("21.75")) == Decimal("0.00")
 
 
 def test_overtime_uses_selected_day_divisor():
@@ -77,7 +85,7 @@ def test_payslip_update_keeps_manual_tax_amount(monkeypatch):
         id=payslip_id, payroll_id=payroll_id, employee_id=employee_id, project_id=None,
         base_amount=Decimal("10000"), performance_amount=Decimal("0"), bonus_amount=Decimal("0"),
         overtime_amount=Decimal("0"), software_amount=Decimal("0"), travel_amount=Decimal("0"),
-        other_amount=Decimal("0"), adjust_amount=Decimal("0"),
+        other_amount=Decimal("0"), adjust_amount=Decimal("0"), absence_amount=Decimal("0"),
         pension_employee_amount=Decimal("800"), unemployment_employee_amount=Decimal("30"),
         medical_employee_amount=Decimal("200"), housing_employee_amount=Decimal("500"),
         other_deduction_amount=Decimal("0"),

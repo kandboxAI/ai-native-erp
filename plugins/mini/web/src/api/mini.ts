@@ -132,6 +132,7 @@ export type PayslipRow = {
   travel_amount: number;
   other_amount: number;
   adjust_amount: number;
+  absence_amount: number;
   gross_amount: number;
   tax_amount: number;
   pension_employee_amount: number;

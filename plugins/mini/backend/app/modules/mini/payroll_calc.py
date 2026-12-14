@@ -13,6 +13,18 @@ def percent_amount(base, rate) -> Decimal:
     return money(Decimal(str(base or 0)) * Decimal(str(rate or 0)) / HUNDRED)
 
 
+def absence_pay(expected_days, actual_days, base_amount, standard_days) -> Decimal:
+    """请假天数 = 应出勤 − 实出勤；日薪 = 基本工资 / 固定天数（默认 21.75）。"""
+    expected = Decimal(str(expected_days or 0))
+    actual = Decimal(str(actual_days or 0))
+    leave_days = expected - actual
+    divisor = Decimal(str(standard_days or 0))
+    if leave_days <= 0 or expected <= 0 or divisor <= 0:
+        return money(0)
+    daily = Decimal(str(base_amount or 0)) / divisor
+    return money(leave_days * daily)
+
+
 def overtime_pay(overtime_days, base_amount, expected_days, standard_days, mode_code, multiplier) -> Decimal:
     divisor = Decimal(str(expected_days or 0)) if mode_code == "attendance_days" else Decimal(str(standard_days or 0))
     if divisor <= 0:
@@ -21,7 +33,7 @@ def overtime_pay(overtime_days, base_amount, expected_days, standard_days, mode_
     return money(Decimal(str(overtime_days or 0)) * daily * Decimal(str(multiplier or 0)))
 
 
-def gross_pay(*, base_amount, performance_amount, bonus_amount, overtime_amount, software_amount, travel_amount, other_amount, adjust_amount) -> Decimal:
+def gross_pay(*, base_amount, performance_amount, bonus_amount, overtime_amount, software_amount, travel_amount, other_amount, adjust_amount, absence_amount=0) -> Decimal:
     total = (
         Decimal(str(base_amount or 0))
         + Decimal(str(performance_amount or 0))
@@ -31,6 +43,7 @@ def gross_pay(*, base_amount, performance_amount, bonus_amount, overtime_amount,
         + Decimal(str(travel_amount or 0))
         + Decimal(str(other_amount or 0))
         - Decimal(str(adjust_amount or 0))
+        - Decimal(str(absence_amount or 0))
     )
     return money(total)
 

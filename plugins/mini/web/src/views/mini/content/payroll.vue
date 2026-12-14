@@ -448,6 +448,7 @@ const tableColumns0 = computed<TableColumnList>(() => [
   { prop: "full_name", label: "姓名", width: "100", fixed: true },
   { label: "项目", width: "180", slot: "cell0_2" },
   { prop: "base_amount", label: "基本", width: "100", align: "right" },
+  { prop: "absence_amount", label: "请假扣款", width: "110", align: "right" },
   { prop: "performance_amount", label: "绩效", width: "100", align: "right" },
   { prop: "overtime_amount", label: "加班费", width: "100", align: "right" },
   ...unref(editable).map((key) => ({

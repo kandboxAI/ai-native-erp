@@ -245,6 +245,12 @@ async def calculate(org_id: UUID, user_id: UUID | None, month: str) -> dict:
                 setting.daily_wage_mode_code,
                 setting.overtime_multiplier,
             )
+            absence = calc.absence_pay(
+                attend.expected_days if attend else 0,
+                attend.actual_days if attend else 0,
+                salary.base_amount,
+                setting.standard_days,
+            )
             bonus = old.bonus_amount if old else Decimal("0")
             software = claimed_software.get(employee_id)
             if software is None:
@@ -264,6 +270,7 @@ async def calculate(org_id: UUID, user_id: UUID | None, month: str) -> dict:
                 travel_amount=travel,
                 other_amount=other,
                 adjust_amount=adjust,
+                absence_amount=absence,
             )
             if bill:
                 line = bill_lines.get(employee_id)
@@ -310,6 +317,7 @@ async def calculate(org_id: UUID, user_id: UUID | None, month: str) -> dict:
                 "travel_amount": travel,
                 "other_amount": other,
                 "adjust_amount": adjust,
+                "absence_amount": absence,
                 "gross_amount": gross,
                 "tax_amount": tax,
                 "pension_employee_amount": social["pension_employee_amount"],
@@ -327,6 +335,9 @@ async def calculate(org_id: UUID, user_id: UUID | None, month: str) -> dict:
             })
             if attend and attend.actual_days > attend.expected_days > 0:
                 warnings.append(f"{person['full_name']}实出勤大于应出勤")
+            if absence > 0 and attend:
+                leave_days = attend.expected_days - attend.actual_days
+                warnings.append(f"{person['full_name']}请假 {leave_days} 天，扣请假日薪 {absence} 元")
         await repository.replace_payslips(session, payroll, lines, user_id)
         slips = await repository.list_payslips(session, payroll.id)
         await software_claims.mark_applied_after_payroll(
@@ -378,7 +389,7 @@ async def update_line(org_id: UUID, user_id: UUID | None, payslip_id: UUID, payl
         gross = calc.gross_pay(
             base_amount=slip.base_amount, performance_amount=slip.performance_amount, bonus_amount=slip.bonus_amount,
             overtime_amount=slip.overtime_amount, software_amount=slip.software_amount, travel_amount=slip.travel_amount,
-            other_amount=slip.other_amount, adjust_amount=slip.adjust_amount,
+            other_amount=slip.other_amount, adjust_amount=slip.adjust_amount, absence_amount=slip.absence_amount,
         )
         if payload.get("tax_amount") is not None:
             tax = calc.money(payload["tax_amount"])
@@ -432,8 +443,8 @@ async def close_payroll(org_id: UUID, user_id: UUID | None, month: str) -> dict:
 
 async def export_csv(org_id: UUID, month: str) -> str:
     data = await payroll_lines(org_id, month)
-    headers = ["员工编号", "姓名", "任务", "基本工资", "绩效", "奖金", "加班费", "软件报销", "出差补贴", "其他补贴", "补扣", "应发", "个税", "个人养老", "个人失业", "个人医疗", "个人公积金", "其他代扣", "实发", "企业成本", "开户行", "账号"]
-    keys = ["employee_no", "full_name", "task_name", "base_amount", "performance_amount", "bonus_amount", "overtime_amount", "software_amount", "travel_amount", "other_amount", "adjust_amount", "gross_amount", "tax_amount", "pension_employee_amount", "unemployment_employee_amount", "medical_employee_amount", "housing_employee_amount", "other_deduction_amount", "net_amount", "employer_cost_amount", "bank_name", "account_no_masked"]
+    headers = ["员工编号", "姓名", "任务", "基本工资", "绩效", "奖金", "加班费", "软件报销", "出差补贴", "其他补贴", "补扣", "请假扣款", "应发", "个税", "个人养老", "个人失业", "个人医疗", "个人公积金", "其他代扣", "实发", "企业成本", "开户行", "账号"]
+    keys = ["employee_no", "full_name", "task_name", "base_amount", "performance_amount", "bonus_amount", "overtime_amount", "software_amount", "travel_amount", "other_amount", "adjust_amount", "absence_amount", "gross_amount", "tax_amount", "pension_employee_amount", "unemployment_employee_amount", "medical_employee_amount", "housing_employee_amount", "other_deduction_amount", "net_amount", "employer_cost_amount", "bank_name", "account_no_masked"]
     def cell(value) -> str:
         text = "" if value is None else str(value)
         return '"' + text.replace('"', '""') + '"'

@@ -329,7 +329,7 @@ async def _apply_to_payslip(session, user, row: SoftwareClaim):
     gross = calc.gross_pay(
         base_amount=slip.base_amount, performance_amount=slip.performance_amount, bonus_amount=slip.bonus_amount,
         overtime_amount=slip.overtime_amount, software_amount=slip.software_amount, travel_amount=slip.travel_amount,
-        other_amount=slip.other_amount, adjust_amount=slip.adjust_amount,
+        other_amount=slip.other_amount, adjust_amount=slip.adjust_amount, absence_amount=slip.absence_amount,
     )
     slip.gross_amount = gross
     slip.net_amount = calc.net_pay(

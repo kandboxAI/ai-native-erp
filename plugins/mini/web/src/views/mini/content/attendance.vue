@@ -124,6 +124,9 @@ const tableColumns0 = computed<TableColumnList>(() => [
       row-key="employee_id"
     >
       <template #filters
+        ><el-form-item>
+          <span class="text-sm text-gray-500">请假天数 = 应出勤 − 实出勤。重新核算工资时，按基本工资 ÷ 固定天数（默认 21.75）扣除。</span>
+        </el-form-item>
         ><el-form-item label="核算月份："
           ><el-date-picker
             v-model="month"

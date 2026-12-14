@@ -239,6 +239,7 @@ class SamplePayslip(SQLModel, table=True):
     travel_amount: Decimal = _money("出差补贴（元）")
     other_amount: Decimal = _money("其他补贴（元）")
     adjust_amount: Decimal = _money("补扣（元）")
+    absence_amount: Decimal = _money("请假扣款（元）；请假天数=应出勤-实出勤，日薪=基本工资/固定日薪除数，默认21.75")
     gross_amount: Decimal = _money("应发工资（元）")
     tax_amount: Decimal = _money("个税（元）")
     pension_employee_amount: Decimal = _money("个人养老保险（元）")
