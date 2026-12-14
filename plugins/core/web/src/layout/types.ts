@@ -78,6 +78,7 @@ export type menuType = {
   meta?: {
     icon?: string;
     sidebarIcon?: string;
+    menuKey?: string;
     title?: string;
     rank?: number;
     showParent?: boolean;

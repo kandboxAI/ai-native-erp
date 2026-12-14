@@ -118,6 +118,7 @@
     "@iconify/json": "^2.2.519",
     "@iconify/vue": "4.2.0",
     "@intlify/unplugin-vue-i18n": "^11.2.5",
+    "@napi-rs/canvas": "0.1.100",
     "@tailwindcss/vite": "^4.3.3",
     "@types/codemirror": "^5.60.18",
     "@types/dagre": "^0.7.54",

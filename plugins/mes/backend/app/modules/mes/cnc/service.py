@@ -16,6 +16,8 @@ from app.framework.files.storage import get_storage
 from app.modules.file.service import register_file_access, register_file_scene, service as files
 from .artifacts import artifact_path, ocr_artifact_names
 from .config import settings
+from ..drawing_formats import MAX_DRAWING_BYTES, analysis_kind, content_type, upload_limit, validate_content
+from .native_cad import binding_kind, input_kind, validate_pair
 from .drafts import analysis_plan, apply_draft
 from .models import CncPart, CncDrawingFile, CncQuote, CncAnalysisJob
 from .material_ai import select_material
@@ -24,7 +26,7 @@ from .pricing import calculate_quote, IncompleteQuote
 from .process_catalog import process_catalog
 from .repository import repository as repo, LIST, MANAGE, ANALYZE, APPROVE, RULES
 from .rules import apply_rules, apply_stock_rule, preserve_sources, same_value, model_dimensions
-from .schemas import Specs, Operation
+from .schemas import Specs, Operation, AnalysisRequest
 from .weight import estimate_weight
 from ..process_matching import matching_catalog, analysis_matches,canonical_operations, validate_rule_bindings, archive_category
 
@@ -32,8 +34,8 @@ SCENE = "mes_cnc_drawing"
 register_file_scene(
     SCENE,
     kinds={"document", "other"},
-    max_bytes=20 * 1024 * 1024,
-    max_count=2,
+    max_bytes=MAX_DRAWING_BYTES,
+    max_count=3,
     extra_content_types={"application/step": "step"},
 )
 
@@ -117,6 +119,7 @@ class CncService:
             history = await repo.quotes(session, part.id)
             current = history[0] if history and history[0].version_no == part.version_no else None
             data.update(
+                from_sales=await repo.from_sales(session, part),
                 specs=specs_data(part),
                 operations=operations,
                 analysis=part.analysis,
@@ -150,38 +153,155 @@ class CncService:
             part = await repo.part(session, identifier, user)
             return await self.part_data(session, part, detail=not status_only)
 
-    async def create(self, uploads, name, quantity, user):
-        org_id = resolve_write_org_id(user, None, MANAGE)
-        if not 1 <= quantity <= 1000000 or not 1 <= len(uploads) <= 2:
-            raise AppException("数量须为正整数；上传一份 PDF 和/或一份 STEP", 422)
+    async def prepare_uploads(self, uploads):
+        if not 1 <= len(uploads) <= 3:
+            raise AppException("请选择 1 至 3 份文件", 422)
         prepared, kinds = [], set()
         for upload in uploads:
             filename = Path(upload.filename or "").name[:200]
-            extension = Path(filename).suffix.lower()
-            kind = "pdf" if extension == ".pdf" else "step" if extension in {".step", ".stp"} else None
-            if kind is None or kind in kinds:
-                raise AppException("仅支持一份 PDF 和一份 STEP/STP", 422)
-            content = await upload.read(20 * 1024 * 1024 + 1)
-            if not content or len(content) > 20 * 1024 * 1024:
-                raise AppException("单份文件不能为空，且不得超过 20 MB", 422)
-            if (kind == "pdf" and not content.startswith(b"%PDF-")) or (
-                kind == "step" and b"ISO-10303-21" not in content[:256]
-            ):
-                raise AppException("文件内容与扩展名不符", 422)
+            kind = binding_kind(analysis_kind(filename), filename)
+            if kind in kinds:
+                raise AppException("每种原件只允许一份", 422)
+            content = await upload.read(upload_limit(filename) + 1)
+            validate_content(filename, content)
             kinds.add(kind)
             prepared.append((filename, kind, content))
+        return prepared
+
+    async def upload_tickets(self, prepared, tickets, user):
+        for filename, kind, content in prepared:
+            tickets.append(
+                await files.upload_bytes(
+                    scene_code=SCENE,
+                    file_name=filename,
+                    content_type=content_type(filename),
+                    content=content,
+                    user=user,
+                )
+            )
+
+    async def bind_uploads(self, session, part, prepared, tickets, user, start_sort=0):
+        await files.bind(
+            session,
+            [UUID(ticket["id"]) for ticket in tickets],
+            user=user,
+            org_id=part.org_id,
+            scene_code=SCENE,
+            business_type_code=SCENE,
+            business_id=part.id,
+            start_sort=start_sort,
+        )
+        for ticket, (_, kind, content) in zip(tickets, prepared, strict=True):
+            repo.add(
+                session,
+                CncDrawingFile(
+                    part_id=part.id,
+                    org_id=part.org_id,
+                    attachment_id=UUID(ticket["id"]),
+                    kind_code=kind,
+                    sha256=hashlib.sha256(content).hexdigest(),
+                    created_by=user.user_id,
+                    updated_by=user.user_id,
+                ),
+            )
+        await session.flush()
+
+    def add_job(self, session, part, kinds, body, user):
+        try:
+            plan = analysis_plan(kinds, body, settings())
+        except ValueError as error:
+            raise AppException(str(error), 422) from error
+        job = CncAnalysisJob(
+            part_id=part.id,
+            org_id=part.org_id,
+            auth_user_id=user.auth_user_id,
+            is_use_ai=plan["use_ai"],
+            is_use_ocr=plan["use_ocr"],
+            created_by=user.user_id,
+            updated_by=user.user_id,
+        )
+        repo.add(session, job)
+        return job
+
+    async def revise_files(self, identifier, version, uploads, remove_ids, cloud_allowed, user):
+        prepared = await self.prepare_uploads(uploads)
+        tickets, retired = [], []
+        try:
+            async with get_session_context() as session:
+                part = await repo.part(session, identifier, user, MANAGE, lock=True)
+                check_version(part, version)
+                await repo.part(session, identifier, user, LIST)
+                await repo.part(session, identifier, user, ANALYZE)
+                if await repo.active(session, identifier):
+                    raise AppException("解析中，请等当前任务结束后再更新图纸", 409)
+                if await repo.from_sales(session, part):
+                    raise AppException("请在来源销售询价中修改图纸，避免核价依据不一致", 409)
+                history = await repo.quotes(session, identifier)
+                if history and history[0].version_no == version and history[0].approved_by:
+                    raise AppException("当前报价已审核，不能直接更新图纸", 409)
+                bindings = await repo.files(session, identifier)
+                originals = {row.id: row for row in await files.list_for_business(
+                    session, SCENE, [identifier], scene_code=SCENE
+                )}
+                removed = [row for row in bindings if row.id in remove_ids]
+                if len(removed) != len(remove_ids):
+                    raise AppException("原件已变化，请重新加载", 409)
+                combined = list(prepared)
+                for row in bindings:
+                    if row.id in remove_ids:
+                        continue
+                    original = originals.get(row.attachment_id)
+                    if not original:
+                        raise AppException("保留的原件不可用，请重新选择", 409)
+                    normalized = binding_kind(row.kind_code, original.original_file_name)
+                    if normalized != row.kind_code:
+                        row.kind_code, row.updated_by = normalized, user.user_id
+                    combined.append((original.original_file_name, normalized, None))
+                if len(combined) > 3:
+                    raise AppException("最多保留三份原件，请先选择要替换的文件", 422)
+                if len({kind for _, kind, _ in combined}) != len(combined):
+                    raise AppException("同类文件重复，请先选择要替换的原件", 422)
+                validate_pair(combined)
+                kinds = {input_kind(kind, name) for name, kind, _ in combined}
+                self.add_job(session, part, kinds, AnalysisRequest(cloud_allowed=cloud_allowed), user)
+                await self.upload_tickets(prepared, tickets, user)
+                await repo.remove_files(session, removed)
+                for row in removed:
+                    retired.append(await files.remove_bound_reference(
+                        session, row.attachment_id, org_id=part.org_id, scene_code=SCENE,
+                        business_type_code=SCENE, business_id=part.id,
+                    ))
+                await self.bind_uploads(session, part, prepared, tickets, user, len(combined) - len(prepared))
+                # 首次解析失败后单纯补件时，保留用户已保存的人工输入。
+                if removed or part.analysis:
+                    await repo.save_inputs(session, part, Specs().model_dump(), [], user)
+                part.is_requirements_confirmed = False
+                part.updated_by = user.user_id
+                part.analysis = {}
+                part.version_no += 1
+                await session.flush()
+                data = await self.part_data(session, part)
+                await session.commit()
+        except Exception:
+            for ticket in tickets:
+                await files.discard(UUID(ticket["id"]), user)
+            raise
+        for row in retired:
+            try:
+                await files.delete_storage_object(row)
+            except Exception as error:
+                event("drawing.cleanup_failed", level="ERROR", **error_metadata(error))
+        return data
+
+    async def create(self, uploads, name, quantity, user):
+        org_id = resolve_write_org_id(user, None, MANAGE)
+        if not 1 <= quantity <= 1000000 or not 1 <= len(uploads) <= 3:
+            raise AppException("数量须为正整数；可上传 PDF、模型和配套 STEP", 422)
+        prepared = await self.prepare_uploads(uploads)
+        validate_pair(prepared)
         tickets = []
         try:
-            for filename, kind, content in prepared:
-                tickets.append(
-                    await files.upload_bytes(
-                        scene_code=SCENE,
-                        file_name=filename,
-                        content_type="application/pdf" if kind == "pdf" else "application/step",
-                        content=content,
-                        user=user,
-                    )
-                )
+            await self.upload_tickets(prepared, tickets, user)
             async with get_session_context() as session:
                 part = CncPart(
                     org_id=org_id,
@@ -192,29 +312,7 @@ class CncService:
                 )
                 repo.add(session, part)
                 await session.flush()
-                await files.bind(
-                    session,
-                    [UUID(ticket["id"]) for ticket in tickets],
-                    user=user,
-                    org_id=org_id,
-                    scene_code=SCENE,
-                    business_type_code=SCENE,
-                    business_id=part.id,
-                )
-                for ticket, (_, kind, content) in zip(tickets, prepared, strict=True):
-                    repo.add(
-                        session,
-                        CncDrawingFile(
-                            part_id=part.id,
-                            org_id=org_id,
-                            attachment_id=UUID(ticket["id"]),
-                            kind_code=kind,
-                            sha256=hashlib.sha256(content).hexdigest(),
-                            created_by=user.user_id,
-                            updated_by=user.user_id,
-                        ),
-                    )
-                await session.flush()
+                await self.bind_uploads(session, part, prepared, tickets, user)
                 data = await self.part_data(session, part)
                 await session.commit()
                 return data
@@ -506,20 +604,12 @@ class CncService:
             if await repo.active(session, part.id):
                 raise AppException("该零件已有解析任务", 409)
             bindings = await repo.files(session, part.id)
-            try:
-                plan = analysis_plan({item.kind_code for item in bindings}, body, settings())
-            except ValueError as error:
-                raise AppException(str(error), 422) from error
-            job = CncAnalysisJob(
-                part_id=part.id,
-                org_id=part.org_id,
-                auth_user_id=user.auth_user_id,
-                is_use_ai=plan["use_ai"],
-                is_use_ocr=plan["use_ocr"],
-                created_by=user.user_id,
-                updated_by=user.user_id,
-            )
-            repo.add(session, job)
+            kinds = {item.kind_code for item in bindings}
+            if kinds.intersection({"source", "drawing"}):
+                originals = await files.list_for_business(session, SCENE, [part.id])
+                ids = {item.attachment_id for item in bindings if item.kind_code in {"source", "drawing"}}
+                kinds.update(input_kind("source", row.original_file_name) for row in originals if row.id in ids)
+            job = self.add_job(session, part, kinds, body, user)
             await session.commit()
             return {"job_id": str(job.id)}
 
@@ -560,7 +650,7 @@ class CncService:
             if original is None:
                 raise AppException("图纸原件不存在", 404)
             content = await get_storage(original.storage_backend).read(
-                original.storage_key, max_bytes=20 * 1024 * 1024
+                original.storage_key, max_bytes=MAX_DRAWING_BYTES
             )
             if hashlib.sha256(content).hexdigest() != binding.sha256:
                 raise AppException("原件内容已变化，请重新上传", 409)

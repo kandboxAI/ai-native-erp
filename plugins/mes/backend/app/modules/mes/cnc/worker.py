@@ -18,6 +18,7 @@ from app.framework.db.tenant import require_tenant_schema, use_tenant_schema
 from app.framework.tenant_plugins import is_plugin_enabled_for_schema
 from app.framework.files.storage import get_storage
 from app.modules.file.service import service as files
+from ..drawing_formats import upload_limit
 from .ai import extract_requirements
 from .config import ROOT, settings
 from .drafts import apply_draft
@@ -25,6 +26,7 @@ from .material_ai import select_material
 from .material_matching import material_basis
 from .observability import event, job_trace, bind_job, error_metadata
 from .ocr import cloud_ocr
+from .native_cad import ConversionError, extension, input_kind, is_native, prepare_inputs
 from .pricing import IncompleteQuote
 from .repository import repository as repo, LIST, MANAGE, ANALYZE
 from .rules import apply_rules, apply_stock_rule
@@ -82,7 +84,7 @@ async def run_pending():
         config = settings()
         job.status_code, job.stage = "running", "核对权限与原件"
         job.lease_expires_at = utc_now() + timedelta(
-            seconds=config.analysis_timeout_seconds
+            seconds=2 * config.analysis_timeout_seconds
             + config.paddleocr_poll_timeout
             + config.ai_total_timeout
             + 90
@@ -115,15 +117,16 @@ async def run_pending():
                         if original is None:
                             raise AppException("图纸原件不可用", 422)
                         content = await get_storage(original.storage_backend).read(
-                            original.storage_key, max_bytes=20 * 1024 * 1024
+                            original.storage_key, max_bytes=upload_limit(original.original_file_name)
                         )
                         import hashlib
 
                         if hashlib.sha256(content).hexdigest() != binding.sha256:
                             raise AppException("图纸原件已变化", 409)
-                        path = output / (
-                            str(binding.id) + (".pdf" if binding.kind_code == "pdf" else ".step")
-                        )
+                        suffix = binding.kind_code
+                        if suffix in {"drawing", "source"} and input_kind(suffix, original.original_file_name) != "source":
+                            suffix = extension(original.original_file_name)
+                        path = output / f"{binding.id}.{suffix}"
                         path.write_bytes(content)
                         manifest["files"].append(
                             {
@@ -136,13 +139,32 @@ async def run_pending():
                             }
                         )
                     await session.commit()
+                records = manifest["files"]
+                if any(is_native(item["name"]) for item in records):
+                    await mark(job.id, "核对原生模型与配套 STEP")
+                required_geometry = await asyncio.to_thread(prepare_inputs, records, config)
                 manifest_path = output / "manifest.json"
                 manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
                 await mark(job.id, "解析图纸与模型几何")
-                result = await asyncio.to_thread(parse_local, manifest_path, output)
+                try:
+                    result = await asyncio.to_thread(parse_local, manifest_path, output)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                    if any(row.get("input_kind") == "mesh" for row in records):
+                        raise ConversionError("网格解析失败，请检查单位、封闭性、法向和面数") from error
+                    if any(row.get("input_kind") == "drawing" for row in records):
+                        raise ConversionError("二维图纸渲染失败，请检查图纸或导出 PDF") from error
+                    if required_geometry:
+                        raise ConversionError("STEP 解析未完成，请检查转换结果是否为有效单实体") from error
+                    raise
+                if required_geometry and (result.get("geometry") or {}).get("file_id") != required_geometry:
+                    raise ConversionError("未取得有效单实体，请检查网格封闭性或 STEP 模型")
                 result["artifact_job"] = str(job.id)
-                if len({Path(item["name"]).stem.lower() for item in manifest["files"]}) > 1:
-                    result["warnings"].append("PDF 与 STEP 文件主名不同，请核实零件及修订是否一致。")
+                stems = {
+                    Path(item["name"]).stem.casefold() for item in records
+                    if not (is_native(item["name"]) and any(r.get("geometry_source") == "paired_step" for r in records))
+                }
+                if len(stems) > 1:
+                    result["warnings"].append("图纸与模型文件主名不同，请核实零件及修订是否一致。")
                 if job.is_use_ocr:
                     await mark(job.id, "解析完整文档、版面与 Markdown")
                     try:
@@ -284,6 +306,8 @@ async def run_pending():
                 (output / "analysis.json").write_text(
                     json.dumps(result, ensure_ascii=False), encoding="utf-8"
                 )
+        except ConversionError as error:
+            await mark(job.id, str(error), "failed", str(error))
         except Exception as error:
             event("analysis.failed", level="ERROR", **error_metadata(error))
             await mark(

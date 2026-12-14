@@ -73,7 +73,7 @@ class MesQuotationLine(QuotationFields, table=True):
 class MesQuotationFile(QuotationFields, table=True):
     __tablename__ = "mes_quotation_file"
     __table_args__ = (Index("uk_mes_quotation_file_line_id_kind", "line_id", "kind", unique=True),
-        {"comment": "询价附件引用；一行代表货品当前的一份 PDF 或 STP/STEP，原件由 L1 文件模块管理。"})
+        {"comment": "询价附件引用；一行代表货品当前的一份 PDF 或其他图纸模型原件，原件由 L1 文件模块管理。"})
     line_id: UUID = Field(foreign_key="mes_quotation_line.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属询价货品"})
     attachment_id: UUID = Field(foreign_key="file_attachment.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "L1 原件；修订可共享已授权原件引用，不重复绑定"})
     kind: str = Field(max_length=8, sa_column_kwargs={"comment": "文件格式标识 pdf/model；依据经过校验的扩展名"})

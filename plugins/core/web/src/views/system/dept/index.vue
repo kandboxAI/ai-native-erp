@@ -23,14 +23,15 @@ const {
   onSearch,
   resetForm,
   applyFilter,
-  schoolOptions,
+  orgOptions,
+  typeLabels,
   canOrgCreate,
   canOrgUpdate,
   canOrgDelete,
   canDeptCreate,
   canDeptUpdate,
   canDeptDelete,
-  toolbarSchoolParentId,
+  toolbarOrgParentId,
   openDeptDialog,
   openOrgDialog,
   handleDelete
@@ -52,19 +53,19 @@ function onFullscreen() {
         :model="form"
         class="search-form bg-bg_color w-full pl-8 pt-3 overflow-auto list-filters"
       >
-        <el-form-item label="所属学校：" prop="school_id">
+        <el-form-item label="所属组织：" prop="org_id">
           <el-select
-            v-model="form.school_id"
-            placeholder="请选择学校"
+            v-model="form.org_id"
+            placeholder="请选择组织"
             clearable
             filterable
             class="w-45!"
           >
             <el-option
-              v-for="school in schoolOptions"
-              :key="school.id"
-              :label="school.org_name"
-              :value="school.id"
+              v-for="org in orgOptions"
+              :key="org.id"
+              :label="org.path_label"
+              :value="org.id"
             />
           </el-select>
         </el-form-item>
@@ -83,10 +84,12 @@ function onFullscreen() {
             clearable
             class="w-45!"
           >
-            <el-option label="集团" value="group" />
-            <el-option label="学校" value="school" />
-            <el-option label="组织" value="organization" />
-            <el-option label="部门" value="department" />
+            <el-option
+              v-for="(label, code) in typeLabels"
+              :key="code"
+              :label="label"
+              :value="code"
+            />
           </el-select>
         </el-form-item>
         <el-form-item label="状态：" prop="is_active">
@@ -131,17 +134,17 @@ function onFullscreen() {
         <template #buttons>
           <el-button
             data-list-action="create"
-            v-if="canOrgCreate && toolbarSchoolParentId"
+            v-if="canOrgCreate && toolbarOrgParentId"
             type="primary"
             :icon="useRenderIcon(AddFill)"
             @click="
               openOrgDialog('新增', {
-                parent_id: toolbarSchoolParentId,
-                org_type_code: 'school'
+                parent_id: toolbarOrgParentId,
+                org_type_code: 'organization'
               })
             "
           >
-            新增学校
+            新增组织
           </el-button>
         </template>
         <template v-slot="{ size, dynamicColumns }">
@@ -202,19 +205,15 @@ function onFullscreen() {
                 @click="
                   openOrgDialog('新增', {
                     parent_id: row.id,
-                    org_type_code: 'school'
+                    org_type_code: 'organization'
                   })
                 "
               >
-                新增学校
+                新增组织
               </el-button>
               <el-button
                 data-list-action="create"
-                v-if="
-                  (row.type_code === 'school' ||
-                    row.type_code === 'organization') &&
-                  canDeptCreate
-                "
+                v-if="row.kind === 'org' && row.type_code !== 'group' && canDeptCreate"
                 class="reset-margin"
                 link
                 type="primary"

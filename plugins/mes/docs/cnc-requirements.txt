@@ -6,3 +6,12 @@ reportlab>=4.3,<5
 Pillow>=10,<12
 # 三维模型几何计算；PDF、核价及导出不要求加载 OCP。
 cadquery-ocp>=8.0.1.1.0,<9
+
+# 二维图纸渲染及封闭三角网格分析
+ezdxf>=1.4.5,<2
+matplotlib>=3.9,<4
+numpy>=2,<3
+trimesh>=4.12,<5
+scipy>=1.13,<2
+networkx>=3.4,<4
+defusedxml>=0.7,<1

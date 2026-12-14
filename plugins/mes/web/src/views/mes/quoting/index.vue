@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { drawingAccept, canAnalyze, isNativePart, isDrawing, isMesh, replacedDrawingIds } from "../drawingFormats";
 import ActionButton from "@/components/ActionButton/index.vue";
 import {
   computed,
@@ -53,6 +54,17 @@ const deletingId = ref("");
 const rulesEditor = ref<InstanceType<typeof QuoteRules> | null>(null);
 const quoteRules = ref<RecordData | null>(null);
 const uploadFiles = ref<File[]>([]);
+const reviseOpen = ref(false);
+const revision = ref<{
+  id: string;
+  version: number;
+  name: string;
+  files: { id: string; name: string }[];
+} | null>(null);
+const replacements = ref<File[]>([]);
+const removedIds = computed(() =>
+  replacedDrawingIds(revision.value?.files ?? [], replacements.value)
+);
 const newName = ref("");
 const newQuantity = ref(1);
 const search = ref("");
@@ -199,14 +211,40 @@ const weightInputsChanged = computed(() => {
     )
   );
 });
-const hasPdf = computed(() =>
-  part.value?.files.some((file: RecordData) => file.kind === "pdf")
+const hasDrawing = computed(() =>
+  part.value?.files.some((file: RecordData) => isDrawing(file.name))
+);
+const conversionStatusUnknown = computed(() =>
+  typeof health.value?.native_cad_configured !== "boolean" ||
+  typeof health.value?.dwg_configured !== "boolean"
+);
+const nativeConfigured = computed(() => health.value?.native_cad_configured === true);
+const dwgConfigured = computed(() => health.value?.dwg_configured === true);
+const hasMesh = computed(() =>
+  part.value?.files.some((file: RecordData) => isMesh(file.name))
+);
+const hasNative = computed(() =>
+  part.value?.files.some((file: RecordData) => isNativePart(file.name))
+);
+const hasStep = computed(() =>
+  part.value?.files.some((file: RecordData) => file.kind === "step")
+);
+const hasSource = computed(() =>
+  !hasStep.value && part.value?.files.some((file: RecordData) =>
+    file.kind === "source" && !canAnalyze(file.name, nativeConfigured.value, dwgConfigured.value)
+  )
+);
+const archiveOnly = computed(() => !part.value?.files.some((file: RecordData) =>
+  canAnalyze(file.name, nativeConfigured.value, dwgConfigured.value)
+));
+const canAnalyzeUpload = computed(() =>
+  uploadFiles.value.some(file => canAnalyze(file.name, nativeConfigured.value, dwgConfigured.value))
 );
 const missingAnalysisConfig = computed(() => {
   if (!health.value) return [];
   const missing: string[] = [];
   if (!health.value.ai_configured) missing.push("工艺分析服务");
-  if (hasPdf.value && !health.value.ocr_configured)
+  if (hasDrawing.value && !health.value.ocr_configured)
     missing.push("图纸识别服务");
   return missing;
 });
@@ -823,9 +861,54 @@ async function adoptLatestDraft() {
   });
 }
 
+function openRevision() {
+  const current = part.value;
+  if (!current || busy.value || running.value) return;
+  if (dirty.value) {
+    ElMessage.warning("请先保存或撤销当前编辑，再更新图纸。");
+    return;
+  }
+  revision.value = {
+    id: current.id,
+    version: current.version_no,
+    name: current.name,
+    files: current.files.map(({ id, name }: RecordData) => ({ id, name }))
+  };
+  replacements.value = [];
+  reviseOpen.value = true;
+}
+
+async function reviseFiles() {
+  const target = revision.value;
+  if (!target || !replacements.value.length || busy.value) return;
+  if (part.value?.id !== target.id || part.value?.version_no !== target.version || dirty.value) {
+    ElMessage.warning("零件已变化，请关闭窗口并重新核对。");
+    return;
+  }
+  await act(async () => {
+    const body = new FormData();
+    body.append("version_no", String(target.version));
+    body.append("cloud_allowed", "true");
+    for (const id of removedIds.value) body.append("remove_ids", id);
+    for (const file of replacements.value) body.append("files", file);
+    const latest = await request(`/parts/${target.id}/files`, { method: "POST", body });
+    reviseOpen.value = false;
+    replacements.value = [];
+    if (disposed || store.current?.id !== target.id) return;
+    useLatestPart(latest);
+    selectedEvidence.value = null;
+    highlightedFaces.value = [];
+    pageIndex.value = 0;
+    view.value = latest.files.some((file: RecordData) => isDrawing(file.name)) ? "drawing" : "model";
+    editorTab.value = "requirements";
+    ElMessage.success("图纸已更新，正在为当前零件重新报价");
+    await store.refreshList();
+  });
+}
+
 async function createPart() {
   if (!uploadFiles.value.length) {
-    ElMessage.warning("请选择 PDF 和/或 STEP 文件");
+    ElMessage.warning("请选择图纸或模型");
     return;
   }
   await act(async () => {
@@ -833,6 +916,7 @@ async function createPart() {
     body.append("name", newName.value);
     body.append("quantity", String(newQuantity.value));
     for (const file of uploadFiles.value) body.append("files", file);
+    const analyzable = canAnalyzeUpload.value;
     const created = await request("/parts", { method: "POST", body });
     createOpen.value = false;
     uploadFiles.value = [];
@@ -842,6 +926,10 @@ async function createPart() {
     dirty.value = false;
     await nextTick();
     await selectPart(created.id);
+    if (!analyzable) {
+      ElMessage.warning("原件已保存。该格式需配套 STEP 或先转为支持的图纸格式。");
+      return;
+    }
     // “上传并生成报价”同时确认本次在线分析，上传后直接衔接解析及核价。
     try {
       await startAnalysis(created.id);
@@ -896,7 +984,7 @@ async function fillFromRules(isStockOnly = false, selectedMaterial?: string) {
       ElMessage.info(
         part.value?.model_dimensions
           ? "毛坯尺寸已有数值，已保留；清空需要重算的尺寸后可再次补齐"
-          : "暂无模型净尺寸，请先上传并解析 STEP/STP 模型"
+          : "暂无模型净尺寸，请先上传并解析 STEP 或 IGES 单实体模型"
       );
       return;
     }
@@ -1236,7 +1324,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="sidebar-footer">
-          单零件 PDF / STEP<br />尺寸与工艺需审核后用于报价
+          单零件图纸与模型<br />尺寸与工艺需审核后用于报价
         </div>
       </aside>
 
@@ -1256,23 +1344,37 @@ onBeforeUnmount(() => {
                 :class="{ failed: part.job?.status_code === 'failed' }"
                 >{{ taskStage }}</span
               ><small v-if="part.job?.error" class="error-text">{{
-                "本次解析未完成，请稍后重试或手工补充要求。"
+                /STEP|本地 CAD|网格|二维图纸|DWG/.test(part.job.error)
+                  ? part.job.error
+                  : "本次解析未完成，请稍后重试或手工补充要求。"
               }}</small>
             </div>
             <el-button
               v-if="hasPerms(['mes:quote:manage', 'mes:quote:analyze'])"
               type="primary"
               :loading="running || busy"
-              :disabled="!cloudReady || running || busy"
+              :disabled="archiveOnly || !cloudReady || running || busy"
               @click="analyze"
               >{{
                 analysis.artifact_job ? "重新生成报价" : "生成报价"
               }}</el-button
             >
           </div>
-          <p class="analysis-flow field-help">
+          <p v-if="hasNative && hasStep" class="analysis-flow field-help">
+            几何数据来自配套 STEP，请确认与原件版本一致。
+          </p>
+          <p v-else-if="hasNative && nativeConfigured" class="analysis-flow field-help">
+            原生零件通过本地转换器生成 STEP，请核对保存的配置、单位和净尺寸。
+          </p>
+          <p v-else-if="hasMesh" class="analysis-flow field-help">
+            网格尺寸、面积和体积为近似值。STL、PLY 按毫米计算，3MF 按文件单位换算，请核对尺寸后再采用报价。
+          </p>
+          <p v-else-if="hasSource" class="analysis-flow field-help">
+            {{ !archiveOnly ? "仅分析 PDF，其他原件不参与几何计算。" : "原件仅供下载。自动报价请上传 PDF 或单实体 STEP、IGES。" }}
+          </p>
+          <p v-else class="analysis-flow field-help">
             {{
-              hasPdf
+              hasDrawing
                 ? "识别图纸要求，结合三维模型生成可编辑的工艺初稿。"
                 : "根据三维模型生成工艺建议；材料、公差和处理要求请结合图纸补充。"
             }}报价生成后可继续修改完善。
@@ -1309,6 +1411,17 @@ onBeforeUnmount(() => {
             ></el-alert
           >
           <div class="file-links">
+            <template v-if="hasPerms(['mes:quote:manage', 'mes:quote:analyze'])">
+              <span v-if="part.from_sales">请在来源销售询价中更新图纸</span>
+              <span v-else-if="part.quote?.approved_by">已审核报价的图纸已锁定</span>
+              <ActionButton
+                v-else
+                intent="upload"
+                size="small"
+                :disabled="busy || running || externalChange"
+                @click="openRevision"
+              >补充或替换图纸</ActionButton>
+            </template>
             <a
               v-for="file in part.files"
               :key="file.id"
@@ -2603,7 +2716,60 @@ onBeforeUnmount(() => {
       >
     </el-dialog>
     <el-dialog
+      v-model="reviseOpen"
+      title="补充或替换图纸"
+      width="540px"
+      destroy-on-close
+      :close-on-click-modal="false"
+      :show-close="!busy"
+      :close-on-press-escape="!busy"
+    >
+      <template v-if="revision">
+        <strong>{{ revision.name }} · 修订 {{ revision.version }}</strong>
+        <div class="pending-files">
+          <span v-for="file in revision.files" :key="file.id">
+            <el-tag :type="removedIds.includes(file.id) ? 'warning' : 'success'" size="small">
+              {{ removedIds.includes(file.id) ? "将替换" : "保留" }}
+            </el-tag>
+            {{ file.name }}
+          </span>
+        </div>
+        <label class="upload-zone">
+          <strong>选择新图纸或三维模型</strong>
+          <span>只补传模型会保留原二维图纸。选择同类文件会替换原件。</span>
+          <span>DXF 最大 30 MB，其他文件最大 20 MB。多份文件请一次选中。</span>
+          <input
+            type="file"
+            :accept="drawingAccept"
+            multiple
+            :disabled="busy"
+            @change="event => replacements = Array.from((event.target as HTMLInputElement).files || [])"
+          />
+        </label>
+        <div class="pending-files">
+          <span v-for="file in replacements" :key="file.name">待上传 · {{ file.name }}</span>
+        </div>
+        <el-alert
+          type="warning"
+          :closable="false"
+          :title="removedIds.length || Object.keys(part?.analysis ?? {}).length
+            ? '更新将移除标记为替换的原件，清空当前参数和工序，再在线分析。零件、数量和历史报价保留。'
+            : '保留原件和已保存的人工输入，补传后重新在线分析。'"
+        />
+      </template>
+      <template #footer>
+        <el-button :disabled="busy" @click="reviseOpen = false">取消</el-button>
+        <ActionButton
+          intent="upload"
+          :disabled="!replacements.length || running || externalChange"
+          :loading="busy"
+          @click="reviseFiles"
+        >更新并重新报价</ActionButton>
+      </template>
+    </el-dialog>
+    <el-dialog
       v-model="createOpen"
+      @open="!checkingServices && refreshAnalysisServices()"
       title="上传图纸并生成报价"
       width="540px"
       :close-on-click-modal="false"
@@ -2620,12 +2786,23 @@ onBeforeUnmount(() => {
             :precision="0" /></el-form-item
         ><el-form-item label="图纸文件"
           ><label class="upload-zone"
-            ><strong>选择 PDF 和 / 或 STEP 文件</strong
+            ><strong>选择图纸或模型</strong
             ><span
-              >每个零件最多一份 PDF 和一份 STP/STEP，单文件不超过 80 MB</span
+              >DXF 不超过 30 MB，其他文件不超过 20 MB。可选一份 PDF 和一份模型。如同时选择同名 STEP，将优先用它核价，请核对版本。</span
+            ><span v-if="checkingServices">正在检查 CAD 和 DWG 转换服务…</span
+            ><span v-else-if="conversionStatusUnknown">{{
+              servicesError
+                ? "暂时无法获取转换状态，请检查后端连接后重新打开。"
+                : "后端未返回完整的转换状态，请检查服务版本并重启后端。"
+            }}</span
+            ><span v-else>{{ nativeConfigured
+              ? "可直接上传单实体 SLDPRT、受支持的 NX PRT、X_T 或 X_B。"
+              : "原生 CAD 转换不可用，请加传配套 STEP。"
+            }}{{ dwgConfigured ? "支持直接上传 DWG。" : "DWG 需先转 DXF。" }}</span
+            ><span>支持 STEP、IGES、封闭 STL / PLY（按毫米）和 3MF。二维图纸支持 PDF、JPG、PNG、DXF，同时上传 PDF 时优先识别 PDF。</span
             ><input
               type="file"
-              accept=".pdf,.stp,.step"
+              :accept="drawingAccept"
               multiple
               @change="
                 event =>
@@ -2643,8 +2820,8 @@ onBeforeUnmount(() => {
         ></el-form
       ><template #footer
         ><el-button @click="createOpen = false">取消</el-button
-        ><ActionButton intent="upload" :loading="busy" @click="createPart"
-          >上传并生成报价</ActionButton
+        ><ActionButton intent="upload" :loading="busy || checkingServices" @click="createPart"
+          >{{ uploadFiles.length && !canAnalyzeUpload ? "上传原件" : "上传并生成报价" }}</ActionButton
         ></template
       ></el-dialog
     >

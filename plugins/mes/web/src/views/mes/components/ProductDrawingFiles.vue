@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { drawingAccept } from "../drawingFormats";
 import { actionMessage } from "@/utils/message";
 import { ref } from "vue";
 import {
@@ -60,11 +61,11 @@ function remove(file: ProductDrawing) {
         />
       </svg>
       <strong>点击选择或拖入图纸与模型</strong>
-      <span>可一次同时选择 PDF 和 STP / STEP，自动识别类型</span>
+      <span>可一次同时选择 PDF 和一份模型或其他原件，自动识别类型</span>
       <input
         type="file"
         multiple
-        accept=".pdf,.stp,.step"
+        :accept="drawingAccept"
         :disabled="disabled"
         aria-label="选择图纸与模型"
         @change="select"
@@ -79,7 +80,7 @@ function remove(file: ProductDrawing) {
         <el-tag
           size="small"
           :type="file.kind === 'pdf' ? 'primary' : 'success'"
-          >{{ file.kind === "pdf" ? "二维图纸" : "三维模型" }}</el-tag
+          >{{ file.kind === "pdf" ? "二维图纸" : "模型或其他原件" }}</el-tag
         >
         <span :title="file.name">{{ file.name }}</span
         ><small>{{ (file.size / 1024 / 1024).toFixed(2) }} MB</small>

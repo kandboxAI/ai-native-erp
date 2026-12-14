@@ -11,6 +11,7 @@ from app.auth.dependencies import require_permissions, require_plugin_enabled
 from app.core.response import success_response
 from app.core.exceptions import AppException
 from .config import settings
+from .native_cad import converter, dwg_converter
 from .pricing import IncompleteQuote
 from .repository import LIST, MANAGE, ANALYZE, APPROVE, RULES
 from .rules import ApplyRules, RulesEdit
@@ -29,6 +30,8 @@ async def health(user=Depends(require_permissions([LIST]))):
             "ai_model": config.ai_model,
             "ocr_configured": bool(config.paddleocr_access_token.get_secret_value()),
             "ocr": config.paddleocr_model,
+            "dwg_configured": dwg_converter(config) is not None,
+            "native_cad_configured": converter(config) is not None,
             "cad_available": importlib.util.find_spec("OCP") is not None,
         }
     )
@@ -53,6 +56,20 @@ async def create(
     user=Depends(require_permissions([LIST, MANAGE])),
 ):
     return success_response(await service.create(files, name, quantity, user))
+
+
+@router.post("/parts/{part_id}/files")
+async def revise_files(
+    part_id: UUID,
+    files: list[UploadFile] = File(...),
+    version_no: int = Form(..., ge=1),
+    remove_ids: list[UUID] | None = Form(None),
+    cloud_allowed: bool = Form(False),
+    user=Depends(require_permissions([LIST, MANAGE, ANALYZE])),
+):
+    return success_response(await service.revise_files(
+        part_id, version_no, files, remove_ids or [], cloud_allowed, user
+    ))
 
 
 @router.get("/parts/{part_id}")

@@ -1,5 +1,5 @@
 """产品新建时绑定图纸，复用 L1 文件生命周期及现有工单下载鉴权。"""
-from pathlib import Path
+from .drawing_formats import analysis_kind, drawing_kind
 
 from app.core.exceptions import AppException
 from app.modules.file.service import DOCUMENT_MAX_BYTES, register_file_scene, service as files
@@ -16,21 +16,18 @@ register_file_scene(
 )
 
 
-def drawing_kind(name):
-    extension = Path(name).suffix.lower()
-    return "pdf" if extension == ".pdf" else "model" if extension in {".stp", ".step"} else None
-
-
 def validate_product_files(rows):
     kinds = []
     for row in rows:
         kind = drawing_kind(row.original_file_name)
         allowed = {"application/pdf"} if kind == "pdf" else {"application/step", "application/octet-stream"}
+        if kind == "model" and analysis_kind(row.original_file_name) != "step":
+            allowed = {"application/octet-stream", "image/vnd.dwg", "image/vnd.dxf", "application/dxf", "image/jpeg", "image/png"}
         if kind is None or row.content_type not in allowed:
-            raise AppException("二维图纸须为 PDF，三维模型须为 STP/STEP", 422)
+            raise AppException("图纸或模型格式不支持，或文件类型不匹配", 422)
         kinds.append(kind)
     if len(set(kinds)) != len(kinds):
-        raise AppException("每个货品最多一份 PDF 和一份 STP/STEP；请替换对应文件", 422)
+        raise AppException("每个货品最多一份 PDF 和一份其他原件；请替换对应文件", 422)
 
 
 async def append_revision(session, order, ids, number, label, note, user):

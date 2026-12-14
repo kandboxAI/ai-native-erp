@@ -8,10 +8,7 @@ interface DeptOption {
 interface OrgOption {
   id: string;
   org_name: string;
-  org_type_code: string | null;
-  school_id: string;
-  school_name: string;
-  is_active: boolean;
+  path_label: string;
 }
 
 interface FormItemProps {
@@ -38,6 +35,7 @@ interface OrgFormItemProps {
   org_no: string;
   org_name: string;
   org_type_code: string;
+  type_label: string;
   parent_label: string;
   contact_name: string;
   contact_phone: string;
@@ -68,7 +66,7 @@ interface StructureRow {
   remark: string;
   org_id: string;
   parent_id: string | null;
-  school_name: string;
+  org_name: string;
   manager_user_id: string | null;
   manager_name: string;
   children?: StructureRow[];

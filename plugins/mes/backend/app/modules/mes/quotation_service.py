@@ -3,6 +3,8 @@ import hashlib
 import json
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
+
+from .drawing_formats import MAX_DRAWING_BYTES, analysis_kind, content_type, drawing_kind, upload_limit, validate_content
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
@@ -24,11 +26,12 @@ from .cnc.models import CncPart, CncDrawingFile, CncAnalysisJob
 from .cnc.service import SCENE as CNC_SCENE
 from .cnc.config import settings as cnc_settings
 from .cnc.drafts import analysis_plan
+from .cnc.native_cad import input_kind
 from .cnc.schemas import AnalysisRequest
 
 SCENE = "mes_quotation_drawing"
 NET_WEIGHT = TypeAdapter(Weight)
-register_file_scene(SCENE, kinds={"document", "other"}, max_bytes=20*1024*1024, max_count=2, extra_content_types={"application/step": "step"})
+register_file_scene(SCENE, kinds={"document", "other"}, max_bytes=MAX_DRAWING_BYTES, max_count=2, extra_content_types={"application/step": "step"})
 
 
 def require(user, permission):
@@ -227,15 +230,11 @@ class QuotationService:
     async def upload(self, upload, user):
         require(user, "mes:quotation:manage")
         name = Path((upload.filename or "").replace("\\", "/")).name
-        suffix = Path(name).suffix.lower()
-        kind = "pdf" if suffix == ".pdf" else "model" if suffix in {".stp", ".step"} else None
-        content = await upload.read(20*1024*1024+1)
-        if not kind or not content or len(content) > 20*1024*1024:
-            raise AppException("只允许非空且不超过 20MB 的 PDF、STP、STEP 文件", 422)
-        if (kind == "pdf" and not content.startswith(b"%PDF-")) or (kind == "model" and b"ISO-10303-21" not in content[:256]):
-            raise AppException("图纸内容与扩展名不符", 422)
+        content = await upload.read(upload_limit(name) + 1)
+        validate_content(name, content)
+        kind = drawing_kind(name)
         ticket = await files.upload_bytes(scene_code=SCENE, file_name=name,
-            content_type="application/pdf" if kind == "pdf" else "application/step", content=content, user=user)
+            content_type=content_type(name), content=content, user=user)
         return dict(attachment_id=ticket["id"], name=name, size=len(content), kind=kind)
 
     async def save(self, identifier, body, user, *, submit=False):
@@ -284,9 +283,10 @@ class QuotationService:
                 old_files = {row.attachment_id for row in previous_bindings}
                 for item in value.files:
                     if item.attachment_id not in old_files:
-                        attachment, _ = await files.read_pending_for_ingest(session, item.attachment_id, user=user, org_id=user.org_id, scene_code=SCENE)
-                        expected = "pdf" if attachment.content_type == "application/pdf" else "model"
-                        if expected != item.kind:
+                        attachment, data = await files.read_pending_for_ingest(session, item.attachment_id, user=user, org_id=user.org_id, scene_code=SCENE)
+                        validate_content(attachment.original_file_name, data)
+                        expected = drawing_kind(attachment.original_file_name)
+                        if expected != item.kind or attachment.content_type != content_type(attachment.original_file_name):
                             raise AppException("附件类型不匹配", 422)
                         await files.bind(session, [item.attachment_id], user=user, org_id=quote.org_id,
                             scene_code=SCENE, business_type_code=SCENE, business_id=line.id)
@@ -557,27 +557,34 @@ class QuotationService:
                 if links and matches_source(links[0], line, bindings) and not body.is_retry:
                     await cnc_repo.part(session, links[0].part_id, user, LIST)
                     return dict(part_id=str(links[0].part_id), reused=True)
+                kinds = set()
+                for binding in bindings:
+                    if binding.kind == "pdf":
+                        kinds.add("pdf")
+                    else:
+                        info = await files.download_url(binding.attachment_id, user)
+                        kinds.add(input_kind(analysis_kind(info["name"]), info["name"]))
                 try:
-                    plan = analysis_plan({"pdf" if row.kind == "pdf" else "step" for row in bindings},
-                        AnalysisRequest(cloud_allowed=body.cloud_allowed), cnc_settings())
+                    plan = analysis_plan(kinds, AnalysisRequest(cloud_allowed=body.cloud_allowed), cnc_settings())
                 except ValueError as error:
                     raise AppException(str(error), 422) from error
                 originals = []
                 for binding in bindings:
                     original, content = await files.read_content(session, binding.attachment_id, user=user)
+                    validate_content(original.original_file_name, content)
+                    originals.append((original, content))
                     ticket = await files.upload_bytes(scene_code=CNC_SCENE, file_name=original.original_file_name,
                         content_type=original.content_type, content=content, user=user)
                     tickets.append(ticket)
-                    originals.append((binding, content))
                 part = CncPart(org_id=quote.org_id, name=line.drawing_no, quantity=int(line.quantity),
                     material=line.customer_material, treatment=line.surface_treatment, created_by=user.user_id, updated_by=user.user_id)
                 cnc_repo.add(session, part)
                 await session.flush()
                 await files.bind(session, [UUID(ticket["id"]) for ticket in tickets], user=user, org_id=quote.org_id,
                     scene_code=CNC_SCENE, business_type_code=CNC_SCENE, business_id=part.id)
-                for ticket, (binding, content) in zip(tickets, originals, strict=True):
+                for ticket, (original, content) in zip(tickets, originals, strict=True):
                     cnc_repo.add(session, CncDrawingFile(org_id=quote.org_id, part_id=part.id, attachment_id=UUID(ticket["id"]),
-                        kind_code="pdf" if binding.kind == "pdf" else "step", sha256=hashlib.sha256(content).hexdigest(), created_by=user.user_id, updated_by=user.user_id))
+                        kind_code=analysis_kind(original.original_file_name), sha256=hashlib.sha256(content).hexdigest(), created_by=user.user_id, updated_by=user.user_id))
                 cnc_repo.add(session, CncAnalysisJob(org_id=quote.org_id, part_id=part.id, auth_user_id=user.auth_user_id,
                     is_use_ai=plan["use_ai"], is_use_ocr=plan["use_ocr"], created_by=user.user_id, updated_by=user.user_id))
                 repo.add(session, MesQuotationCnc(org_id=quote.org_id, line_id=line.id, part_id=part.id, source_hash=digest,

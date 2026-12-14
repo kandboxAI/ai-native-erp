@@ -50,3 +50,41 @@ test("only the active deployment profile publishes its referenced images", (t) =
   assert.equal(core.branding.sidebar_logo_style, "standard");
   assert.equal(core.assets.size, 0);
 });
+
+test("standalone files use the active profile icon in development and builds", async () => {
+  const { brandingAssets } = await import("../build/brandingAssets.ts");
+  const { createCanvas } = await import("@napi-rs/canvas");
+  const png = createCanvas(16, 16).toBuffer("image/png");
+  const assets = new Map([["branding/customer/mark.png", png]]);
+  const plugin = await brandingAssets(assets, "/branding/customer/mark.png");
+  const output = new Map();
+  const emitFile = ({ fileName, source }) => output.set(fileName, source);
+  plugin.generateBundle.call({ emitFile });
+  const ico = output.get("favicon.ico");
+  assert.equal(ico.readUInt16LE(2), 1);
+  assert.equal(ico.readUInt32LE(14) + ico.readUInt32LE(18), ico.length);
+  assert.equal(ico.toString("ascii", 23, 26), "PNG");
+  assert.equal(assets.size, 1);
+  let serve;
+  plugin.configureServer({
+    config: { base: "/mes/" },
+    middlewares: { use(handler) { serve = handler; } },
+  });
+  for (const url of ["/favicon.ico?v=1", "/mes/favicon.ico"]) {
+    const headers = {};
+    let body;
+    serve({ method: "GET", url }, {
+      setHeader(key, value) { headers[key] = value; },
+      end(value) { body = value; },
+    }, () => assert.fail("missing favicon"));
+    assert.equal(headers["Content-Type"], "image/x-icon");
+    assert.deepEqual(body, ico);
+  }
+  output.clear();
+  const core = await brandingAssets(new Map(), "/favicon.ico");
+  core.generateBundle.call({ emitFile });
+  assert.equal(output.size, 0);
+  const custom = await brandingAssets(new Map([["brand.ico", ico]]), "/brand.ico");
+  custom.generateBundle.call({ emitFile });
+  assert.equal(output.get("favicon.ico"), ico);
+});

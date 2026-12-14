@@ -26,7 +26,10 @@ export default async ({ mode }: ConfigEnv): Promise<UserConfigExport> => {
   const { VITE_CDN, VITE_PORT, VITE_COMPRESSION, VITE_PUBLIC_PATH } =
     wrapperEnv(loadEnv(mode, root));
   const agentRuntimeEnv = loadEnv(mode, root, "");
-  const { branding, assets } = getWebBranding(deployment.plugins, agentRuntimeEnv.ERP_BRANDING_PROFILE);
+  const { branding, assets } = getWebBranding(
+    deployment.plugins,
+    agentRuntimeEnv.ERP_BRANDING_PROFILE
+  );
   const agentRuntimeApiTarget =
     agentRuntimeEnv.VITE_AGENT_RUNTIME_API_TARGET || "http://127.0.0.1:8000";
   const apiBaseUrl =
@@ -89,7 +92,7 @@ export default async ({ mode }: ConfigEnv): Promise<UserConfigExport> => {
     },
     plugins: [
       pluginDependencies(pluginWebSourceRoots(deployment.plugins)),
-      brandingAssets(assets),
+      await brandingAssets(assets, branding.favicon),
       productBrandingHtml(branding),
       deploymentViews(deployment.plugins),
       ...(await getPluginsList(VITE_CDN, VITE_COMPRESSION))

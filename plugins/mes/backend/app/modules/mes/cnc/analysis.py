@@ -118,7 +118,7 @@ def create_detail_views(
     return details
 
 
-def parse_step(source: Path, output: Path, file_id: str) -> dict:
+def parse_solid(source: Path, output: Path, file_id: str) -> dict:
     from OCP.Bnd import Bnd_Box
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Surface
@@ -135,14 +135,20 @@ def parse_step(source: Path, output: Path, file_id: str) -> dict:
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
 
-    reader = STEPControl_Reader()
+    is_iges = source.suffix.lower() in {".igs", ".iges"}
+    if is_iges:
+        from OCP.IGESControl import IGESControl_Reader
+
+        reader = IGESControl_Reader()
+    else:
+        reader = STEPControl_Reader()
     if reader.ReadFile(str(source)) != IFSelect_RetDone:
-        raise ValueError("STEP 文件无法读取")
+        raise ValueError("模型文件无法读取")
     if not reader.TransferRoots():
-        raise ValueError("STEP 没有可转换的几何")
+        raise ValueError("模型没有可转换的几何")
     shape = reader.OneShape()
     if shape.IsNull() or not BRepCheck_Analyzer(shape).IsValid():
-        raise ValueError("STEP 拓扑无效，未进行静默修复，请人工检查模型")
+        raise ValueError("模型拓扑无效，未进行静默修复，请人工检查模型")
     solids = TopExp_Explorer(shape, TopAbs_SOLID)
     solid_count = 0
     while solids.More():
@@ -160,7 +166,7 @@ def parse_step(source: Path, output: Path, file_id: str) -> dict:
     BRepGProp.SurfaceProperties_s(shape, area_props)
     volume = abs(volume_props.Mass())
     if not math.isfinite(volume) or volume <= 0:
-        raise ValueError("STEP 实体体积无效")
+        raise ValueError("模型实体体积无效")
     BRepMesh_IncrementalMesh(shape, 0.25, False, 0.5, False).Perform()
     positions, face_ids, features = [], [], []
     surface_counts = Counter()
@@ -253,6 +259,7 @@ def parse_step(source: Path, output: Path, file_id: str) -> dict:
     return {
         "file_id": file_id,
         "units": "mm",
+        "format": "iges" if is_iges else "step",
         "solid_count": solid_count,
         "bounds": [round(xmax - xmin, 6), round(ymax - ymin, 6), round(zmax - zmin, 6)],
         "volume_mm3": round(volume, 6),
@@ -274,16 +281,45 @@ def run(manifest_path: Path) -> None:
     for item in manifest["files"]:
         source = Path(item["path"])
         try:
-            if item["kind"] == "pdf":
+            if item.get("input_kind") == "mesh":
+                from .mesh_input import parse_mesh
+
+                result["geometry"] = parse_mesh(source, output, item["id"])
+                result["warnings"].append(result["geometry"]["note"])
+            elif item.get("input_kind") == "drawing":
+                from .drawing_input import render_dxf, render_image
+
+                drawing = Path(item["drawing_path"])
+                target = output / f"{item['id']}-drawing.pdf"
+                if drawing.suffix == ".dxf":
+                    render_dxf(drawing, target)
+                    result["warnings"].append("请核对 CAD 图纸的布局、字体、标注和比例，外部图片未载入。")
+                else:
+                    render_image(drawing, target)
+                document = parse_pdf(target, output, item["id"])
+                document["source_format"] = source.suffix[1:]
+                result["documents"].append(document)
+            elif item["kind"] == "pdf":
                 document = parse_pdf(source, output, item["id"])
                 result["documents"].append(document)
                 if not any(page["tokens"] for page in document["pages"]):
                     result["warnings"].append(
                         "PDF 没有可提取文字，请启用视觉模型或人工录入；未运行本地 OCR。"
                     )
-            else:
-                result["geometry"] = parse_step(source, output, item["id"])
+            elif item.get("geometry_source") or item["kind"] in {"step", "iges"}:
+                geometry = parse_solid(Path(item.get("step_path", source)), output, item["id"])
+                if item.get("geometry_source"):
+                    geometry["source"] = item["geometry_source"]
+                    if item.get("converter") == "opensw":
+                        geometry["converter"] = "opensw"
+                        result["warnings"].append("原生模型已转为 STEP，请核对保存的配置、尺寸和体积后再采用报价。")
+                    geometry["step_sha256"] = item.get("step_sha256", item.get("sha256"))
+                result["geometry"] = geometry
+            elif not any(row.get("geometry_source") == "paired_step" for row in manifest["files"]):
+                result["warnings"].append("其他原件仅归档，本次仅依据 PDF 分析，未提取模型几何。")
         except (ImportError, ValueError, RuntimeError) as error:
+            if item.get("input_kind"):
+                raise
             result["warnings"].append(f"{item['name']}：{error}")
     if not result["documents"] and result["geometry"] is None:
         raise ValueError("；".join(result["warnings"]) or "没有可解析文件")

@@ -21,7 +21,7 @@ export function readPluginFrontends(root = repositoryRoot) {
     );
     if (
       source.format_version !== 1 ||
-      Object.keys(source).filter(key => !["web_applications", "web_workbench", "web_calendar_provider", "workflow_routes", "branding", "web_sidebar"].includes(key)).sort().join(",") !==
+      Object.keys(source).filter(key => !["web_applications", "web_workbench", "web_calendar_provider", "workflow_routes", "branding", "web_sidebar", "web_menu_icons"].includes(key)).sort().join(",") !==
         "format_version,miniapp_pages,miniapp_service_provider,web_view_roots"
     )
       throw new Error(`${entry.key}: 前端清单格式无效`);
@@ -31,6 +31,13 @@ export function readPluginFrontends(root = repositoryRoot) {
       typeof source.web_calendar_provider !== "string" || !/^[a-zA-Z][a-zA-Z0-9/-]*\.ts$/.test(source.web_calendar_provider) ||
       !existsSync(join(root, "plugins", entry.key, "web/src", source.web_calendar_provider))
     )) throw new Error(`${entry.key}: 工作台日程提供器无效`);
+    if (source.web_menu_icons !== undefined) {
+      const icons = source.web_menu_icons;
+      if (!icons || typeof icons !== "object" || Array.isArray(icons) ||
+        Object.entries(icons).some(([key, icon]) => !/^[A-Za-z][A-Za-z0-9_]*$/.test(key) ||
+          typeof icon !== "string" || !/^ri:[a-z0-9-]+$/.test(icon)))
+        throw new Error(`${entry.key}: web_menu_icons 无效`);
+    }
     if (source.web_sidebar !== undefined) {
       const menuKey = value => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(value);
       const used = new Set();

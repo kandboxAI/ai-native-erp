@@ -5,17 +5,12 @@ import { orgFormRules } from "./utils/rule";
 import type { OrgFormProps } from "./utils/types";
 import { usePublicHooks } from "../hooks";
 
-const TYPE_LABEL: Record<string, string> = {
-  group: "集团",
-  school: "学校",
-  organization: "组织"
-};
-
 const props = withDefaults(defineProps<OrgFormProps>(), {
   formInline: () => ({
     org_no: "",
     org_name: "",
-    org_type_code: "school",
+    org_type_code: "organization",
+    type_label: "组织",
     parent_label: "",
     contact_name: "",
     contact_phone: "",
@@ -51,7 +46,7 @@ defineExpose({ getRef });
       <re-col :value="12" :xs="24" :sm="24">
         <el-form-item label="组织类型">
           <el-input
-            :model-value="TYPE_LABEL[newFormInline.org_type_code] || '组织'"
+            :model-value="newFormInline.type_label"
             disabled
           />
         </el-form-item>

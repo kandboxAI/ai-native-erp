@@ -559,7 +559,7 @@ def pending_uploads(store, monkeypatch, invalid=None):
     async def pending(session, identifier, **kwargs):
         if identifier == invalid:
             raise AppException("附件已失效，请重新上传", 422)
-        return NS(content_type="application/pdf"), b"%PDF-"
+        return NS(original_file_name="P1.pdf", content_type="application/pdf"), b"%PDF-"
     async def bind(*args, **kwargs):
         return None
     monkeypatch.setattr(module.files, "read_pending_for_ingest", pending)

@@ -32,32 +32,8 @@ import type {
 } from "../utils/types";
 import { cloneDeep, deviceDetection } from "@pureadmin/utils";
 
-const TYPE_LABEL: Record<string, string> = {
-  group: "集团",
-  school: "学校",
-  organization: "组织",
-  department: "部门"
-};
-
-function flattenOrgs(
-  nodes: OrganizationTreeNode[],
-  school?: OrganizationTreeNode
-): OrgOption[] {
-  return nodes.flatMap(node => {
-    const owner = node.org_type_code === "school" ? node : school;
-    return [
-      {
-        id: node.id,
-        org_name: node.org_name,
-        org_type_code: node.org_type_code,
-        school_id: owner?.id ?? "",
-        school_name: owner?.org_name ?? "",
-        is_active: node.is_active
-      },
-      ...flattenOrgs(node.children ?? [], owner)
-    ];
-  });
-}
+import { getDictionaryOptions } from "@/api/systemDictionary";
+import { flattenOrgs, structureTypes } from "./structure";
 
 function errorText(error: unknown, fallback: string) {
   const anyError = error as {
@@ -72,17 +48,9 @@ function errorText(error: unknown, fallback: string) {
   );
 }
 
-function placementLabel(org: OrgOption | undefined) {
-  if (!org) return "";
-  if (org.school_name && org.org_name !== org.school_name) {
-    return `${org.school_name} / ${org.org_name}`;
-  }
-  return org.org_name;
-}
-
 export function useDept() {
   const form = reactive({
-    school_id: "",
+    org_id: "",
     keyword: "",
     type_code: "",
     is_active: null as boolean | null
@@ -93,9 +61,7 @@ export function useDept() {
   const dataList = ref<StructureRow[]>([]);
   const fullTree = ref<StructureRow[]>([]);
   const orgOptions = ref<OrgOption[]>([]);
-  const schoolOptions = computed(() =>
-    orgOptions.value.filter(org => org.org_type_code === "school")
-  );
+  const typeLabels = ref(structureTypes());
   const managerOptions = ref<Array<{ id: string; label: string }>>([]);
   const loading = ref(true);
   const switchLoadMap = ref<Record<string, { loading: boolean }>>({});
@@ -111,7 +77,7 @@ export function useDept() {
     { label: "名称", prop: "name", width: 220, align: "left" },
     { label: "类型", prop: "type_label", minWidth: 80 },
     { label: "编号", prop: "code", minWidth: 120 },
-    { label: "所属学校", prop: "school_name", minWidth: 140 },
+    { label: "所属组织", prop: "org_name", minWidth: 140 },
     { label: "负责人", prop: "manager_name", minWidth: 100 },
     { label: "排序", prop: "sort_no", minWidth: 70 },
     {
@@ -228,7 +194,7 @@ export function useDept() {
         remark: node.remark ?? "",
         org_id: node.org_id,
         parent_id: node.parent_id,
-        school_name: org?.school_name || org?.org_name || "",
+        org_name: org?.org_name || "",
         manager_user_id: node.manager_user_id,
         manager_name: node.manager_user_id
           ? (managerName.get(node.manager_user_id) ?? "")
@@ -244,12 +210,10 @@ export function useDept() {
 
   function buildTree(
     nodes: OrganizationTreeNode[],
-    deptByOrg: Map<string, StructureRow[]>,
-    orgMap: Map<string, OrgOption>
+    deptByOrg: Map<string, StructureRow[]>
   ): StructureRow[] {
     return nodes.map(node => {
-      const org = orgMap.get(node.id);
-      const childOrgs = buildTree(node.children ?? [], deptByOrg, orgMap);
+      const childOrgs = buildTree(node.children ?? [], deptByOrg);
       const children = [...childOrgs, ...(deptByOrg.get(node.id) ?? [])];
       return {
         id: node.id,
@@ -257,16 +221,13 @@ export function useDept() {
         name: node.org_name,
         code: node.org_no,
         type_code: node.org_type_code || "",
-        type_label: TYPE_LABEL[node.org_type_code || ""] || "组织",
+        type_label: typeLabels.value[node.org_type_code || ""] || "组织",
         is_active: node.is_active,
         sort_no: node.sort_no,
         remark: "",
         org_id: node.id,
         parent_id: node.parent_id,
-        school_name:
-          node.org_type_code === "school"
-            ? node.org_name
-            : org?.school_name || "",
+        org_name: node.org_name,
         manager_user_id: null,
         manager_name: "",
         children: children.length ? children : undefined
@@ -302,9 +263,9 @@ export function useDept() {
 
   function applyFilter() {
     let nodes = fullTree.value;
-    if (form.school_id) {
-      const school = findNode(nodes, form.school_id);
-      nodes = school ? [school] : [];
+    if (form.org_id) {
+      const selected = findNode(nodes, form.org_id);
+      nodes = selected ? [selected] : [];
     }
     const keyword = form.keyword.trim();
     const typeCode = form.type_code;
@@ -328,7 +289,11 @@ export function useDept() {
   async function onSearch() {
     loading.value = true;
     try {
-      const orgTree = await loadOptions();
+      const [orgTree, dictionary] = await Promise.all([
+        loadOptions(),
+        getDictionaryOptions(["sys_org_type"]).catch(() => null)
+      ]);
+      typeLabels.value = structureTypes(dictionary?.data?.sys_org_type);
       const orgMap = new Map(orgOptions.value.map(org => [org.id, org]));
       let users: Array<{ id: string; label: string }> = [];
       try {
@@ -345,7 +310,7 @@ export function useDept() {
       const departments = await fetchAllDepartments();
       const deptByOrg = deptNodes(departments, orgMap, managerName);
       const orphans = departments.filter(row => !orgMap.has(row.org_id));
-      fullTree.value = buildTree(orgTree, deptByOrg, orgMap);
+      fullTree.value = buildTree(orgTree, deptByOrg);
       if (orphans.length) {
         const orphanNodes = deptNodes(orphans, orgMap, managerName);
         for (const nodes of orphanNodes.values()) fullTree.value.push(...nodes);
@@ -385,7 +350,7 @@ export function useDept() {
         formInline: {
           id: editing ? row?.id : undefined,
           org_id: orgId,
-          placement_label: placementLabel(org),
+          placement_label: org?.path_label ?? "",
           department_no: editing ? (row?.code ?? "") : "",
           department_name: editing ? (row?.name ?? "") : "",
           parent_id: row?.parent_id ?? null,
@@ -457,15 +422,17 @@ export function useDept() {
       }
     }
     const parent = orgOptions.value.find(item => item.id === preset.parent_id);
+    const typeLabel = typeLabels.value[preset.org_type_code] || "组织";
     addDialog({
-      title: `${title}${TYPE_LABEL[preset.org_type_code] || "组织"}`,
+      title: `${title}${typeLabel}`,
       props: {
         formInline: {
           id: editing ? preset.id : undefined,
           org_no: current.org_no ?? "",
           org_name: current.org_name ?? "",
           org_type_code: preset.org_type_code,
-          parent_label: parent?.org_name ?? "",
+          type_label: typeLabel,
+          parent_label: parent?.path_label ?? "",
           contact_name: current.contact_name ?? "",
           contact_phone: current.contact_phone ?? "",
           province: current.province ?? "",
@@ -507,7 +474,7 @@ export function useDept() {
           try {
             if (curData.id) await updateOrganization(curData.id, payload);
             else await createOrganization(payload);
-            message(`已${title}${TYPE_LABEL[payload.org_type_code]}「${payload.org_name}」`, {
+            message(`已${title}${typeLabel}「${payload.org_name}」`, {
               type: "success"
             });
             done();
@@ -531,7 +498,7 @@ export function useDept() {
     }
   }
 
-  const toolbarSchoolParentId = computed(() => {
+  const toolbarOrgParentId = computed(() => {
     const root = fullTree.value[0];
     if (root?.type_code === "group") return root.id;
     return "";
@@ -546,20 +513,20 @@ export function useDept() {
     loading,
     columns,
     dataList,
-    schoolOptions,
+    orgOptions,
     canOrgCreate,
     canOrgUpdate,
     canOrgDelete,
     canDeptCreate,
     canDeptUpdate,
     canDeptDelete,
-    toolbarSchoolParentId,
+    toolbarOrgParentId,
     onSearch,
     resetForm,
     applyFilter,
     openDeptDialog,
     openOrgDialog,
     handleDelete,
-    TYPE_LABEL
+    typeLabels
   };
 }

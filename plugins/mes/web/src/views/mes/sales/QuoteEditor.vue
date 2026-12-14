@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { drawingAccept } from "../drawingFormats";
 import { actionMessage } from "@/utils/message";
 import { computed, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
@@ -388,7 +389,7 @@ function pasteRows() {
         @dragover.prevent
         @drop.prevent="dropFiles"
       >
-        <strong>一次选择全部 PDF 和 STP / STEP 文件，按同名图号自动配对</strong>
+        <strong>一次选择全部 PDF、模型及其他原件，按同名图号自动配对</strong>
         <span
           >也可拖入文件；每行最多一份
           PDF、一份模型，同类文件再次选择会替换当前文件。未匹配的文件新建货品行。</span
@@ -399,7 +400,7 @@ function pasteRows() {
         <input
           ref="fileInput"
           type="file"
-          accept=".pdf,.stp,.step"
+          :accept="drawingAccept"
           multiple
           hidden
           @change="addFiles"

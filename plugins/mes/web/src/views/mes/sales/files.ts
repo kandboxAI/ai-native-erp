@@ -6,10 +6,12 @@ import {
   type QuoteLine,
 } from "./model";
 
+import { drawingKind as classify } from "../drawingFormats";
+
 export function drawingKind(name: string): Drawing["kind"] {
-  if (/\.pdf$/i.test(name)) return "pdf";
-  if (/\.(stp|step)$/i.test(name)) return "model";
-  throw Error("仅支持 PDF、STP、STEP 文件");
+  const kind = classify(name);
+  if (!kind) throw Error("不支持该图纸或模型格式");
+  return kind;
 }
 export class LocalDrawings {
   private files = new Map<string, File>();
@@ -76,7 +78,7 @@ export class LocalDrawings {
       const key = `${row.id}/${kind}`;
       if (seen.has(key))
         throw Error(
-          `图号 ${row.drawing_no} 选中了多个${kind === "pdf" ? "PDF" : "三维模型"}，请分别上传确认版本`,
+          `图号 ${row.drawing_no} 选中了多个${kind === "pdf" ? "PDF" : "模型或其他原件"}，请分别上传确认版本`,
         );
       seen.add(key);
       planned.push({ row, file, kind });

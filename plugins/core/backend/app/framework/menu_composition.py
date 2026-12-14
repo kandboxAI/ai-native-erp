@@ -15,6 +15,8 @@ class MenuComposition:
     route_meta: tuple[tuple[str, str], ...] = ()
     # 指定 placements 中仅保留授权路由、不展示在导航里的菜单。
     hidden_placements: tuple[str, ...] = ()
+    # 移入目录、目录内的原入口、目标下的替代入口。仅对实际移入的目录去重。
+    placement_aliases: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,18 @@ def compose_menus(roots: list[dict], enabled_plugins: set[str]) -> list[dict]:
             node["parent_id"], node["sort_no"] = target["id"], rank
             if key in spec.hidden_placements:
                 node["is_visible"] = False
+            for directory, original, replacement in spec.placement_aliases:
+                if directory != key or not any(
+                    item["menu_key"] == replacement and item.get("is_visible", True)
+                    for item in target["children"]
+                ):
+                    continue
+                entries = node.get("children", [])
+                for entry in entries:
+                    if entry["menu_key"] == original:
+                        entry["is_visible"] = False
+                if not any(entry.get("is_visible", True) for entry in entries):
+                    node["is_visible"] = False
             _route_meta(node, spec.route_meta)
         target["children"].sort(key=lambda node: node.get("sort_no") or 0)
         if not any(node.get("is_visible", True) for node in children):

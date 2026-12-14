@@ -77,7 +77,7 @@ def test_part_detail_exposes_weight_without_operations_or_a_successful_quote(mon
     part = CncPart(name="零件", org_id=uuid4(), quantity=10, density="2.7",
                    analysis={"geometry": {"volume_mm3": 60000, "bounds": [100, 50, 20]}})
     monkeypatch.setattr(module, "repo", NS(jobs=AsyncMock(return_value=None), operations=AsyncMock(return_value=[]),
-        files=AsyncMock(return_value=[]), quotes=AsyncMock(return_value=[])))
+        files=AsyncMock(return_value=[]), quotes=AsyncMock(return_value=[]), from_sales=AsyncMock(return_value=False)))
     monkeypatch.setattr(module, "files", NS(list_for_business=AsyncMock(return_value=[])))
     data = asyncio.run(module.service.part_data(NS(), part))
     assert data["quote"] is None and data["operations"] == []
