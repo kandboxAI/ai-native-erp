@@ -66,12 +66,15 @@ def test_canonical_archive_name_does_not_break_existing_pricing_rule_rate(monkey
     assert rows[0]["quote_rule_no"]=="PRICE-CNC" and rows[0]["unit_hours"]=="0.1"
 
 
-def test_failed_full_plan_does_not_fall_back_to_free_text_candidates(monkeypatch, tmp_path):
+@pytest.mark.parametrize("archive_selection_failed", [False, True])
+def test_failed_full_plan_does_not_fall_back_to_free_text_candidates(monkeypatch, tmp_path, archive_selection_failed):
     extraction = dict(facts=[], operations=[dict(name="钻攻M5螺纹孔", evidence_refs=["geometry:bounds"])], warnings=[])
     response = NS(raise_for_status=lambda: None, json=lambda: {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(extraction)}}]})
     monkeypatch.setattr(ai, "cloud_request", lambda *a, **k: response)
     def fail(*a, **k):
-        raise ValueError("没有选择有效正式工艺")
+        if archive_selection_failed:
+            raise ai.ProcessArchiveSelectionError("CNC4", "与报价规则绑定的工艺不一致", "钻攻M5螺纹孔")
+        raise ValueError("工序没有可用证据")
     monkeypatch.setattr(ai, "plan_operations", fail)
     cfg = NS(ai_base_url="https://model.invalid/v1", ai_model="offline", ai_api_key=SecretStr("offline"), ai_request_timeout=10, ai_total_timeout=30)
     monkeypatch.setattr(ai, "settings", lambda: cfg)
@@ -79,6 +82,12 @@ def test_failed_full_plan_does_not_fall_back_to_free_text_candidates(monkeypatch
     assert result["planning_status"] == "failed"
     assert result["operations"] == [] and result["suggested_operations"] == []
     assert result["operation_candidates"][0]["name"] == "钻攻M5螺纹孔"
+    if archive_selection_failed:
+        assert result["process_archive_issues"] == [
+            dict(operation_name="CNC4", reason="与报价规则绑定的工艺不一致", work_content="钻攻M5螺纹孔")
+        ]
+    else:
+        assert "process_archive_issues" not in result
     _, operations, _ = apply_draft({}, [], {"ai": result}, str(uuid4()), 1)
     assert operations == []
 
@@ -148,8 +157,8 @@ def test_uncovered_work_preserves_valid_operations_through_extraction_and_draft(
     assert retained == manual
 
 
-@pytest.mark.parametrize("uncovered", [[], ["内孔珩磨缺少工艺"]])
-def test_quote_is_generated_with_uncovered_work_as_reference_warnings(monkeypatch, uncovered):
+@pytest.mark.parametrize("uncovered,preview_only", [([], False), (["内孔珩磨缺少工艺"], False), ([], True)])
+def test_quote_marks_uncovered_work_or_preview_geometry_as_reference(monkeypatch, uncovered, preview_only):
     import asyncio
     from decimal import Decimal
     from unittest.mock import AsyncMock
@@ -160,7 +169,8 @@ def test_quote_is_generated_with_uncovered_work_as_reference_warnings(monkeypatc
         stock_length=Decimal("10"), stock_width=Decimal("20"), stock_height=Decimal("30"),
         density=Decimal("2.7"), material_price=Decimal("30"),
         analysis={"ai": {"uncovered_requirements": uncovered},
-                  "geometry": {"units": "mm", "volume_mm3": 1000, "bounds": [10, 20, 5]}})
+                  "geometry": {"units": "mm", "volume_mm3": 1000, "bounds": [10, 20, 5],
+                               "preview_only": preview_only}})
     process_id = uuid4()
     operation = CncOperation(part_id=part.id, org_id=part.org_id, name="CNC4", process_id=process_id,
         unit_hours=Decimal("0.1"), hourly_rate=Decimal("100"), estimate_basis="按加工内容预估")
@@ -174,6 +184,13 @@ def test_quote_is_generated_with_uncovered_work_as_reference_warnings(monkeypatc
     assert written == [quote]
     assert quote.unit_price == "10.49" and quote.total_price == "20.98"
     assert quote.inputs_snapshot["uncovered_requirements"] == uncovered
+    if preview_only:
+        assert quote.inputs_snapshot["model_dimensions"] is None
+        assert quote.result_snapshot["is_reference"] is True
+        assert quote.result_snapshot["weight_estimate"]["net_weight_kg"] is None
+        assert any("三维模型仅供预览" in text for text in quote.result_snapshot["warnings"])
+        assert quote.result_snapshot["weight_estimate"]["stock_weight_kg"] == "0.016200"
+        return
     assert quote.result_snapshot["weight_estimate"]["net_weight_kg"] == "0.002700"
     assert quote.result_snapshot["weight_estimate"]["net_total_weight_kg"] == "0.005400"
     assert quote.result_snapshot["weight_estimate"]["stock_weight_kg"] == quote.result_snapshot["stock_weight_kg"]
@@ -188,6 +205,14 @@ def test_quote_is_generated_with_uncovered_work_as_reference_warnings(monkeypatc
     assert any(row[0] == "报价提示" for row in rows) == bool(uncovered)
     assert ["单件预计净重 kg", "0.002700"] in rows
     assert ["整批预计净重 kg", "0.005400"] in rows
+    if uncovered:
+        part.analysis = {**part.analysis, "process_review_bindings": {
+            "requirement:0": {"operation_id": str(operation.id), "process_id": str(process_id)}
+        }}
+        confirmed = asyncio.run(module.service.make_quote(NS(), part, NS(user_id=uuid4())))
+        assert confirmed.inputs_snapshot["uncovered_requirements"] == []
+        assert not confirmed.result_snapshot.get("is_reference")
+        assert quote.inputs_snapshot["uncovered_requirements"] == uncovered
     # 报价人员可以补入未覆盖要求的费用，再直接更新价格。
     part.external_unit_cost = Decimal("2")
     revised = asyncio.run(module.service.make_quote(NS(), part, NS(user_id=uuid4())))
@@ -214,11 +239,11 @@ def test_quotation_cannot_adopt_legacy_quote_with_unbound_process(monkeypatch):
         asyncio.run(module.service.adoption_basis(NS(), NS(org_id=org_id), line, NS()))
 
 
-@pytest.mark.parametrize("planning_status", ["failed", "partial"])
-def test_worker_keeps_partial_operations_and_only_fails_invalid_plans(monkeypatch, tmp_path, planning_status):
+@pytest.mark.parametrize("planning_status", ["failed", "partial", "preview", "preview_with_pdf"])
+def test_worker_persists_preview_and_retains_partial_operations(monkeypatch, tmp_path, planning_status):
     import asyncio
     from contextlib import asynccontextmanager
-    from unittest.mock import AsyncMock
+    from unittest.mock import AsyncMock, Mock
     from app.modules.mes.cnc import worker
     from app.modules.mes.cnc.models import CncPart, CncAnalysisJob
     from app.modules.mes.cnc.rules import RuleConfig
@@ -240,18 +265,37 @@ def test_worker_keeps_partial_operations_and_only_fails_invalid_plans(monkeypatc
     monkeypatch.setattr(worker, "files", NS(list_for_business=AsyncMock(return_value=[])))
     monkeypatch.setattr(worker, "settings", lambda: NS(storage=tmp_path, analysis_timeout_seconds=10, paddleocr_poll_timeout=10, ai_total_timeout=10))
     monkeypatch.setattr(worker, "mark", AsyncMock())
-    monkeypatch.setattr(worker, "parse_local", lambda *a: dict(warnings=[], documents=[], geometry={}))
+    preview = planning_status in {"preview", "preview_with_pdf"}
+    documents = [{"pages": [{"number": 1}]}] if planning_status == "preview_with_pdf" else []
+    geometry = {"preview_only": True, "mesh": "fixture-mesh.json"} if preview else {}
+    monkeypatch.setattr(worker, "parse_local", lambda *a: dict(warnings=[], documents=documents, geometry=geometry))
     valid_operation = dict(name="CNC4", process_id=str(candidate["id"]), process_no_snapshot="GY006", unit_hours="0.1")
-    monkeypatch.setattr(worker, "extract_requirements", lambda *a, **k: dict(planning_status=planning_status, status="partial",
-        operations=[valid_operation] if planning_status == "partial" else [],
-        uncovered_requirements=["内孔珩磨缺少工艺"] if planning_status == "partial" else [], warnings=[]))
+    use_partial_plan = planning_status in {"partial", "preview_with_pdf"}
+
+    def extract_requirements(result, *args, **kwargs):
+        if preview:
+            assert result["geometry"] is None
+        return dict(planning_status="partial" if use_partial_plan else "failed", status="partial",
+            operations=[valid_operation] if use_partial_plan else [],
+            uncovered_requirements=["内孔珩磨缺少工艺"] if use_partial_plan else [], warnings=[])
+
+    planning = Mock(side_effect=extract_requirements)
+    monkeypatch.setattr(worker, "extract_requirements", planning)
     from app.modules.mes.cnc.pricing import IncompleteQuote
     quote = AsyncMock(side_effect=IncompleteQuote(["未覆盖加工要求：内孔珩磨缺少工艺"]))
     monkeypatch.setattr(worker.service, "make_quote", quote)
     with use_tenant_schema("t_test"):
         asyncio.run(worker.run_pending())
     assert part.analysis["pricing"]["status"] == "incomplete"
-    if planning_status == "partial":
+    if preview:
+        assert part.analysis["geometry"]["mesh"] == "fixture-mesh.json"
+    if planning_status == "preview":
+        assert job.status_code == "completed" and "三维预览已生成" in job.stage
+        assert len(part.analysis["pricing"]["missing"]) == 1
+        planning.assert_not_called()
+        quote.assert_not_awaited()
+    elif use_partial_plan:
+        planning.assert_called_once()
         assert job.status_code == "completed" and "部分加工要求待补充" in job.stage
         assert len(part.analysis["ai"]["operations"]) == 1
         saved = repo.save_inputs.await_args.args[3]
@@ -293,3 +337,97 @@ def test_edit_validates_selected_process_before_saving_canonical_binding(monkeyp
     else:
         with pytest.raises(AppException):asyncio.run(module.service.edit(part.id,body,NS(user_id=uuid4(),permissions=[MANAGE])))
         repo.save_inputs.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["hourly", "external"])
+@pytest.mark.parametrize("save_fails", [False, True])
+def test_new_process_saves_archive_rule_and_binding_together(monkeypatch, mode, save_fails):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock, Mock
+
+    from app.core.exceptions import AppException
+    from app.modules.mes.cnc import service as module
+    from app.modules.mes.cnc.models import CncPart
+    from app.modules.mes.cnc.repository import MANAGE, RULES
+    from app.modules.mes.cnc.rules import NewQuoteProcess, RuleConfig
+    from app.modules.mes.cnc.schemas import Operation
+
+    part = CncPart(name="测试零件", quantity=2, org_id=uuid4(), version_no=1,
+        analysis={"ai": {"uncovered_requirements": ["内孔需要珩磨"]}})
+    process = NS(id=uuid4(), process_no="GY100", process_name="内孔珩磨")
+    external = mode == "external"
+    archive = dict(id=process.id, process_no=process.process_no, process_name=process.process_name,
+        processing_type_code="outsourced" if external else "in_house")
+    rule_set = NS(version_no=6)
+    saved_id = uuid4()
+
+    async def save_inputs(session, row, specs, operations, user):
+        if save_fails:
+            raise AppException("模拟持久化错误")
+        assert row is part and not specs["is_requirements_confirmed"]
+        return {operations[0]["id"]: str(saved_id)}
+
+    repo = NS(part=AsyncMock(return_value=part), active=AsyncMock(return_value=None),
+        rules=AsyncMock(return_value=(rule_set, RuleConfig())), operations=AsyncMock(return_value=[]),
+        append_rule=Mock(), save_inputs=AsyncMock(side_effect=save_inputs))
+    session = NS(commit=AsyncMock())
+
+    @asynccontextmanager
+    async def sessions():
+        yield session
+
+    monkeypatch.setattr(module, "repo", repo)
+    monkeypatch.setattr(module, "get_session_context", sessions)
+    monkeypatch.setattr(module, "matching_catalog", AsyncMock(return_value=[archive]))
+    save_archive = AsyncMock(return_value=process)
+    monkeypatch.setattr(module.archive_service, "save_in_session", save_archive)
+    monkeypatch.setattr(module.service, "part_data", AsyncMock(return_value={"id": str(part.id)}))
+
+    pricing = dict(mode="external", rate="2.5", price_unit_code="m2", minimum_unit=3) if external else dict(
+        mode="hourly", hourly_rate=125, unit_hours="0.2")
+    body = NewQuoteProcess(record_no="GY100", record_name="内孔珩磨", review_key="requirement:0",
+        execution_kind_code="external" if external else "machine", pricing=pricing,
+        part=dict(name="已编辑的零件名称", quantity=3, version_no=1,
+                  specs={"is_requirements_confirmed": True}, operations=[]))
+    user = NS(user_id=uuid4(), permissions=[MANAGE, RULES, "mes:archive:process:manage"])
+
+    if save_fails:
+        with pytest.raises(AppException, match="模拟持久化错误"):
+            asyncio.run(module.service.create_process_and_bind(part.id, body, user))
+        session.commit.assert_not_awaited()
+        assert "process_review_bindings" not in part.analysis
+    else:
+        result = asyncio.run(module.service.create_process_and_bind(part.id, body, user))
+        session.commit.assert_awaited_once()
+        assert result["operation_id"] == str(saved_id)
+        assert part.name == "已编辑的零件名称" and part.quantity == 3
+        assert (part.version_no, rule_set.version_no) == (2, 7)
+
+    assert save_archive.await_args.args[:2] == (session, "processes")
+    assert save_archive.await_args.args[2]["org_id"] == part.org_id
+    repo.rules.assert_awaited_once_with(session, user, RULES, lock=True, org_id=part.org_id)
+    _, _, category, rule, index, _ = repo.append_rule.call_args.args
+    assert category == ("external_processes" if external else "processes")
+    assert rule.process_id == process.id and index == 0
+    operation = repo.save_inputs.await_args.args[3][0]
+    assert operation["process_id"] == str(process.id)
+    assert operation["note"] == "内孔需要珩磨"
+    assert operation["quote_rule_no"] == rule.id
+    if external:
+        assert operation["external_rate"] == "2.5" and operation["external_price_unit_code"] == "m2"
+    else:
+        assert operation["hourly_rate"] == "125" and operation["unit_hours"] == "0.2"
+    if not save_fails:
+        value = Operation.model_validate({**operation, "id": str(saved_id)})
+        assert module.linked_review_operation(part.analysis, "requirement:0", [value]) == value
+        assert module.linked_review_operation(part.analysis, "requirement:0", []) is None
+
+
+def test_create_process_binding_is_only_available_to_explicit_workbench_action():
+    from app.integrations.harness_api_policy import http_registry
+
+    registry = http_registry()
+    path = "/api/mes/cnc/parts/{part_id}/create-process-and-bind"
+    assert ("POST", path) in registry.denied_routes
+    assert registry.resolve("POST", path.replace("{part_id}", str(uuid4()))) is None

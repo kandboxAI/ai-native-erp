@@ -16,7 +16,8 @@ from .quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand,
 from .quotation_service import service
 from .quotation_repository import repository
 from .quotation_exports import workbook
-from .quotation_imports import import_template, inspect_import, MAX_BYTES
+from .quotation_imports import import_template, inspect_import
+from .xlsx_import import MAX_BYTES
 
 router = APIRouter(prefix="/quotations", dependencies=[Depends(require_plugin_enabled("mes"))])
 LIST = "mes:quotation:list"

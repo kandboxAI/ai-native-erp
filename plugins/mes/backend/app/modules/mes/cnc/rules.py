@@ -2,13 +2,14 @@
 
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .material_matching import match_material
 from .process_catalog import ProcessType
-from .schemas import NonNegative, Operation, Positive, Specs
+from .schemas import NonNegative, Operation, PartEdit, Positive, Specs
 
 
 class RuleModel(BaseModel):
@@ -128,6 +129,45 @@ def archive_rules(processes):
     return RuleConfig.model_validate(config.model_dump())
 
 
+class InHouseQuoteProcessPricing(RuleModel):
+    mode: Literal["hourly"]
+    hourly_rate: Positive | None = None
+    unit_hours: NonNegative | None = None
+
+
+class OutsourcedQuoteProcessPricing(RuleModel):
+    mode: Literal["external"]
+    price_unit_code: Literal["kg", "m2"] = "kg"
+    rate: NonNegative | None = None
+    minimum_unit: NonNegative = Decimal("0")
+    weight_basis_code: Literal["stock", "net"] = "stock"
+
+
+class NewQuoteProcess(RuleModel):
+    part: PartEdit
+    operation_id: str | None = Field(default=None, min_length=1, max_length=60)
+    review_key: str | None = Field(default=None, pattern=r"^(requirement|archive):[0-9]{1,3}$")
+    record_no: str = Field(min_length=1, max_length=64)
+    record_name: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=4000)
+    execution_kind_code: Literal["machine", "manual", "inspection", "machine_inspection", "external"]
+    is_quality_required: bool = False
+    pricing: Annotated[InHouseQuoteProcessPricing | OutsourcedQuoteProcessPricing, Field(discriminator="mode")]
+
+    @field_validator("record_no", "record_name", mode="before")
+    @classmethod
+    def trim_archive_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def validate_target_and_pricing(self):
+        if (self.operation_id is None) == (self.review_key is None):
+            raise ValueError("请选择一项待确认工序")
+        if (self.execution_kind_code == "external") != (self.pricing.mode == "external"):
+            raise ValueError("执行类别与计价方式不一致")
+        return self
+
+
 class ApplyRules(RuleModel):
     version_no: int = Field(ge=1)
     rules_version_no: int = Field(ge=1)
@@ -135,8 +175,9 @@ class ApplyRules(RuleModel):
 
 
 def model_dimensions(analysis: dict) -> dict | None:
-    bounds = (analysis.get("geometry") or {}).get("bounds")
-    if not bounds or len(bounds) != 3:
+    geometry = analysis.get("geometry") or {}
+    bounds = geometry.get("bounds")
+    if geometry.get("preview_only") is True or not bounds or len(bounds) != 3:
         return None
     return dict(zip(("length", "width", "height"), bounds, strict=True))
 

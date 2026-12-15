@@ -23,7 +23,7 @@ def estimate_weight(specs: Specs, quantity: int, geometry: dict | None = None) -
     density = specs.density
     stock_dimensions = (specs.stock_length, specs.stock_width, specs.stock_height)
     stock_volume = prod(stock_dimensions) if all(value is not None for value in stock_dimensions) else None
-    metric = geometry.get("units", "mm") == "mm"
+    metric = geometry.get("units", "mm") == "mm" and geometry.get("preview_only") is not True
     net_volume = positive_decimal(geometry.get("volume_mm3")) if metric else None
     bounds = geometry.get("bounds")
     dimensions = [positive_decimal(value) for value in bounds] if metric and isinstance(bounds, (list, tuple)) and len(bounds) == 3 else []

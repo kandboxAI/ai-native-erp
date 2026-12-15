@@ -3,6 +3,22 @@ import { shallowReactive } from "vue";
 import { http } from "@/utils/http";
 
 export type RecordData = Record<string, any>;
+export type NewQuoteProcessInput = {
+  record_no: string;
+  record_name: string;
+  description: string;
+  execution_kind_code: "machine" | "manual" | "inspection" | "machine_inspection" | "external";
+  is_quality_required: boolean;
+  pricing:
+    | { mode: "hourly"; hourly_rate?: number; unit_hours?: number }
+    | {
+        mode: "external";
+        price_unit_code: "kg" | "m2";
+        rate?: number;
+        minimum_unit: number;
+        weight_basis_code: "stock" | "net";
+      };
+};
 const base = "/api/mes/cnc";
 
 export class ApiError extends Error {

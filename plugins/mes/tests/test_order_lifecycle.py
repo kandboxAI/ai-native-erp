@@ -14,7 +14,7 @@ from app.modules.mes import service as service_module
 from app.modules.mes.models import MesWorkOrder, MesWorkOrderOperation
 from app.modules.mes.order_service import ensure_action, order_service
 from app.modules.mes.repository import repository
-from app.modules.mes.schemas import ProductionOrderCreate, ProductionOrderUpdate, MesOptionQuery, WorkOrderCommand, WorkOrderCreate, WorkOrderUpdate
+from app.modules.mes.schemas import ProductionOrderCreate, ProductionOrderUpdate, ProjectPlaceOrder, MesOptionQuery, WorkOrderCommand, WorkOrderCreate, WorkOrderUpdate
 from app.modules.mes.service import service
 from test_web_production import actor
 
@@ -68,6 +68,19 @@ def test_draft_may_be_unconfigured_but_release_cannot():
     assert WorkOrderCreate(**body, publish=False).operations == []
     with pytest.raises(ValidationError): WorkOrderCreate(**body, publish=True)
     with pytest.raises(ValidationError): WorkOrderCreate(**dict(body, planned_quantity="0.0001"), publish=False)
+
+
+def test_large_project_can_create_append_and_place_all_goods():
+    item_id = uuid4()
+    products = [
+        WorkOrderCreate(work_order_no=f"P1-{index:03d}", product_item_id=item_id, planned_quantity=1, publish=False)
+        for index in range(1201)
+    ]
+    body = dict(production_order_no="P1", project_name="项目", products=products)
+    assert len(ProductionOrderCreate(**body).products) == len(products)
+    assert len(ProductionOrderUpdate(**body, version_no=1).products) == len(products)
+    order_versions = [dict(id=uuid4(), version_no=1) for _ in products]
+    assert len(ProjectPlaceOrder(orders=order_versions, version_no=1).orders) == len(products)
 
 
 def test_project_does_not_accept_duplicate_product_order_numbers():
@@ -267,6 +280,11 @@ def test_project_creation_has_single_transaction_and_no_commit_on_second_product
         return SimpleNamespace(id=uuid4()), None
     monkeypatch.setattr(service_module, "get_session_context", sessions)
     monkeypatch.setattr(service, "_create_order", create)
+
+    async def no_existing_project(*args):
+        return None
+
+    monkeypatch.setattr(repository, "active_project_by_number", no_existing_project)
     products = [WorkOrderCreate(work_order_no=no, product_item_id=uuid4(), planned_quantity=1, publish=False) for no in ["D1", "D2"]]
     with pytest.raises(AppException):
         asyncio.run(service.create_production_order(ProductionOrderCreate(production_order_no="P1", project_name="项目", products=products), user))

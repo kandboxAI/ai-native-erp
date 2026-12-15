@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+from .cancellation import run_process
 import sys
 
 from app.core.exceptions import AppException
@@ -83,7 +84,7 @@ def prepare_dwg(source: Path, config) -> Path:
     if target.exists() or target.is_symlink():
         raise ConversionError("目标 DXF 已存在，请新建任务")
     try:
-        subprocess.run(
+        run_process(
             [str(exe), "-o", target.name, source.name], cwd=source.parent, env=tool_environment(),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             check=True, timeout=config.analysis_timeout_seconds,
@@ -137,7 +138,7 @@ def prepare_geometry(records: list[dict], config) -> str | None:
     else:
         command = [str(exe), "-i", str(source), "-e", str(target)]
     try:
-        subprocess.run(
+        run_process(
             command,
             cwd=source.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             env=tool_environment(),

@@ -83,6 +83,11 @@ def test_second_product_file_failure_aborts_entire_project(monkeypatch):
     # The same pending file cannot be bound to two products; first binding is in the uncommitted transaction.
     products = [body(drawing_attachment_ids=[rows[0].id], drawing_revision_label="A") for _ in range(2)]
     products[1]["work_order_no"] = "DRAWING-2"
+
+    async def no_existing_project(*args):
+        return None
+
+    monkeypatch.setattr(repository, "active_project_by_number", no_existing_project)
     with pytest.raises(AppException):
         asyncio.run(service.create_production_order(ProductionOrderCreate(
             production_order_no="PROJECT", project_name="图纸", products=products), user))

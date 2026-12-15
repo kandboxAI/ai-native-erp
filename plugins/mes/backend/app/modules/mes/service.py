@@ -19,6 +19,7 @@ from app.modules.organization.public import list_writable_org_options
 
 from .models import MesExecutionEvent, MesOperationExecution, MesProductionReport, MesWorkOrder, MesWorkOrderOperation, MesProductionOrder, MesWorkOrderEvent, MesReworkAssignment
 from .production_repository import production_repository
+from .production_items import resolve_production_items
 from .report_repository import report_repository
 from .operation_planning import configuration_plan
 from .drawing_files import bind_product_drawings
@@ -484,6 +485,8 @@ class MesService:
 
     async def _create_order(self, session, body, user, *, production_order_id=None, permission="mes:work_order:create"):
         org_id = resolve_write_org_id(user, body.org_id, permission)
+        if body.new_product:
+            body = (await resolve_production_items(session, [body], user))[0]
         item = await get_active_item(session, body.product_item_id)
         if item is None:
             raise AppException("生产产品物料不存在或未启用")
@@ -588,11 +591,33 @@ class MesService:
             await session.commit()
             return result
 
+    async def _release_empty_project_number(self, session, org_id, production_order_no, user):
+        project = await repository.active_project_by_number(session, org_id, production_order_no)
+        if project is None:
+            return
+        duplicate = "该组织已存在相同项目编号，请检查原项目及其货品"
+        if (
+            project.source_sales_order_id
+            or project.source_product_count_snapshot is not None
+            or project.is_import_incomplete
+            or "mes:work_order:manage" not in user.permissions
+            or await repository.get_project(session, project.id, user, "mes:work_order:manage") is None
+            or not await repository.project_has_only_deleted_products(session, project.id)
+        ):
+            raise _conflict(duplicate)
+        # 旧工单和审计仍归原项目；新项目使用新 ID，两个变更在同一事务完成。
+        project.deleted_at = project.updated_at = utc_now()
+        project.deleted_by = project.updated_by = user.user_id
+        project.version_no += 1
+        await session.flush()
+
     async def create_production_in_session(self, session, body: ProductionOrderCreate, user: AuthenticatedUser, *, source_order_id=None, source_line_ids=None):
         """订单等 MES 来源在自己的事务中创建整张生产工单；此入口不提交。"""
         if "mes:work_order:create" not in user.permissions:
             raise AppException("缺少生产工单创建权限", 403)
         org_id = resolve_write_org_id(user, body.org_id, "mes:work_order:create")
+        if source_order_id is None:
+            await self._release_empty_project_number(session, org_id, body.production_order_no, user)
         customer_no, customer_name = await customer_snapshot(session, body, org_id)
         project = MesProductionOrder(org_id=org_id, source_sales_order_id=source_order_id, customer_id=body.customer_id, production_order_no=body.production_order_no,
             project_name=body.project_name, customer_no_snapshot=customer_no, customer_name_snapshot=customer_name,
@@ -600,7 +625,8 @@ class MesService:
         repository.add(session, project)
         await session.flush()
         ids = []
-        for index, product in enumerate(body.products):
+        products = await resolve_production_items(session, body.products, user)
+        for index, product in enumerate(products):
             if product.org_id and product.org_id != org_id:
                 raise AppException("同一项目的产品必须属于相同组织")
             order, _ = await self._create_order(session, product.model_copy(update={"org_id": org_id}), user, production_order_id=project.id)
@@ -626,6 +652,7 @@ class MesService:
                     "project_name": project.project_name, "customer_id": str(project.customer_id) if project.customer_id else None, "customer_no": project.customer_no_snapshot, "customer_name": project.customer_name_snapshot,
                     "created_at": project.created_at.isoformat(), "updated_at": project.updated_at.isoformat(),
                     "product_count": len(children),
+                    "is_sales_order_linked": bool(getattr(project, "source_sales_order_id", None)),
                     "source_product_count_snapshot": getattr(project, "source_product_count_snapshot", None),
                     "is_import_incomplete": getattr(project, "is_import_incomplete", False),
                     "configured_count": len(configured), "released_count": sum(row.status_code != "draft" and row.status_code != "cancelled" for row in children),
@@ -637,19 +664,24 @@ class MesService:
         async with get_session_context() as session:
             project = await repository.get_project(session, project_id, user, "mes:work_order:manage", for_update=True)
             if project is None: raise AppException("项目不存在或无权访问", 404)
-            if getattr(project, "source_sales_order_id", None) and (body.products or body.customer_id != project.customer_id):
-                raise _conflict("客户订单生成的工单不能追加非订单货品或更换客户，请从客户订单安排生产")
+            is_sales_order_linked = bool(getattr(project, "source_sales_order_id", None))
+            if is_sales_order_linked and body.customer_id != project.customer_id:
+                raise _conflict("客户订单生成的项目沿用原订单客户，不能更换")
             if project.version_no != body.version_no: raise _conflict("项目已更新，请刷新后重试")
             if body.org_id and body.org_id != project.org_id: raise AppException("不能变更项目所属组织")
             if body.products and "mes:work_order:create" not in user.permissions: raise _forbidden("追加产品需要创建生产工单权限")
             project.production_order_no, project.project_name = body.production_order_no, body.project_name
-            customer_no, customer_name = await customer_snapshot(session, body, project.org_id, project)
-            project.customer_id = body.customer_id
-            project.customer_no_snapshot, project.customer_name_snapshot, project.note = customer_no, customer_name, body.note
+            if not is_sales_order_linked:
+                customer_no, customer_name = await customer_snapshot(session, body, project.org_id, project)
+                project.customer_id = body.customer_id
+                project.customer_no_snapshot, project.customer_name_snapshot = customer_no, customer_name
+            project.note = body.note
             project.version_no += 1
             project.updated_at, project.updated_by = utc_now(), user.user_id
-            for product in body.products:
+            products = await resolve_production_items(session, body.products, user)
+            for product in products:
                 if product.org_id and product.org_id != project.org_id: raise AppException("追加产品的组织与项目不一致")
+                # 手动追加仅属于生产项目，销售订单行和生产分配由销售下达单独建立。
                 await self._create_order(session, product.model_copy(update={"org_id": project.org_id}), user, production_order_id=project.id)
             await session.commit()
             return {"id": str(project.id)}

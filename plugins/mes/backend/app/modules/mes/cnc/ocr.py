@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
+from .cancellation import check_cancelled
 from urllib.parse import urlparse
 
 import httpx
@@ -62,6 +63,7 @@ def submit_document(
     # 仅重试服务端明确拒收的队列满；网络超时可能已创建远端任务，不能盲目重复提交。
     options = {"useDocOrientationClassify": False, "useDocUnwarping": False, "useChartRecognition": False}
     for attempt in range(len(SUBMIT_RETRY_DELAYS) + 1):
+        check_cancelled()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ValueError("PaddleOCR 总处理时间已超过配置")
@@ -139,6 +141,7 @@ def download_resource(client: httpx.Client, url: str, deadline: float, limit: in
             if response.is_redirect:
                 raise ValueError("OCR 资源下载返回了重定向，请检查云服务配置")
             for chunk in response.iter_bytes():
+                check_cancelled()
                 if time.monotonic() >= deadline:
                     raise ValueError("PaddleOCR 资源下载超时")
                 content.extend(chunk)
@@ -300,6 +303,7 @@ def cloud_ocr(
     )
     with httpx.Client(timeout=httpx.Timeout(45, connect=10)) as client:
         for document in documents:
+            check_cancelled()
             source = sources[document["file_id"]]
             if source.get("input_kind") == "drawing":
                 # 只发送与本地预览一致的派生 PDF，不上传 CAD 源文件。
@@ -314,6 +318,7 @@ def cloud_ocr(
             if progress:
                 progress("PaddleOCR 已接收文档，等待云端解析")
             while True:
+                check_cancelled()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise ValueError("PaddleOCR 总等待时间已超过配置")

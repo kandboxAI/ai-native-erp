@@ -14,12 +14,17 @@ const props = defineProps<{
 const emit = defineEmits<{
   "update:modelValue": [value: string];
   select: [option?: MesOption];
+  search: [keyword: string];
 }>();
 const options = ref<MesOption[]>([]);
 const selected = ref<MesOption>();
 const loading = ref(false);
 const error = ref("");
 let request = 0;
+function remoteSearch(keyword: string) {
+  emit("search", keyword);
+  void search(keyword);
+}
 async function search(keyword = "") {
   const current = ++request;
   if (props.disabled) return;
@@ -94,7 +99,7 @@ onBeforeUnmount(() => {
       remote
       clearable
       :disabled="disabled"
-      :remote-method="search"
+      :remote-method="remoteSearch"
       :loading="loading"
       :placeholder="placeholder"
       @change="change"
@@ -106,9 +111,9 @@ onBeforeUnmount(() => {
         :label="item.label"
         :value="item.value"
       />
-      <template #footer
-        ><small>最多显示 50 项，可输入关键字查找</small></template
-      >
+      <template #footer>
+        <slot name="footer"><small>最多显示 50 项，可输入关键字查找</small></slot>
+      </template>
     </el-select>
     <div v-if="error" class="option-error" role="alert">
       {{ error }}

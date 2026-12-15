@@ -633,11 +633,19 @@ export type MesProductDrawing = {
   pending?: boolean;
 };
 function withoutDrawingDraft<T extends object>(data: T) {
-  if (!("drawing_files" in data)) return data;
-  const { drawing_files: _drawingFiles, ...body } = data;
+  const { drawing_files: _drawingFiles, ...body } = data as T & { drawing_files?: unknown };
+  if ("new_product" in body && body.new_product && "product_item_id" in body)
+    delete body.product_item_id;
   return body;
 }
+export type MesNewProduct = {
+  item_no: string;
+  item_name: string;
+  unit_code: string;
+  specification?: string | null;
+};
 export function createMesWorkOrder(data: {
+  new_product?: MesNewProduct | null;
   product_note?: string | null;
   material_name_snapshot?: string | null;
   heat_treatment_snapshot?: string | null;
@@ -716,6 +724,7 @@ export type MesOrderDefinition = Parameters<typeof createMesWorkOrder>[0] & {
   status_code?: string;
 };
 export type MesProductionOrder = {
+  is_sales_order_linked?: boolean;
   source_product_count_snapshot?: number | null;
   is_import_incomplete?: boolean;
   display_status_key?: string;
@@ -757,7 +766,7 @@ export function createMesProductionOrder(data: {
   return http.request<ApiResponse<{ id: string; work_order_ids: string[] }>>(
     "post",
     "/api/mes/production-orders",
-    { data: { ...data, products: data.products.map(withoutDrawingDraft) } },
+    { data: { ...data, products: data.products.map(withoutDrawingDraft) }, timeout: 120000 },
   );
 }
 export function getMesOrderDefinition(id: string) {
@@ -776,7 +785,7 @@ export function placeMesProductionOrder(
 ) {
   return http.request<
     ApiResponse<{ id: string; version_no: number; placed_count: number }>
-  >("post", `/api/mes/production-orders/${id}/place`, { data });
+  >("post", `/api/mes/production-orders/${id}/place`, { data, timeout: 120000 });
 }
 
 export function updateMesProductionOrder(
@@ -786,7 +795,7 @@ export function updateMesProductionOrder(
   return http.request<ApiResponse<{ id: string }>>(
     "put",
     `/api/mes/production-orders/${id}`,
-    { data: { ...data, products: data.products.map(withoutDrawingDraft) } },
+    { data: { ...data, products: data.products.map(withoutDrawingDraft) }, timeout: 120000 },
   );
 }
 export function updateMesWorkOrder(id: string, data: MesOrderDefinition & { refresh_equipment_requirements?: boolean }) {
@@ -865,6 +874,37 @@ export async function getMesDispatchPeople(
     value: person.id,
     label: `${person.full_name} · ${person.person_no} · ${person.has_account ? "已关联账号" : "需代报工"}`,
   }));
+}
+
+export type MesProductionProductImport = {
+  row_no: number;
+  product_item_id?: string | null;
+  is_new?: boolean;
+  item_no: string;
+  item_name: string;
+  specification?: string | null;
+  unit_code: string;
+  planned_quantity: string;
+  material_name_snapshot: string;
+  heat_treatment_snapshot: string;
+  surface_treatment_snapshot: string;
+  product_note: string;
+};
+
+export const mesProductionProductTemplate =
+  "/api/mes/production-order-product-import/template";
+
+export function previewMesProductionProducts(file: File) {
+  const data = new FormData();
+  data.append("file", file);
+  return http.request<ApiResponse<{
+    items: MesProductionProductImport[];
+    errors: { row_no: number; message: string }[];
+  }>>("post", "/api/mes/production-order-product-import/preview", {
+    data,
+    headers: { "Content-Type": undefined },
+    timeout: 120000,
+  });
 }
 
 export async function getMesProductOptions(

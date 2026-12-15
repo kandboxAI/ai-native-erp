@@ -141,7 +141,7 @@ class CncRepository:
         for key, value in Specs.model_validate(specs).model_dump().items():
             setattr(part, key, value)
         existing = {str(row.id): row for row in await self.operations(session, part.id)}
-        wanted = set()
+        wanted, saved_ids = set(), {}
         for index, item in enumerate(operations):
             values = Operation.model_validate(item).model_dump(exclude={"id"})
             for field in ("source_job_id",):
@@ -161,11 +161,14 @@ class CncRepository:
                 setattr(row, key, value)
             session.add(row)
             wanted.add(row.id)
+            if item.get("id"):
+                saved_ids[str(item["id"])] = str(row.id)
         for row in existing.values():
             if row.id not in wanted:
                 await session.delete(row)
         part.updated_by = user.user_id
         session.add(part)
+        return saved_ids
 
     async def rules(self, session, user, permission=LIST, *, lock=False, org_id=None):
         org_id = org_id or user.org_id
@@ -244,21 +247,24 @@ class CncRepository:
         row.updated_by = user.user_id
         for category in RULE_CATEGORIES:
             for index, item in enumerate(getattr(config, category)):
-                definition = item.model_dump(mode="json", exclude={"id", "name", "is_active", "process_id"})
-                entry = CncRuleEntry(
-                    rule_set_id=row.id,
-                    org_id=row.org_id,
-                    rule_no=item.id,
-                    category_code=category,
-                    name=item.name,
-                    is_active=item.is_active,
-                    sort_no=index,
-                    process_id=getattr(item, "process_id", None),
-                    definition=definition,
-                    created_by=user.user_id,
-                    updated_by=user.user_id,
-                )
-                session.add(entry)
+                self.append_rule(session, row, category, item, index, user)
+
+    def append_rule(self, session, row, category, item, index, user):
+        definition = item.model_dump(mode="json", exclude={"id", "name", "is_active", "process_id"})
+        row.updated_by = user.user_id
+        session.add(CncRuleEntry(
+            rule_set_id=row.id,
+            org_id=row.org_id,
+            rule_no=item.id,
+            category_code=category,
+            name=item.name,
+            is_active=item.is_active,
+            sort_no=index,
+            process_id=getattr(item, "process_id", None),
+            definition=definition,
+            created_by=user.user_id,
+            updated_by=user.user_id,
+        ))
 
     async def claim(self, session):
         # 多个后端实例通过行锁分领；过期任务只失败，不重复调用付费云服务。
@@ -303,7 +309,7 @@ class CncRepository:
         return all((await session.execute(select(*(func.to_regclass(name) for name in names)))).one())
 
     async def job(self, session, identifier, *, lock=False):
-        return await session.get(CncAnalysisJob, identifier, with_for_update=lock)
+        return await session.get(CncAnalysisJob, identifier, with_for_update=lock, populate_existing=lock)
 
 
 repository = CncRepository()

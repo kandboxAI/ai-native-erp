@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
+from sqlalchemy.exc import IntegrityError
 
 from app.auth.dependencies import require_permissions, require_plugin_enabled
 from app.core.response import success_response
@@ -14,7 +15,7 @@ from .config import settings
 from .native_cad import converter, dwg_converter
 from .pricing import IncompleteQuote
 from .repository import LIST, MANAGE, ANALYZE, APPROVE, RULES
-from .rules import ApplyRules, RulesEdit
+from .rules import ApplyRules, NewQuoteProcess, RulesEdit
 from .schemas import PartEdit, AnalysisRequest, AdoptDraft, Approval, MaterialSelectionRequest
 from .service import service
 
@@ -92,6 +93,17 @@ async def edit(part_id: UUID, body: PartEdit, user=Depends(require_permissions([
     return success_response(await service.edit(part_id, body, user))
 
 
+@router.post("/parts/{part_id}/create-process-and-bind")
+async def create_process_and_bind(
+    part_id: UUID, body: NewQuoteProcess,
+    user=Depends(require_permissions([LIST, MANAGE, RULES, "mes:archive:process:manage"])),
+):
+    try:
+        return success_response(await service.create_process_and_bind(part_id, body, user))
+    except IntegrityError as error:
+        raise AppException("工艺档案或报价规则已变化，请核对工艺编号后重试", 409) from error
+
+
 @router.delete("/parts/{part_id}")
 async def remove(
     part_id: UUID, version_no: int = Query(ge=1), user=Depends(require_permissions([LIST, MANAGE]))
@@ -145,6 +157,11 @@ async def select_material(
 @router.post("/jobs/{job_id}/reconcile")
 async def reconcile(job_id: UUID, user=Depends(require_permissions([LIST, ANALYZE]))):
     return success_response(await service.reconcile(job_id, user))
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel(job_id: UUID, user=Depends(require_permissions([LIST, MANAGE, ANALYZE]))):
+    return success_response(await service.cancel(job_id, user))
 
 
 @router.get("/files/{file_id}")
