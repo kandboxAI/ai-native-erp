@@ -21,12 +21,14 @@ import {
   jsonOptions,
   request,
   useWorkbench,
+  type NewQuoteProcessInput,
   type RecordData
 } from "./api";
 import DrawingView from "./components/DrawingView.vue";
 import ModelView from "./components/ModelView.vue";
 import OcrDocument from "./components/OcrDocument.vue";
 import QuoteRules from "./components/QuoteRules.vue";
+import CreateProcessBinding from "./components/CreateProcessBinding.vue";
 import { hasPerms } from "@/utils/auth";
 import { actionMessage } from "@/utils/message";
 
@@ -96,21 +98,25 @@ const part = computed(() => store.current);
 const manufacturingProcesses = ref<RecordData[]>([]);
 const processOptionsError = ref("");
 const processOptionsLoading = ref(false);
+const processOptionsPartId = ref<string>();
 let processOptionsRequest = 0;
 async function refreshManufacturingProcesses() {
   const current = ++processOptionsRequest;
   const id = part.value?.id;
   manufacturingProcesses.value = [];
+  processOptionsPartId.value = undefined;
   processOptionsError.value = "";
   if (!id || disposed) return;
   processOptionsLoading.value = true;
   try {
     const rows = await request(`/parts/${id}/processes`);
     if (!Array.isArray(rows)) throw new Error("工艺选项响应格式不正确");
-    if (current === processOptionsRequest && part.value?.id === id && !disposed)
+    if (current === processOptionsRequest && part.value?.id === id && !disposed) {
       manufacturingProcesses.value = rows.filter(
         process => ["in_house", "outsourced"].includes(process.processing_type_code)
       );
+      processOptionsPartId.value = id;
+    }
   } catch {
     if (current === processOptionsRequest && !disposed)
       processOptionsError.value = "正式工艺档案读取失败，请刷新后重试";
@@ -162,15 +168,16 @@ function selectManufacturingProcess(operation: RecordData, id: string) {
     parameter_sources: {}
   });
 }
-function addOperation(id: string) {
+function addOperation(id: string, note = "") {
   const operations = form.value?.operations;
   if (!canEditOperations.value || !operations || operations.length >= MAX_QUOTE_OPERATIONS)
     return;
-  const operation = { id: crypto.randomUUID(), note: "" };
+  const operation = { id: crypto.randomUUID(), note };
   selectManufacturingProcess(operation, id);
   if (!("process_id" in operation)) return;
   operations.push(operation);
   editingOperationId.value = operation.id;
+  return operation.id;
 }
 function moveOperation(index: number, offset: -1 | 1) {
   const operations = form.value?.operations;
@@ -182,6 +189,67 @@ function moveOperation(index: number, offset: -1 | 1) {
   form.value!.operations = reordered;
 }
 const analysis = computed(() => part.value?.analysis || {});
+const uncoveredRequirements = computed<string[]>(() =>
+  Array.isArray(analysis.value.ai?.uncovered_requirements)
+    ? [...new Set<string>(analysis.value.ai.uncovered_requirements)]
+    : []
+);
+const pendingProcesses = computed(() => [
+  ...((analysis.value.ai?.uncovered_requirements || []) as string[]).map((requirement, index) => ({
+    key: `requirement:${index}`,
+    title: requirement,
+    reason: "AI 未能为这项加工要求选定现有工艺，请核对图纸并选择档案。",
+    workContent: requirement,
+    suggestedName: ""
+  })),
+  ...((analysis.value.ai?.process_archive_issues || []) as {
+    operation_name: string;
+    reason: string;
+    work_content: string;
+  }[]).map((issue, index) => ({
+    key: `archive:${index}`,
+    title: issue.operation_name,
+    reason: issue.reason,
+    workContent: issue.work_content || issue.operation_name,
+    suggestedName: issue.operation_name
+  }))
+].filter(item => {
+  const binding = analysis.value.process_review_bindings?.[item.key];
+  return !binding || !(form.value?.operations || []).some(
+    (operation: RecordData) => operation.id === binding.operation_id && operation.process_id === binding.process_id
+  );
+}));
+const analysisNotes = computed(() => {
+  const pendingWarnings = new Set(
+    uncoveredRequirements.value.map(item => `未覆盖加工要求：${item}；已匹配工序继续处理。`)
+  );
+  return [...new Set<string>(
+    (analysis.value.warnings || [])
+      .filter((warning: string) => !pendingWarnings.has(warning))
+      .map((warning: string) => businessMessage(warning))
+  )];
+});
+function operationArchiveIssue(operation: RecordData) {
+  if (!operation.process_id) return "未绑定工艺档案";
+  if (processOptionsPartId.value && processOptionsPartId.value === part.value?.id &&
+    !manufacturingProcesses.value.some(process => process.id === operation.process_id))
+    return "工艺档案当前不可选";
+  return "";
+}
+const operationReviewCount = computed(() =>
+  pendingProcesses.value.length +
+  (form.value?.operations || []).filter(operationArchiveIssue).length
+);
+function openOperationReview() {
+  editorTab.value = "cost";
+  detailPanels.value = ["details"];
+}
+async function supplementProcess(processId: string, workContent: string) {
+  const id = addOperation(processId, Array.from(workContent).slice(0, 1000).join(""));
+  if (!id) return;
+  await nextTick();
+  globalThis.document?.getElementById(`cnc-operation-${id}`)?.scrollIntoView({ block: "nearest" });
+}
 const pages = computed(() =>
   (analysis.value.documents || []).flatMap((document: RecordData) =>
     document.pages.map((page: RecordData) => ({
@@ -324,9 +392,62 @@ const analysisStateLabels: Record<string, string> = {
   skipped: "未执行",
   pending: "待执行"
 };
+const canCreateProcessBinding = computed(() =>
+  ["mes:quote:list", "mes:quote:manage", "mes:quote:rules", "mes:archive:process:manage"]
+    .every(permission => hasPerms(permission))
+);
+const createProcessOpen = ref(false);
+const creatingProcess = ref(false);
+const createProcessError = ref("");
+const createProcessTarget = ref<{
+  partId: string;
+  reviewKey?: string;
+  operationId?: string;
+  source: string;
+  suggestedName?: string;
+}>();
+function openCreateProcess(target: Omit<NonNullable<typeof createProcessTarget.value>, "partId">) {
+  if (!canCreateProcessBinding.value || !canEditOperations.value || !form.value) return;
+  createProcessError.value = "";
+  createProcessTarget.value = { ...target, partId: form.value.id };
+  createProcessOpen.value = true;
+}
+async function saveProcessBinding(input: NewQuoteProcessInput) {
+  const target = createProcessTarget.value;
+  if (!canCreateProcessBinding.value || !canEditOperations.value || !target || target.partId !== form.value?.id)
+    return;
+  createProcessError.value = "";
+  creatingProcess.value = true;
+  pendingActions.value++;
+  try {
+    const result = await request(`/parts/${target.partId}/create-process-and-bind`, jsonOptions({
+      ...input,
+      part: partEditPayload(form.value),
+      review_key: target.reviewKey,
+      operation_id: target.operationId
+    }));
+    createProcessOpen.value = false;
+    if (disposed || part.value?.id !== target.partId) return;
+    useLatestPart(result.part);
+    openOperationReview();
+    editingOperationId.value = result.operation_id;
+    ElMessage.success("工艺档案、报价规则和当前工序已保存");
+    await nextTick();
+    globalThis.document?.getElementById(`cnc-operation-${result.operation_id}`)?.scrollIntoView({ block: "nearest" });
+    await Promise.allSettled([refreshManufacturingProcesses(), refreshRules(), store.refreshList()]);
+  } catch (error) {
+    createProcessError.value = businessMessage((error as Error).message);
+    if (error instanceof ApiError && error.status === 409 && /数据已更新|重新加载/.test(error.message))
+      externalChange.value = true;
+  } finally {
+    creatingProcess.value = false;
+    pendingActions.value--;
+  }
+}
 const analysisIssue = computed(() => {
   const job = part.value?.job;
   if (!job || running.value) return "";
+  if (job.status_code === "cancelled") return "";
   if (job.status_code === "failed")
     return "本次解析任务已中断，请查看解析结果后重新生成。";
   if (job.status_code !== "completed") return "";
@@ -334,9 +455,9 @@ const analysisIssue = computed(() => {
   if (!ai) return "本次任务未生成制造要求与工艺，请查看解析结果后重新生成。";
   if (ai.planning_status === "failed")
     return "工艺生成未完成，当前尚不能自动报价。请查看解析结果中的提示。";
-  if (ai.planning_status === "partial")
-    return "部分加工要求待补充，已匹配工序和估时已保留，请逐项核对提示。";
-  if (["failed", "partial"].includes(ai.status))
+  if (ai.planning_status === "partial" && pendingProcesses.value.length)
+    return "部分加工要求待补充，请在加工工序中逐项确认。";
+  if (ai.status === "failed" || (ai.status === "partial" && ai.planning_status !== "partial"))
     return "图纸制造要求未完整识别，材料或加工工序可能缺失。请查看解析结果中的提示。";
   if (ai.planning_status === "skipped")
     return "本次尚未执行完整工艺生成，请查看解析结果后重新生成。";
@@ -352,6 +473,7 @@ const taskStage = computed(() => {
   const job = part.value?.job;
   if (!job) return "图纸已上传，等待生成报价";
   if (job.status_code === "queued") return "等待生成报价";
+  if (job.status_code === "cancelled") return "报价已终止，可重新生成";
   if (job.status_code === "failed") return "报价生成中断，可重试";
   if (job.status_code === "running") {
     if (/选择材料|选材|材料参考/.test(job.stage)) return "正在匹配材料参考价";
@@ -589,7 +711,8 @@ async function syncPart(id: string, forAction = false) {
     }
     quoteRules.value = rules;
     useLatestPart(latest);
-    if (latest.analysis?.draft?.added_operations) editorTab.value = "cost";
+    if (latest.analysis?.draft?.added_operations || operationReviewCount.value)
+      openOperationReview();
   } else expected.job = state.job;
   if (store.current?.id !== id) return false;
   const rulesVersion =
@@ -667,7 +790,7 @@ async function selectPart(id: string, updateRoute = true) {
     highlightedFaces.value = [];
     pageIndex.value = 0;
     view.value = pages.value.length ? "drawing" : "model";
-    editorTab.value = store.current!.operations.length
+    editorTab.value = store.current!.operations.length || operationReviewCount.value
       ? "cost"
       : "requirements";
     detailPanels.value = ["details"];
@@ -773,13 +896,8 @@ async function restorePart(item: RecordData) {
   });
 }
 
-async function save() {
-  if (!form.value) return;
-  if (externalChange.value)
-    throw new Error(
-      "后台数据已更新，当前输入已保留，请先重新加载最新结果再修改。"
-    );
-  const data = JSON.parse(JSON.stringify(form.value));
+function partEditPayload(draft: RecordData) {
+  const data = JSON.parse(JSON.stringify(draft));
   // input-number 清空后的 undefined 显式转为 null，避免沿用旧参数。
   for (const key of numericSpecs)
     if (data.specs[key] == null) data.specs[key] = null;
@@ -787,18 +905,24 @@ async function save() {
     for (const key of numericOperations)
       if (operation[key] == null)
         operation[key] = key === "external_minimum_unit" ? 0 : null;
+  return {
+    name: data.name,
+    quantity: data.quantity,
+    version_no: data.version_no,
+    specs: data.specs,
+    operations: data.operations
+  };
+}
+
+async function save() {
+  if (!form.value) return;
+  if (externalChange.value)
+    throw new Error(
+      "后台数据已更新，当前输入已保留，请先重新加载最新结果再修改。"
+    );
   store.current = await request(
-    "/parts/" + data.id,
-    jsonOptions(
-      {
-        name: data.name,
-        quantity: data.quantity,
-        version_no: data.version_no,
-        specs: data.specs,
-        operations: data.operations
-      },
-      "PUT"
-    )
+    "/parts/" + form.value.id,
+    jsonOptions(partEditPayload(form.value), "PUT")
   );
   applyForm();
   await store.refreshList();
@@ -834,6 +958,31 @@ async function startAnalysis(id: string) {
   if (disposed || store.current?.id !== id) return;
   useLatestPart(latest);
   ElMessage.success("正在生成报价，完成后会自动更新");
+}
+
+async function cancelAnalysis() {
+  const current = part.value;
+  if (!current?.job || !running.value || busy.value) return;
+  try {
+    await ElMessageBox.confirm(
+      "终止本次报价任务后，已有报价和图纸会保留。已提交的云端请求可能仍会在服务商处完成。",
+      "终止报价",
+      { confirmButtonText: "终止报价", cancelButtonText: "继续等待", type: "warning" }
+    );
+  } catch {
+    return;
+  }
+  await act(async () => {
+    const result = await request(
+      `/jobs/${current.job.id}/cancel`,
+      jsonOptions({})
+    );
+    if (disposed || store.current?.id !== current.id) return;
+    await syncPart(current.id, true);
+    await store.refreshList(search.value);
+    if (result.status_code === "cancelled") ElMessage.success("报价已终止");
+    else ElMessage.info("任务已结束，请查看当前结果");
+  });
 }
 
 async function adoptLatestDraft() {
@@ -1287,7 +1436,9 @@ onBeforeUnmount(() => {
               ><span
                 >{{ item.quantity }} 件
                 <i>{{
-                  item.job?.status_code === "running"
+                  item.job?.status_code === "cancelled"
+                    ? "已终止"
+                    : item.job?.status_code === "running"
                     ? "解析中"
                     : item.job?.status_code === "completed"
                       ? "已解析"
@@ -1341,7 +1492,7 @@ onBeforeUnmount(() => {
             <div>
               <span
                 class="task-state"
-                :class="{ failed: part.job?.status_code === 'failed' }"
+                :class="{ failed: ['failed', 'cancelled'].includes(part.job?.status_code) }"
                 >{{ taskStage }}</span
               ><small v-if="part.job?.error" class="error-text">{{
                 /STEP|本地 CAD|网格|二维图纸|DWG/.test(part.job.error)
@@ -1349,6 +1500,15 @@ onBeforeUnmount(() => {
                   : "本次解析未完成，请稍后重试或手工补充要求。"
               }}</small>
             </div>
+            <div class="task-actions">
+            <el-button
+              v-if="running && hasPerms(['mes:quote:manage', 'mes:quote:analyze'])"
+              type="danger"
+              plain
+              :disabled="busy"
+              @click="cancelAnalysis"
+              >终止报价</el-button
+            >
             <el-button
               v-if="hasPerms(['mes:quote:manage', 'mes:quote:analyze'])"
               type="primary"
@@ -1359,6 +1519,7 @@ onBeforeUnmount(() => {
                 analysis.artifact_job ? "重新生成报价" : "生成报价"
               }}</el-button
             >
+            </div>
           </div>
           <p v-if="hasNative && hasStep" class="analysis-flow field-help">
             几何数据来自配套 STEP，请确认与原件版本一致。
@@ -1498,46 +1659,27 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="geometry" class="geometry-summary">
             <span
-              >包围盒
+              >{{ geometry.preview_only ? "预览包围盒" : "包围盒" }}
               <b
                 >{{
-                  geometry.bounds.map((v: number) => v.toFixed(2)).join(" × ")
+                  (geometry.preview_only ? geometry.preview_bounds : geometry.bounds)
+                    .map((value: number) => value.toFixed(2))
+                    .join(" × ")
                 }}
                 mm</b
               ></span
-            ><span
-              >净体积
-              <b>{{ (geometry.volume_mm3 / 1000).toFixed(3) }} cm³</b></span
-            ><span
-              >表面积
-              <b>{{ (geometry.area_mm2 / 100).toFixed(2) }} cm²</b></span
             >
+            <el-tag v-if="geometry.preview_only" type="warning" size="small">
+              仅供预览
+            </el-tag>
+            <template v-else>
+              <span>净体积 <b>{{ (geometry.volume_mm3 / 1000).toFixed(3) }} cm³</b></span>
+              <span>表面积 <b>{{ (geometry.area_mm2 / 100).toFixed(2) }} cm²</b></span>
+            </template>
           </div>
-          <el-alert
-            v-if="analysis.ai?.uncovered_requirements?.length"
-            title="部分加工要求待补充，已匹配工序继续处理"
-            type="warning"
-            :closable="false"
-            show-icon
-          >
-            <p v-for="item in analysis.ai.uncovered_requirements" :key="item">
-              {{ item }}
-            </p>
-          </el-alert>
-          <div v-if="analysis.warnings?.length" class="analysis-notes">
+          <div v-if="analysisNotes.length" class="analysis-notes">
             <strong>需要核对</strong>
-            <p
-              v-for="warning in [
-                ...new Set(
-                  (analysis.warnings || []).map((item: string) =>
-                    businessMessage(item)
-                  )
-                )
-              ]"
-              :key="String(warning)"
-            >
-              {{ warning }}
-            </p>
+            <p v-for="warning in analysisNotes" :key="warning">{{ warning }}</p>
           </div>
           <el-button
             v-if="
@@ -1581,7 +1723,16 @@ onBeforeUnmount(() => {
               >
             </div>
             <el-alert
-              v-if="analysisIssue && !quote"
+              v-if="operationReviewCount"
+              :title="`有 ${operationReviewCount} 项加工要求或工序待确认`"
+              type="warning"
+              :closable="false"
+              show-icon
+            >
+              <el-button link type="primary" @click="openOperationReview">查看待确认工序</el-button>
+            </el-alert>
+            <el-alert
+              v-else-if="analysisIssue && !quote"
               :title="analysisIssue"
               type="warning"
               :closable="false"
@@ -2062,7 +2213,7 @@ onBeforeUnmount(() => {
                     </p>
                   </section>
                 </el-tab-pane>
-                <el-tab-pane label="加工与外协" name="cost">
+                <el-tab-pane name="cost" :label="operationReviewCount ? `加工与外协（${operationReviewCount} 项待确认）` : '加工与外协'">
                   <section
                     v-if="analysis.draft"
                     class="editor-section draft-summary"
@@ -2115,12 +2266,51 @@ onBeforeUnmount(() => {
                       {{ processOptionsError }}
                       <el-button link type="primary" @click="refreshManufacturingProcesses">刷新</el-button>
                     </p>
-                    <div v-if="!form.operations.length" class="inline-empty">
+                    <section v-if="pendingProcesses.length" class="pending-processes" aria-label="AI 待确认加工工序">
+                      <p class="field-help">以下为本次 AI 未选定档案的加工要求。选择档案后会新增工序，请补齐工时或委外费用。</p>
+                      <div
+                        v-for="item in pendingProcesses"
+                        :key="item.key"
+                        class="operation-row pending-process"
+                      >
+                        <div class="operation-overview">
+                          <strong>{{ item.title }}</strong>
+                          <small>{{ item.reason }}</small>
+                        </div>
+                        <el-tag type="warning" size="small">未匹配正式工艺 · 待确认</el-tag>
+                        <el-select
+                          v-if="hasPerms('mes:quote:manage')"
+                          :model-value="null"
+                          filterable
+                          :loading="processOptionsLoading"
+                          :disabled="!canEditOperations || form.operations.length >= MAX_QUOTE_OPERATIONS"
+                          :aria-label="`为${item.title}选择工艺档案`"
+                          placeholder="选择档案并补录"
+                          @change="supplementProcess($event, item.workContent)"
+                        >
+                          <el-option
+                            v-for="process in manufacturingProcesses"
+                            :key="process.id"
+                            :label="manufacturingProcessLabel(process)"
+                            :value="process.id"
+                          />
+                        </el-select>
+                        <el-button
+                          v-if="canCreateProcessBinding"
+                          type="primary"
+                          plain
+                          :disabled="!canEditOperations || form.operations.length >= MAX_QUOTE_OPERATIONS"
+                          @click="openCreateProcess({ reviewKey: item.key, source: item.workContent, suggestedName: item.suggestedName })"
+                        >新增工艺档案并绑定</el-button>
+                      </div>
+                    </section>
+                    <div v-if="!form.operations.length && !pendingProcesses.length" class="inline-empty">
                       暂无加工工序。可从正式工艺档案添加。
                     </div>
                     <div
                       v-for="(operation, index) in form.operations"
                       :key="operation.id"
+                      :id="`cnc-operation-${operation.id}`"
                       class="operation-row"
                     >
                       <div class="operation-heading">
@@ -2132,7 +2322,12 @@ onBeforeUnmount(() => {
                         >
                           <span class="operation-index">{{ Number(index) + 1 }}</span>
                           <span class="operation-overview">
-                            <strong>{{ operation.name || "未命名工序" }}</strong>
+                            <strong>
+                              {{ operation.name || "未命名工序" }}
+                              <el-tag v-if="operationArchiveIssue(operation)" type="warning" size="small">
+                                {{ operationArchiveIssue(operation) }} · 待确认
+                              </el-tag>
+                            </strong>
                             <small>{{ operationSummary(operation) }}</small>
                           </span>
                           <b>{{ operationAmount(Number(index)) }}</b>
@@ -2141,6 +2336,13 @@ onBeforeUnmount(() => {
                           }}</span>
                         </button>
                         <div v-if="hasPerms('mes:quote:manage')" class="operation-order-actions">
+                          <el-button
+                            v-if="canCreateProcessBinding && operationArchiveIssue(operation)"
+                            link
+                            type="primary"
+                            :disabled="!canEditOperations"
+                            @click="openCreateProcess({ operationId: operation.id, source: operation.note || operation.name, suggestedName: operation.name })"
+                          >新增工艺档案并绑定</el-button>
                           <el-button
                             link
                             type="primary"
@@ -2682,6 +2884,14 @@ onBeforeUnmount(() => {
       </main>
     </div>
 
+    <CreateProcessBinding
+      v-model="createProcessOpen"
+      :source="createProcessTarget?.source || ''"
+      :suggested-name="createProcessTarget?.suggestedName"
+      :saving="creatingProcess"
+      :error="createProcessError"
+      @confirm="saveProcessBinding"
+    />
     <QuoteRules
       ref="rulesEditor"
       :org-id="part?.org_id"

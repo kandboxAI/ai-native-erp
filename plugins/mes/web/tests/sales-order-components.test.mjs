@@ -14,7 +14,7 @@ const { createRenderer, reactive, nextTick } = require("vue");
 const directory = fileURLToPath(new URL("../src/views/mes/", import.meta.url));
 const bundle = await build({
   stdin: {
-    contents: `export {default as Order} from './sales-orders/OrderPage.vue';export {default as History} from './quotations/HistoricalPrices.vue';export {default as Edit} from './sales-orders/CustomerOrderEdit.vue';export {default as Tiers} from './quotations/QuantityTiers.vue';`,
+    contents: `export {default as Order} from './sales-orders/OrderPage.vue';export {default as History} from './quotations/HistoricalPrices.vue';export {default as Edit} from './sales-orders/CustomerOrderEdit.vue';export {default as Tiers} from './quotations/QuantityTiers.vue';export {default as Project} from './components/ProductionOrderEditor.vue';export {default as Batch} from './components/ProductionProductBatch.vue';`,
     resolveDir: directory,
   },
   bundle: true,
@@ -29,10 +29,18 @@ const bundle = await build({
         const mocks = {
           "vue-router": `export const useRoute=()=>globalThis.__orderFixture.route;export const useRouter=()=>globalThis.__orderFixture.router;`,
           "element-plus": `export const ElMessage={success:t=>globalThis.__orderFixture.messages.push(t),warning:t=>globalThis.__orderFixture.messages.push(t)};export const ElMessageBox={confirm:async()=>{if(globalThis.__orderFixture.cancel)throw 'cancel';},prompt:async()=>({value:'取消测试'})};`,
-          "@/utils/http": `export const http={request:(...args)=>globalThis.__orderFixture.request(...args)};`,
-          "@/utils/message": `export const actionMessage=text=>globalThis.__orderFixture.messages.push(text);`,
+          "@/utils/http": `export const http={request:(...args)=>globalThis.__orderFixture.request(...args)};export const getHttpErrorMessage=(e,fallback)=>e?.message || fallback;`,
+          "@/utils/message": `export const actionMessage=text=>globalThis.__orderFixture.messages.push(text);export const message=actionMessage;`,
           "@/utils/auth": `export const getToken=()=>({userId:'user'});export const hasPerms=()=>true;`,
-          "@plugins/mes/web/src/api/mes": `export const getMesProductOptions=async()=>[];`,
+          "@plugins/mes/web/src/api/mes": `
+            export const getMesProductOptions=async (keyword)=>globalThis.__orderFixture.catalog?.[keyword] || [];
+            export const previewMesProductionProducts=async()=>({data:globalThis.__orderFixture.excelPreview});
+            export const mesProductionProductTemplate="/api/mes/production-order-product-import/template";
+            export const createMesProductionOrder=async (body)=>globalThis.__orderFixture.calls.push(body);
+            export const updateMesProductionOrder=async (id,body)=>globalThis.__orderFixture.calls.push({id,...body});
+            export const getMesOrgOptions=async()=>[];`,
+          "@plugins/mes/web/src/api/mesArchives": `export const archiveOptions=async()=>[];`,
+          "@/api/systemFile": `export const uploadFile=async()=>{};export const discardFile=async()=>{};`,
         };
         builder.onResolve({ filter: /.*/ }, (args) => {
           if (mocks[args.path]) return { path: args.path, namespace: "mock" };
@@ -45,7 +53,7 @@ const bundle = await build({
         }));
         builder.onLoad({ filter: /\.vue$/ }, (args) => {
           if (
-            !/(OrderPage|HistoricalPrices|CustomerOrderEdit|QuantityTiers)\.vue$/.test(
+            !/(OrderPage|HistoricalPrices|CustomerOrderEdit|QuantityTiers|ProductionOrderEditor|ProductionProductBatch)\.vue$/.test(
               args.path,
             )
           )
@@ -67,8 +75,8 @@ new Function("require", "module", "exports", bundle.outputFiles[0].text)(
   module,
   module.exports,
 );
-const { Order, History, Edit, Tiers } = module.exports;
-Order.render = History.render = Edit.render = Tiers.render = () => null;
+const { Order, History, Edit, Tiers, Project, Batch } = module.exports;
+for (const component of [Order, History, Edit, Tiers, Project, Batch]) component.render = () => null;
 const renderer = createRenderer({
   createElement: () => ({ children: [] }),
   createText: (text) => ({ text }),
@@ -826,4 +834,166 @@ test("production defaults fill existing items and units, and mark missing goods 
   } finally {
     stop();
   }
+});
+
+test("batch selection keeps goods across separate searches", async () => {
+  const added = [];
+  const { f, state, stop } = await fixture(Batch, { onAdd: rows => added.push(rows) });
+  try {
+    f.catalog = {
+      "": [{ value: "A", label: "0001 · 连接板", unit: "pcs" }],
+      bracket: [{ value: "B", label: "0002 · 支架", unit: "pcs" }],
+    };
+    state.visible = true;
+    await flush();
+    state.selected = ["A"];
+    await state.search("bracket");
+    state.selected = ["A", "B"];
+    state.quantity = 3;
+    state.addCatalog();
+    assert.deepEqual(added[0].map(row => [row.product_item_id, row.planned_quantity]), [["A", 3], ["B", 3]]);
+  } finally {
+    stop();
+  }
+});
+
+test("sales-generated project allows single and batch additions and preserves its customer", async () => {
+  const { f, state, stop } = await fixture(Project, {
+    purpose: "edit",
+    initialProject: {
+      id: "project", org_id: "org", version_no: 1, project_name: "项目",
+      is_sales_order_linked: true, customer_id: "order-customer", customer_name: "订单客户",
+      production_order_no: "PO", orders: [{ work_order_no: "PO-001" }, { work_order_no: "PO-003" }],
+    },
+  });
+  try {
+    state.visible = true;
+    await nextTick();
+    const goods = id => ({
+      product_item_id: id, planned_quantity: 2, work_order_no: "", operations: [],
+      priority_code: "normal",
+    });
+    assert.equal(state.canAddProducts, true);
+    assert.equal(state.customerLocked, true);
+    state.selectCustomer({ value: "other-customer" });
+    state.openBatch();
+    assert.equal(state.batchVisible, true);
+    state.addBatch([goods("A"), goods("B")]);
+    state.configure();
+    state.configured({ ...state.product, product_item_id: "C" });
+    state.products[0].planned_quantity = 7;
+    await state.submit();
+    assert.equal(f.calls[0].customer_id, "order-customer");
+    assert.deepEqual(f.calls[0].products.map(row => [row.product_item_id, row.work_order_no, row.planned_quantity, row.publish]), [
+      ["A", "PO-002", 7, false], ["B", "PO-004", 2, false], ["C", "PO-005", 1, false],
+    ]);
+  } finally {
+    stop();
+  }
+});
+
+test("Excel adds more than 100 goods and the project submits the complete list", async () => {
+  const project = await fixture(Project);
+  const batch = await fixture(Batch, { onAdd: project.state.addBatch });
+  try {
+    project.state.visible = true;
+    await nextTick();
+    Object.assign(project.state.form, {
+      org_id: "org", production_order_no: "DEMO", project_name: "批量测试",
+    });
+    batch.state.visible = true;
+    await flush();
+    const size = 1201;
+    batch.f.excelPreview = {
+      errors: [],
+      items: Array.from({ length: size }, (_, index) => ({
+        row_no: index + 2, product_item_id: `product-${index}`,
+        item_no: String(index).padStart(5, "0"), item_name: "货品",
+        planned_quantity: "2",
+      })),
+    };
+    const input = { files: [{ name: "batch.xlsx", size: 5000 }], value: "batch.xlsx" };
+    await batch.state.loadExcel({ target: input });
+    batch.state.addExcel();
+    assert.equal(project.state.products.length, size);
+    await project.state.submit();
+    const products = batch.f.calls[0].products;
+    assert.equal(products.length, size);
+    assert.equal(new Set(products.map(row => row.work_order_no)).size, size);
+    assert.equal(products.at(-1).work_order_no, "DEMO-1201");
+  } finally {
+    batch.stop();
+    project.stop();
+  }
+});
+
+test("Excel new goods retain their catalog draft through project submission without a new flag", async () => {
+  const project = await fixture(Project);
+  const batch = await fixture(Batch, { onAdd: project.state.addBatch });
+  try {
+    project.state.visible = true;
+    await nextTick();
+    Object.assign(project.state.form, { org_id: "org", production_order_no: "PO", project_name: "项目" });
+    batch.state.visible = true;
+    await flush();
+    batch.f.excelPreview = { errors: [], items: [
+      { row_no: 2, product_item_id: null, item_no: "213123", item_name: "qwe", unit_code: "piece", planned_quantity: "4" },
+      { row_no: 3, product_item_id: "existing-id", item_no: "P2", item_name: "旧件", unit_code: "kg", planned_quantity: "2" },
+    ] };
+    await batch.state.loadExcel({ target: { files: [{ name: "batch.xlsx", size: 100 }], value: "" } });
+    batch.state.addExcel();
+    await project.state.submit();
+    const rows = batch.f.calls[0].products;
+    assert.deepEqual(rows[0].new_product, { item_no: "213123", item_name: "qwe", unit_code: "piece", specification: undefined });
+    assert.equal(rows[0].product_item_id, "");
+    assert.equal(rows[1].product_item_id, "existing-id");
+    assert.equal(rows[1].new_product, null);
+  } finally {
+    batch.stop();
+    project.stop();
+  }
+});
+
+test("incomplete Excel preview cannot be submitted as a product", async () => {
+  const added = [];
+  const { f, state, stop } = await fixture(Batch, { onAdd: rows => added.push(rows) });
+  try {
+    state.visible = true;
+    await flush();
+    f.excelPreview = { errors: [], items: [{ row_no: 2, product_item_id: null, item_no: "P1", item_name: "新件", unit_code: "", planned_quantity: "1" }] };
+    await state.loadExcel({ target: { files: [{ name: "batch.xlsx", size: 100 }], value: "" } });
+    assert.equal(state.incompleteRows.length, 1);
+    state.addExcel();
+    assert.equal(added.length, 0);
+  } finally { stop(); }
+});
+
+test("production API serializes new and existing goods without conflicting identifiers", async () => {
+  const apiBundle = await build({
+    stdin: {
+      contents: "export {createMesProductionOrder, updateMesProductionOrder} from './mes.ts'",
+      resolveDir: fileURLToPath(new URL("../src/api/", import.meta.url)),
+    },
+    bundle: true, write: false, platform: "node", format: "cjs",
+    plugins: [{ name: "http-fixture", setup(builder) {
+      builder.onResolve({ filter: /^@\/utils\/http\/index$/ }, () => ({ path: "http", namespace: "fixture" }));
+      builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+        contents: "export const http={request:(...args)=>globalThis.__productionRequest=args}",
+      }));
+    } }],
+  });
+  const api = { exports: {} };
+  new Function("module", "exports", apiBundle.outputFiles[0].text)(api, api.exports);
+  const payload = { org_id: "org", production_order_no: "PO", project_name: "项目", products: [
+    { work_order_no: "PO-1", product_item_id: "", new_product: { item_no: "213123", item_name: "qwe", unit_code: "piece" }, planned_quantity: 4, operations: [] },
+    { work_order_no: "PO-2", product_item_id: "existing-id", new_product: null, planned_quantity: 2, operations: [] },
+  ] };
+  await api.exports.createMesProductionOrder(payload);
+  const sent = JSON.parse(JSON.stringify(globalThis.__productionRequest[2].data));
+  assert.equal("product_item_id" in sent.products[0], false);
+  assert.equal(sent.products[0].new_product.item_no, "213123");
+  assert.equal(sent.products[1].product_item_id, "existing-id");
+  await api.exports.updateMesProductionOrder("project", { ...payload, version_no: 1 });
+  assert.equal("product_item_id" in globalThis.__productionRequest[2].data.products[0], false);
+  delete globalThis.__productionRequest;
 });

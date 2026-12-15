@@ -1,18 +1,17 @@
 """询价模板及受限解析；只预检，不写库，不执行工作簿公式。"""
 from io import BytesIO
-from zipfile import ZipFile
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
 from openpyxl.worksheet.datavalidation import DataValidation
 from pydantic import ValidationError
 from app.core.exceptions import AppException
 from .quotation_schemas import QuotationLineBody
+from .xlsx_import import open_import_workbook
 
 SIX_HEADERS = ("图号", "描述", "数量", "客户材料", "表面处理", "客户备注")
 LEGACY_HEADERS = (*SIX_HEADERS[:-1], "重量（kg）", SIX_HEADERS[-1])
 HEADERS = (*SIX_HEADERS, "热处理")
 MAX_ROWS = 500
-MAX_BYTES = 5 * 1024 * 1024
 SHEET = "货品清单"
 
 
@@ -68,19 +67,7 @@ def import_template():
 
 
 def inspect_import(content):
-    if not content or len(content) > MAX_BYTES:
-        raise AppException("Excel 文件不能为空且不能超过 5MB", 422)
-    try:
-        with ZipFile(BytesIO(content)) as archive:
-            if len(archive.infolist()) > 200 or sum(item.file_size for item in archive.infolist()) > 20*1024*1024:
-                raise AppException("Excel 解压内容过大，请使用下载的模板", 422)
-            if any(item.filename.lower().endswith("vbaproject.bin") for item in archive.infolist()):
-                raise AppException("不支持含宏的 Excel 文件", 422)
-        book = load_workbook(BytesIO(content), read_only=True, data_only=False, keep_links=False)
-    except AppException:
-        raise
-    except Exception as error:
-        raise AppException("无法读取 Excel，请使用系统提供的 .xlsx 模板", 422) from error
+    book = open_import_workbook(content)
     try:
         if SHEET not in book.sheetnames:
             raise AppException("缺少“货品清单”工作表，请使用固定模板", 422)

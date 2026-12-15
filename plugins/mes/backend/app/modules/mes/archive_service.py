@@ -80,58 +80,63 @@ class ArchiveService:
         return row
 
     async def save(self, kind, values, user, identifier=None):
+        async with get_session_context() as session:
+            row = await self.save_in_session(session, kind, values, user, identifier)
+            result = await self.item(session, kind, row)
+            await session.commit()
+            return result
+
+    async def save_in_session(self, session, kind, values, user, identifier=None):
+        """保存档案并保留调用方事务，供同组织业务动作组合使用。"""
         key = permission(kind, "manage")
         require(user, key)
         spec = ARCHIVES[kind]
         try: body = spec[4].model_validate(values)
         except ValidationError as error: raise AppException("档案字段不完整或格式不正确，请核对编号、名称和关联项", 422) from error
         org_id = resolve_write_org_id(user, body.org_id, key)
-        async with get_session_context() as session:
-            await repo.lock_organization(session, org_id)
-            row = await repo.get(session, spec[0], identifier, user=user, permission=key) if identifier else None
-            if identifier:
-                if row is None: raise AppException("档案不存在或无权修改", 404)
-                if row.org_id != org_id or getattr(row, spec[1]) != body.record_no: raise AppException("档案的组织和编号不能变更", 409)
-                if row.version_no != body.version_no: raise AppException("档案已更新，请刷新后重试", 409)
-            else:
-                if await repo.number_exists(session, spec, org_id, body.record_no): raise AppException("同一组织中档案编号已存在", 409)
-                row = spec[0](org_id=org_id, **{spec[1]: body.record_no}, created_by=user.user_id, updated_by=user.user_id)
-            for field, model in (("project_stage_id", MesProjectStage), ("requirement_id", MesProcessRequirement), ("process_id", MesProcess)):
-                value = getattr(body, field, None)
-                await self.reference(session, model, value, org_id, allow_inactive=bool(identifier and getattr(row, field, None) == value))
-            if kind == "processes":
-                if body.is_equipment_required is False and await repo.has_active_equipment(session,row.id):
-                    raise AppException("该工艺仍关联启用设备，请先在设备档案移除关联，再确认不占用本厂机器",409)
-                for previous in body.previous_process_ids: await self.reference(session, MesProcess, previous, org_id)
-                graph = {}
-                for edge in await repo.dependencies(session, org_id): graph.setdefault(edge.process_id, set()).add(edge.previous_process_id)
-                validate_graph(graph, row.id, body.previous_process_ids)
-            process_ids = None
-            if kind == "equipment":
-                process_ids = body.process_ids if body.process_ids is not None else ([body.process_id] if body.process_id else [])
-                if body.process_ids is not None and body.process_id and body.process_id not in process_ids:
-                    raise AppException("设备的适用工艺与原单工艺字段不一致", 422)
-                current_process_ids = await repo.equipment_process_ids(session, row) if identifier else []
-                for process_identifier in process_ids:
-                    process=await self.reference(session, MesProcess, process_identifier, org_id,
-                        allow_inactive=process_identifier in current_process_ids)
-                    if process.is_equipment_required is False:raise AppException("不占用本厂机器的工艺不能绑定加工设备",409)
-            fields = body.model_dump(exclude={"org_id", "record_no", "record_name", "version_no", "previous_process_ids", "process_ids"})
-            if kind=="processes":
-                for field in ("is_equipment_required","execution_kind_code"):
-                    if field not in body.model_fields_set:fields.pop(field,None)
-            for field, value in fields.items(): setattr(row, field, value)
-            setattr(row, spec[2], body.record_name)
-            if identifier: row.version_no += 1
-            row.updated_at, row.updated_by = utc_now(), user.user_id
-            repo.add(session, row)
-            await session.flush()
-            if kind == "processes": await repo.replace_dependencies(session, org_id, row.id, body.previous_process_ids, user.user_id)
-            if kind == "equipment": await repo.replace_equipment_processes(session, row, process_ids, user.user_id)
-            await session.flush()
-            result = await self.item(session, kind, row)
-            await session.commit()
-            return result
+        await repo.lock_organization(session, org_id)
+        row = await repo.get(session, spec[0], identifier, user=user, permission=key) if identifier else None
+        if identifier:
+            if row is None: raise AppException("档案不存在或无权修改", 404)
+            if row.org_id != org_id or getattr(row, spec[1]) != body.record_no: raise AppException("档案的组织和编号不能变更", 409)
+            if row.version_no != body.version_no: raise AppException("档案已更新，请刷新后重试", 409)
+        else:
+            if await repo.number_exists(session, spec, org_id, body.record_no): raise AppException("同一组织中档案编号已存在", 409)
+            row = spec[0](org_id=org_id, **{spec[1]: body.record_no}, created_by=user.user_id, updated_by=user.user_id)
+        for field, model in (("project_stage_id", MesProjectStage), ("requirement_id", MesProcessRequirement), ("process_id", MesProcess)):
+            value = getattr(body, field, None)
+            await self.reference(session, model, value, org_id, allow_inactive=bool(identifier and getattr(row, field, None) == value))
+        if kind == "processes":
+            if body.is_equipment_required is False and await repo.has_active_equipment(session,row.id):
+                raise AppException("该工艺仍关联启用设备，请先在设备档案移除关联，再确认不占用本厂机器",409)
+            for previous in body.previous_process_ids: await self.reference(session, MesProcess, previous, org_id)
+            graph = {}
+            for edge in await repo.dependencies(session, org_id): graph.setdefault(edge.process_id, set()).add(edge.previous_process_id)
+            validate_graph(graph, row.id, body.previous_process_ids)
+        process_ids = None
+        if kind == "equipment":
+            process_ids = body.process_ids if body.process_ids is not None else ([body.process_id] if body.process_id else [])
+            if body.process_ids is not None and body.process_id and body.process_id not in process_ids:
+                raise AppException("设备的适用工艺与原单工艺字段不一致", 422)
+            current_process_ids = await repo.equipment_process_ids(session, row) if identifier else []
+            for process_identifier in process_ids:
+                process=await self.reference(session, MesProcess, process_identifier, org_id,
+                    allow_inactive=process_identifier in current_process_ids)
+                if process.is_equipment_required is False:raise AppException("不占用本厂机器的工艺不能绑定加工设备",409)
+        fields = body.model_dump(exclude={"org_id", "record_no", "record_name", "version_no", "previous_process_ids", "process_ids"})
+        if kind=="processes":
+            for field in ("is_equipment_required","execution_kind_code"):
+                if field not in body.model_fields_set:fields.pop(field,None)
+        for field, value in fields.items(): setattr(row, field, value)
+        setattr(row, spec[2], body.record_name)
+        if identifier: row.version_no += 1
+        row.updated_at, row.updated_by = utc_now(), user.user_id
+        repo.add(session, row)
+        await session.flush()
+        if kind == "processes": await repo.replace_dependencies(session, org_id, row.id, body.previous_process_ids, user.user_id)
+        if kind == "equipment": await repo.replace_equipment_processes(session, row, process_ids, user.user_id)
+        await session.flush()
+        return row
 
     async def options(self, kind, query, user):
         # 只发布同组织的选用字段，不带定价、审计人或联系人。选用继承来源动作的数据范围。

@@ -17,6 +17,7 @@ import httpx
 from pydantic import ValidationError
 
 from .config import ROOT, settings
+from .cancellation import check_cancelled
 
 logger = logging.getLogger("cnc.events")
 context: ContextVar[dict] = ContextVar("analysis_log_context", default={})
@@ -167,6 +168,7 @@ def error_metadata(error: Exception) -> dict:
 def cloud_request(
     client: httpx.Client, method: str, url: str, *, stage: str, fields: dict | None = None, **kwargs
 ) -> httpx.Response:
+    check_cancelled()
     fields = fields or {}
     endpoint = urlsplit(url)
     started = time.monotonic()
@@ -190,6 +192,7 @@ def cloud_request(
             **error_metadata(error),
         )
         raise
+    check_cancelled()
     metadata = response_metadata(response)
     failed = response.is_error or metadata.get("business_code", "0") != "0"
     event(

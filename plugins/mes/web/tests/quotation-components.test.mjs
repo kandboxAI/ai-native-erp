@@ -135,7 +135,17 @@ test("engineering reorders, replaces and adds operations before updating a quote
   ];
   let current = {
     id: "part", name: "连接板", version_no: 1, quantity: 4,
-    specs: { is_requirements_confirmed: true }, files: [], analysis: {},
+    specs: { is_requirements_confirmed: true }, files: [],
+    analysis: {
+      ai: {
+        uncovered_requirements: ["边缘去毛刺"],
+        process_archive_issues: [{ operation_name: "内孔精加工", reason: "档案不可用", work_content: "内孔珩磨" }],
+      },
+      warnings: [
+        "未覆盖加工要求：边缘去毛刺；已匹配工序继续处理。",
+        "候选工序“下料”的无效证据已剔除，不影响本页制造要求提取。",
+      ],
+    },
     operations: [
       { id: "op1", name: "CNC", process_id: "cnc", process_type_code: "cnc",
         pricing_mode_code: "hourly", unit_hours: "0.55", hourly_rate: "100",
@@ -171,13 +181,20 @@ test("engineering reorders, replaces and adds operations before updating a quote
   try {
     await flush();
     const state = component.$.setupState;
+    assert.deepEqual(state.pendingProcesses.map(row => row.workContent), ["边缘去毛刺", "内孔珩磨"]);
+    assert.deepEqual(state.analysisNotes, ["候选工序“下料”的无效证据已剔除，不影响本页制造要求提取。"]);
+    assert.equal(state.operationArchiveIssue(state.form.operations[0]), "工艺档案当前不可选");
+    assert.equal(state.operationArchiveIssue(state.form.operations[1]), "");
+    assert.equal(state.operationReviewCount, 3);
+    state.openOperationReview();
+    assert.equal(state.editorTab, "cost");
     state.moveOperation(0, -1);
     assert.deepEqual(state.form.operations.map(row => row.id), ["op1", "op2"]);
     state.moveOperation(1, -1);
     state.selectManufacturingProcess(state.form.operations[1], "qc");
     state.form.operations[1].hourly_rate = 35;
     state.form.operations[1].unit_hours = 0.1;
-    state.addOperation("fitting");
+    await state.supplementProcess("fitting", state.pendingProcesses[0].workContent);
     state.moveOperation(2, -1);
     assert.equal(state.form.specs.is_requirements_confirmed, false);
     assert.equal(state.dirty, true);
@@ -189,6 +206,7 @@ test("engineering reorders, replaces and adds operations before updating a quote
     assert.deepEqual([cutting.process_id, fitting.process_id, qc.process_id], ["cutting", "fitting", "qc"]);
     assert.equal(cutting.external_weight_basis_code, "net");
     assert.equal(fitting.unit_hours, null);
+    assert.equal(fitting.note, "边缘去毛刺");
     assert.equal(qc.process_type_code, "inspection");
     assert.equal(qc.quote_rule_no, null);
     assert.equal(qc.unit_hours, 0.1);
@@ -1186,5 +1204,72 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
     );
   } finally {
     f.cleanup();
+  }
+});
+
+
+test("engineering can create an archive and pricing rule from a pending operation without losing quote edits", async () => {
+  const route = reactive({ name: "MesQuoting", path: "/mes/quoting", query: {} });
+  const calls = [];
+  let current = {
+    id: "part", org_id: "org", name: "盖板", version_no: 2, quantity: 4, specs: {},
+    files: [], operations: [], analysis: { ai: { uncovered_requirements: ["内孔需珩磨"] } },
+  };
+  const workbench = reactive({
+    parts: [], current: null,
+    async refreshList() { this.parts = [current]; },
+    $reset() { this.current = null; },
+  });
+  globalThis.__quotationFixture = {
+    route, workbench, messages: [], replacements: [],
+    principal: reactive({ permissions: ["mes:quote:list", "mes:quote:manage", "mes:archive:process:manage"] }),
+    async getPartData(url, options) {
+      if (url.endsWith("/processes")) return [];
+      if (url.endsWith("/create-process-and-bind")) {
+        const input = JSON.parse(options.body);
+        calls.push(input);
+        current = {
+          ...current, quantity: input.part.quantity, version_no: 3,
+          operations: [{ id: "bound-operation", process_id: "new-process", name: "珩磨", note: "内孔需珩磨" }],
+          analysis: {
+            ...current.analysis,
+            process_review_bindings: { "requirement:0": { operation_id: "bound-operation", process_id: "new-process" } },
+          },
+        };
+        return { part: clone(current), operation_id: "bound-operation" };
+      }
+      if (url === "/parts/part") return clone(current);
+      return { version_no: 2 };
+    },
+  };
+  const app = renderer.createApp(Workbench);
+  const component = app.mount({ children: [] });
+  try {
+    await flush();
+    const state = component.$.setupState;
+    const target = { reviewKey: state.pendingProcesses[0].key, source: "内孔需珩磨" };
+    state.openCreateProcess(target);
+    assert.equal(state.createProcessOpen, false);
+    globalThis.__quotationFixture.principal.permissions.push("mes:quote:rules");
+    state.form.quantity = 5;
+    state.openCreateProcess(target);
+    assert.equal(state.createProcessOpen, true);
+    await state.saveProcessBinding({
+      record_no: "GY100", record_name: "珩磨", execution_kind_code: "machine",
+      description: "", is_quality_required: false,
+      pricing: { mode: "hourly", hourly_rate: 125, unit_hours: 0.2 },
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].part.quantity, 5);
+    assert.equal(calls[0].part.version_no, 2);
+    assert.equal(calls[0].review_key, "requirement:0");
+    assert.equal(calls[0].pricing.hourly_rate, 125);
+    assert.equal(state.editingOperationId, "bound-operation");
+    assert.equal(state.dirty, false);
+    assert.equal(state.pendingProcesses.length, 0);
+    state.form.operations.splice(0, 1);
+    assert.equal(state.pendingProcesses.length, 1);
+  } finally {
+    app.unmount();
   }
 });

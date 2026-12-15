@@ -68,7 +68,7 @@ DICTIONARIES.append({"dict_code": "mes_sales_order_status", "dict_name": "客户
 
 from .cnc.process_catalog import process_catalog
 for _code, _name, _items in [
-    ("job_status", "询价解析任务状态", [("queued", "等待解析"), ("running", "解析中"), ("completed", "已完成"), ("failed", "失败可重试")]),
+    ("job_status", "询价解析任务状态", [("queued", "等待解析"), ("running", "解析中"), ("completed", "已完成"), ("failed", "失败可重试"), ("cancelled", "已终止")]),
     ("file_kind", "询价原件类型", [("pdf", "二维 PDF"), ("step", "三维 STEP"), ("iges", "三维 IGES"), ("drawing", "二维图片或 CAD"), ("source", "其他原件")]),
     ("process_type", "询价工序类型", [(row["process_type_code"], row["name"]) for row in process_catalog()]),
     ("pricing_mode", "询价工序计价方式", [("hourly", "按工时"), ("external", "外协")]),

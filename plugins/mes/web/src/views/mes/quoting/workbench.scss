@@ -368,6 +368,16 @@
   .task-bar > div {
     min-width: 0;
   }
+  .task-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .task-actions .el-button + .el-button {
+    margin-left: 0;
+  }
   .task-state {
     display: block;
     font-size: 12px;
@@ -747,6 +757,25 @@
     border: 1px solid #dce2e7;
     border-radius: 6px;
     background: #fff;
+  }
+  .pending-processes {
+    margin-bottom: 16px;
+  }
+  .pending-process {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 12px 10px;
+    border-color: var(--el-color-warning-light-5);
+
+    .operation-overview {
+      flex: 1 1 200px;
+      overflow-wrap: anywhere;
+    }
+    .el-select {
+      width: 170px;
+    }
   }
   .process-editor-tools,
   .operation-heading,

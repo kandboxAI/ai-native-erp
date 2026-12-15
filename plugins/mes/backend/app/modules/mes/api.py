@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from urllib.parse import quote as url_quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 from sqlalchemy.exc import IntegrityError
 from app.core.exceptions import AppException
 
@@ -30,6 +31,8 @@ from .schemas import (
 )
 from .service import service
 from .order_service import order_service
+from . import production_product_imports
+from .xlsx_import import MAX_BYTES
 from .production_service import production_service
 from .report_service import report_service
 from .cockpit_schemas import DeliveryCockpitQuery
@@ -191,6 +194,29 @@ async def drawing_history(work_order_id: UUID, query: DrawingHistoryQuery = Depe
 @router.get("/reworks", summary="查询返工报工明细及返修安排")
 async def reworks(query: ReworkQuery = Depends(), user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:list"]))):
     return paginated_response(**await production_service.reworks(query, user))
+
+
+@router.get("/production-order-product-import/template", summary="下载生产工单货品导入模板")
+async def production_product_template(
+    user: AuthenticatedUser = Depends(require_permissions(["mes:work_order:create"])),
+):
+    from app.modules.dictionary.service import service as dictionaries
+
+    units = await dictionaries.options(["md_unit"])
+    filename = url_quote("生产工单货品导入模板.xlsx")
+    return Response(production_product_imports.import_template(units.get("md_unit", [])),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"})
+
+
+@router.post("/production-order-product-import/preview", summary="预检生产工单货品清单")
+async def production_product_preview(
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(require_permissions(["mes:work_order:create"])),
+):
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise AppException("请上传系统模板格式的 .xlsx 文件", 422)
+    return success_response(await production_product_imports.preview_import(await file.read(MAX_BYTES + 1), user))
 
 
 @router.get("/work-order-options/products", summary="选择生产物料")

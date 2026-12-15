@@ -7,6 +7,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from .step_topology import MAX_FACES, recover_step_solid, shape_bounds, solid_properties, subshapes
+
 
 def parse_pdf(source: Path, output: Path, file_id: str) -> dict:
     import pdfplumber
@@ -119,15 +121,11 @@ def create_detail_views(
 
 
 def parse_solid(source: Path, output: Path, file_id: str) -> dict:
-    from OCP.Bnd import Bnd_Box
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepBndLib import BRepBndLib
     from OCP.BRepCheck import BRepCheck_Analyzer
-    from OCP.BRepGProp import BRepGProp
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Torus
-    from OCP.GProp import GProp_GProps
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID
@@ -147,98 +145,101 @@ def parse_solid(source: Path, output: Path, file_id: str) -> dict:
     if not reader.TransferRoots():
         raise ValueError("模型没有可转换的几何")
     shape = reader.OneShape()
-    if shape.IsNull() or not BRepCheck_Analyzer(shape).IsValid():
-        raise ValueError("模型拓扑无效，未进行静默修复，请人工检查模型")
-    solids = TopExp_Explorer(shape, TopAbs_SOLID)
-    solid_count = 0
-    while solids.More():
-        solid_count += 1
-        solids.Next()
-    if solid_count != 1:
-        raise ValueError(f"MVP 只分析单实体零件，当前实体数量：{solid_count}")
-    box = Bnd_Box()
-    BRepBndLib.AddOptimal_s(shape, box)
-    lower, upper = box.CornerMin(), box.CornerMax()
-    xmin, ymin, zmin = lower.X(), lower.Y(), lower.Z()
-    xmax, ymax, zmax = upper.X(), upper.Y(), upper.Z()
-    volume_props, area_props = GProp_GProps(), GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, volume_props)
-    BRepGProp.SurfaceProperties_s(shape, area_props)
-    volume = abs(volume_props.Mass())
-    if not math.isfinite(volume) or volume <= 0:
-        raise ValueError("模型实体体积无效")
-    BRepMesh_IncrementalMesh(shape, 0.25, False, 0.5, False).Perform()
+    if shape.IsNull():
+        raise ValueError("模型没有可转换的几何")
+    solids = list(subshapes(shape, TopAbs_SOLID))
+    if len(solids) != 1:
+        raise ValueError(f"只分析单实体零件，当前实体数量：{len(solids)}")
+    verified, topology_warning = True, None
+    if not BRepCheck_Analyzer(shape).IsValid():
+        if is_iges:
+            raise ValueError("IGES 模型拓扑无效，请检查模型")
+        shape, verified, topology_warning = recover_step_solid(TopoDS.Solid(solids[0]))
+
+    low_x, low_y, low_z, high_x, high_y, high_z = shape_bounds(shape)
+    bounds = [round(high_x - low_x, 6), round(high_y - low_y, 6), round(high_z - low_z, 6)]
+    if verified:
+        volume, area = solid_properties(shape)
+        volume = abs(volume)
+        if not math.isfinite(volume) or volume <= 0:
+            raise ValueError("模型实体体积无效")
+    mesher = BRepMesh_IncrementalMesh(shape, 0.25, False, 0.5, False)
+    if not verified and not mesher.IsDone():
+        raise ValueError("STEP 拓扑校验未通过，且无法生成完整的三维预览")
     positions, face_ids, features = [], [], []
     surface_counts = Counter()
     faces = TopExp_Explorer(shape, TopAbs_FACE)
     face_id = 0
     while faces.More():
         face_id += 1
-        if face_id > 10000:
+        if face_id > MAX_FACES:
             raise ValueError("模型超过 MVP 10000 面限制")
         face = TopoDS.Face(faces.Current())
-        surface = BRepAdaptor_Surface(face)
-        surface_counts[str(surface.GetType()).split(".")[-1]] += 1
-        if surface.GetType() == GeomAbs_Cylinder:
-            cylinder = surface.Cylinder()
-            features.append(
-                {
-                    "id": f"face-{face_id}",
-                    "type": "cylinder_candidate",
-                    "face_ids": [face_id],
-                    "label": f"圆柱面候选 Ø{cylinder.Radius() * 2:.3f}",
-                    "diameter": round(cylinder.Radius() * 2, 6),
-                    "axis_direction": [
-                        round(v, 6)
-                        for v in (
-                            cylinder.Axis().Direction().X(),
-                            cylinder.Axis().Direction().Y(),
-                            cylinder.Axis().Direction().Z(),
-                        )
-                    ],
-                    "note": "尚未区分孔、外圆或圆角；不能直接作为孔数或加工工序。",
-                }
-            )
-        elif surface.GetType() == GeomAbs_Plane:
-            features.append(
-                {"id": f"face-{face_id}", "type": "plane", "face_ids": [face_id], "label": f"平面 {face_id}"}
-            )
-        elif surface.GetType() == GeomAbs_Cone:
-            cone = surface.Cone()
-            features.append(
-                {
-                    "id": f"face-{face_id}",
-                    "type": "cone_candidate",
-                    "face_ids": [face_id],
-                    "label": f"圆锥面候选 {math.degrees(abs(cone.SemiAngle())):.3f}° 半角",
-                    "semi_angle_degrees": round(math.degrees(abs(cone.SemiAngle())), 6),
-                    "note": "几何半角，不是图纸角度要求；不能直接据此确认螺纹或工艺。",
-                }
-            )
-        elif surface.GetType() == GeomAbs_Torus:
-            torus = surface.Torus()
-            features.append(
-                {
-                    "id": f"face-{face_id}",
-                    "type": "torus_candidate",
-                    "face_ids": [face_id],
-                    "label": f"圆环曲面候选 R{torus.MinorRadius():.3f}",
-                    "major_radius": round(torus.MajorRadius(), 6),
-                    "minor_radius": round(torus.MinorRadius(), 6),
-                }
-            )
-        else:
-            features.append(
-                {
-                    "id": f"face-{face_id}",
-                    "type": "other_surface",
-                    "face_ids": [face_id],
-                    "label": f"其他曲面 {face_id}",
-                    "note": "仅提供面定位，尚未分类制造特征。",
-                }
-            )
+        if verified:
+            surface = BRepAdaptor_Surface(face)
+            surface_counts[str(surface.GetType()).split(".")[-1]] += 1
+            if surface.GetType() == GeomAbs_Cylinder:
+                cylinder = surface.Cylinder()
+                features.append(
+                    {
+                        "id": f"face-{face_id}",
+                        "type": "cylinder_candidate",
+                        "face_ids": [face_id],
+                        "label": f"圆柱面候选 Ø{cylinder.Radius() * 2:.3f}",
+                        "diameter": round(cylinder.Radius() * 2, 6),
+                        "axis_direction": [
+                            round(v, 6)
+                            for v in (
+                                cylinder.Axis().Direction().X(),
+                                cylinder.Axis().Direction().Y(),
+                                cylinder.Axis().Direction().Z(),
+                            )
+                        ],
+                        "note": "尚未区分孔、外圆或圆角；不能直接作为孔数或加工工序。",
+                    }
+                )
+            elif surface.GetType() == GeomAbs_Plane:
+                features.append(
+                    {"id": f"face-{face_id}", "type": "plane", "face_ids": [face_id], "label": f"平面 {face_id}"}
+                )
+            elif surface.GetType() == GeomAbs_Cone:
+                cone = surface.Cone()
+                features.append(
+                    {
+                        "id": f"face-{face_id}",
+                        "type": "cone_candidate",
+                        "face_ids": [face_id],
+                        "label": f"圆锥面候选 {math.degrees(abs(cone.SemiAngle())):.3f}° 半角",
+                        "semi_angle_degrees": round(math.degrees(abs(cone.SemiAngle())), 6),
+                        "note": "几何半角，不是图纸角度要求；不能直接据此确认螺纹或工艺。",
+                    }
+                )
+            elif surface.GetType() == GeomAbs_Torus:
+                torus = surface.Torus()
+                features.append(
+                    {
+                        "id": f"face-{face_id}",
+                        "type": "torus_candidate",
+                        "face_ids": [face_id],
+                        "label": f"圆环曲面候选 R{torus.MinorRadius():.3f}",
+                        "major_radius": round(torus.MajorRadius(), 6),
+                        "minor_radius": round(torus.MinorRadius(), 6),
+                    }
+                )
+            else:
+                features.append(
+                    {
+                        "id": f"face-{face_id}",
+                        "type": "other_surface",
+                        "face_ids": [face_id],
+                        "label": f"其他曲面 {face_id}",
+                        "note": "仅提供面定位，尚未分类制造特征。",
+                    }
+                )
         location = TopLoc_Location()
         triangulation = BRep_Tool.Triangulation_s(face, location)
+        if not verified and (triangulation is None or not triangulation.NbTriangles()):
+            raise ValueError("STEP 部分实体面未能生成网格，无法提供完整的三维预览")
         if triangulation is not None:
             transform = location.Transformation()
             for index in range(1, triangulation.NbTriangles() + 1):
@@ -252,18 +253,22 @@ def parse_solid(source: Path, output: Path, file_id: str) -> dict:
                 if len(face_ids) > 500000:
                     raise ValueError("模型网格超过 MVP 限制")
         faces.Next()
+    if not positions:
+        raise ValueError("模型没有可显示的三角面")
     mesh_name = f"{file_id}-mesh.json"
     (output / mesh_name).write_text(
-        json.dumps({"positions": positions, "face_ids": face_ids}), encoding="utf-8"
+        json.dumps({"positions": positions, "face_ids": face_ids}, allow_nan=False), encoding="utf-8"
     )
     return {
         "file_id": file_id,
         "units": "mm",
         "format": "iges" if is_iges else "step",
-        "solid_count": solid_count,
-        "bounds": [round(xmax - xmin, 6), round(ymax - ymin, 6), round(zmax - zmin, 6)],
-        "volume_mm3": round(volume, 6),
-        "area_mm2": round(area_props.Mass(), 6),
+        "solid_count": len(solids),
+        **(
+            {"bounds": bounds, "volume_mm3": round(volume, 6), "area_mm2": round(area, 6)}
+            if verified else {"preview_only": True, "preview_bounds": bounds}
+        ),
+        **({"topology_warning": topology_warning} if topology_warning else {}),
         "face_count": face_id,
         "mesh": mesh_name,
         "features": features,
@@ -315,6 +320,8 @@ def run(manifest_path: Path) -> None:
                         result["warnings"].append("原生模型已转为 STEP，请核对保存的配置、尺寸和体积后再采用报价。")
                     geometry["step_sha256"] = item.get("step_sha256", item.get("sha256"))
                 result["geometry"] = geometry
+                if warning := geometry.get("topology_warning"):
+                    result["warnings"].append(warning)
             elif not any(row.get("geometry_source") == "paired_step" for row in manifest["files"]):
                 result["warnings"].append("其他原件仅归档，本次仅依据 PDF 分析，未提取模型几何。")
         except (ImportError, ValueError, RuntimeError) as error:

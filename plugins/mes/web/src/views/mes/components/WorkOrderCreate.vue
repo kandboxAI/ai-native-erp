@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
-import type { FormInstance } from "element-plus";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { ElMessageBox, type FormInstance, type InputInstance } from "element-plus";
+import { Box, Plus } from "@element-plus/icons-vue";
 import {
   createMesWorkOrder,
   getMesProductOptions,
   getMesOrgOptions,
   type MesOption,
+  type MesNewProduct,
   type MesOrderDefinition,
   updateMesWorkOrder,
 } from "@plugins/mes/web/src/api/mes";
@@ -13,6 +15,7 @@ import { message } from "@/utils/message";
 import { getHttpErrorMessage } from "@/utils/http";
 import RemoteSelect from "./RemoteSelect.vue";
 import { hasPerms } from "@/utils/auth";
+import { getDictionaryOptions, type DictionaryOption } from "@/api/systemDictionary";
 import WorkOrderOperations from "./WorkOrderOperations.vue";
 import { useWorkOrderOperations } from "../work-orders/useWorkOrderOperations";
 import {
@@ -68,11 +71,51 @@ function drawingRemoved(file: ProductDrawing) {
 }
 const unit = ref("");
 const productOption = ref<MesOption>();
+const productKeyword = ref("");
+const newProductNameInput = ref<InputInstance>();
+const units = ref<DictionaryOption[]>([]);
+const unitError = ref("");
+const canCreateProduct = computed(() =>
+  hasPerms("inventory_product:create") && !configurationLocked.value &&
+  props.purpose !== "edit" && props.purpose !== "repair"
+);
+async function loadUnits() {
+  unitError.value = "";
+  try {
+    units.value = (await getDictionaryOptions(["md_unit"])).data.md_unit || [];
+    if (!units.value.length) unitError.value = "暂无启用的计量单位，请先维护单位字典";
+  } catch (error) {
+    unitError.value = getHttpErrorMessage(error, "计量单位加载失败");
+  }
+}
+async function startNewProduct() {
+  form.product_item_id = "";
+  productOption.value = undefined;
+  unit.value = "";
+  form.new_product = { item_no: productKeyword.value.trim().slice(0, 64), item_name: "", unit_code: "", specification: "" };
+  void loadUnits();
+  await nextTick();
+  newProductNameInput.value?.focus();
+}
+async function selectExistingProduct() {
+  const draft = form.new_product;
+  if (draft && (draft.item_no || draft.item_name || draft.unit_code || draft.specification)) {
+    try {
+      await ElMessageBox.confirm("取消后将清除本次填写的新货品资料。", "取消新建货品", {
+        confirmButtonText: "取消建档", cancelButtonText: "继续填写", type: "warning",
+      });
+    } catch { return; }
+  }
+  form.new_product = null;
+  productKeyword.value = "";
+  formRef.value?.clearValidate();
+}
 function initial() {
   return {
     org_id: "",
     work_order_no: "",
     product_item_id: "",
+    new_product: null as MesNewProduct | null,
     planned_quantity: 1,
     processing_type_code: "in_house" as "in_house" | "outsourced" | "purchased",
     priority_code: "normal",
@@ -126,6 +169,7 @@ watch(visible, (value) => {
         org_id: data.org_id || props.orgId || "",
         work_order_no: data.work_order_no || "",
         product_item_id: data.product_item_id || "",
+        new_product: data.new_product ? { ...data.new_product } : null,
         planned_quantity: data.planned_quantity || 1,
         processing_type_code: data.processing_type_code || "in_house",
         priority_code: data.priority_code || "normal",
@@ -168,10 +212,14 @@ watch(visible, (value) => {
     if (!form.org_id) form.org_id = props.orgId || "";
     unit.value = props.initialOrder?.unit_name || "";
     productOption.value = undefined;
+    productKeyword.value = "";
+    if (form.new_product) void loadUnits();
     formRef.value?.clearValidate();
   }
 });
 function productSelected(value?: MesOption) {
+  form.new_product = null;
+  if (value) productKeyword.value = "";
   productOption.value = value;
   unit.value = value?.unit || "";
 }
@@ -223,6 +271,12 @@ async function submit(publish = false) {
       org_id: form.org_id,
       work_order_no: form.work_order_no.trim(),
       product_item_id: form.product_item_id,
+      new_product: form.new_product ? {
+        ...form.new_product,
+        item_no: form.new_product.item_no.trim(),
+        item_name: form.new_product.item_name.trim(),
+        specification: form.new_product.specification?.trim() || null,
+      } : null,
       planned_quantity: form.planned_quantity,
       processing_type_code: form.processing_type_code,
       priority_code: form.priority_code,
@@ -248,11 +302,13 @@ async function submit(publish = false) {
       payload.drawing_files = drawingFiles.value.map((file) => ({ ...file }));
       if (drawingFiles.value.length)
         payload.drawing_revision_label = drawingRevision.value.trim();
-      payload.product_label =
+      payload.product_label = form.new_product
+        ? `${form.new_product.item_no} · ${form.new_product.item_name}（待建档）`
+        :
         props.initialOrder?.product_item_id === form.product_item_id
           ? props.initialOrder.product_label
           : productOption.value?.label;
-      payload.unit_name = unit.value;
+      payload.unit_name = form.new_product?.unit_code || unit.value;
       emit("configured", payload);
       visible.value = false;
       return;
@@ -359,25 +415,41 @@ async function submit(publish = false) {
         <el-form-item
           label="生产产品"
           prop="product_item_id"
-          :rules="required('生产产品')"
-          ><RemoteSelect
-            v-model="form.product_item_id"
-            :disabled="configurationLocked || purpose === 'repair'"
-            :initial-option="
-              productOption ||
-              (initialOrder?.product_item_id
-                ? {
-                    value: initialOrder.product_item_id,
-                    label:
-                      initialOrder.product_label ||
-                      initialOrder.product_item_id,
-                  }
-                : undefined)
-            "
-            :load-options="getMesProductOptions"
-            placeholder="按物料编号或名称查找"
-            @select="productSelected"
-        /></el-form-item>
+          :rules="form.new_product ? [] : required('生产产品')"
+        >
+          <div v-if="!form.new_product" class="product-picker">
+            <RemoteSelect
+              v-model="form.product_item_id"
+              :disabled="configurationLocked || purpose === 'repair'"
+              :initial-option="
+                productOption ||
+                (initialOrder?.product_item_id
+                  ? {
+                      value: initialOrder.product_item_id,
+                      label: initialOrder.product_label || initialOrder.product_item_id,
+                    }
+                  : undefined)
+              "
+              :load-options="getMesProductOptions"
+              placeholder="搜索货品编码或名称"
+              @select="productSelected"
+              @search="(value) => (productKeyword = value)"
+            >
+              <template v-if="canCreateProduct" #footer>
+                <button class="picker-create" type="button" @mousedown.prevent.stop @click.stop="startNewProduct">
+                  <el-icon><Plus /></el-icon>
+                  <span>{{ productKeyword.trim() ? `创建货品「${productKeyword.trim()}」` : "创建新货品档案" }}</span>
+                </button>
+              </template>
+            </RemoteSelect>
+            <el-button v-if="canCreateProduct" class="picker-add" :icon="Plus" @click="startNewProduct">新建</el-button>
+          </div>
+          <div v-else class="pending-product">
+            <el-icon><Box /></el-icon>
+            <span>{{ form.new_product.item_name || form.new_product.item_no || "填写新货品资料" }}</span>
+            <span class="pending-label">待建档</span>
+          </div>
+        </el-form-item>
         <el-form-item
           :label="`计划数量${unit ? `（${unit}）` : ''}`"
           prop="planned_quantity"
@@ -426,6 +498,36 @@ async function submit(publish = false) {
         /></el-form-item>
       </div>
       <template v-if="!operationStep">
+        <section v-if="form.new_product" class="new-product-panel" aria-label="新货品资料">
+          <div class="new-product-header">
+            <div class="new-product-heading">
+              <span class="new-product-icon"><el-icon><Box /></el-icon></span>
+              <div>
+                <div class="new-product-title">新货品资料 <span class="pending-label">待建档</span></div>
+                <div class="new-product-description">保存工单时自动创建货品档案，规格可选填。</div>
+              </div>
+            </div>
+            <el-button link type="primary" @click="selectExistingProduct">选择已有货品</el-button>
+          </div>
+          <div class="new-product-fields">
+            <el-form-item label="货品编码" prop="new_product.item_no" :rules="required('货品编码')">
+              <el-input v-model="form.new_product.item_no" maxlength="64" placeholder="输入货品编码" />
+            </el-form-item>
+            <el-form-item label="货品名称" prop="new_product.item_name" :rules="required('货品名称')">
+              <el-input ref="newProductNameInput" v-model="form.new_product.item_name" maxlength="128" placeholder="输入货品名称" />
+            </el-form-item>
+            <el-form-item label="计量单位" prop="new_product.unit_code" :rules="required('计量单位')">
+              <el-select v-model="form.new_product.unit_code" placeholder="选择单位" style="width: 100%">
+                <el-option v-for="item in units" :key="item.item_code" :label="item.item_name" :value="item.item_code" />
+              </el-select>
+              <span v-if="unitError" role="alert">{{ unitError }} <el-button link @click="loadUnits">重试</el-button></span>
+            </el-form-item>
+            <el-form-item label="规格（选填）">
+              <el-input v-model="form.new_product.specification" maxlength="128" placeholder="输入规格" />
+            </el-form-item>
+          </div>
+          <div class="new-product-hint">如编码已存在，将核对名称、规格和单位，已有档案不会被覆盖。</div>
+        </section>
         <div class="basic-grid">
           <el-form-item label="货品材料">
             <el-input v-model="form.material_name_snapshot" :disabled="configurationLocked" maxlength="256" placeholder="材料名称或牌号" />
@@ -523,6 +625,153 @@ async function submit(publish = false) {
   gap: 0 20px;
 }
 
+.product-picker {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+
+.product-picker :deep(.remote-select) {
+  flex: 1;
+  min-width: 0;
+}
+
+.picker-add {
+  flex: none;
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary-light-7);
+  background: var(--el-color-primary-light-9);
+}
+
+.picker-create {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  overflow: hidden;
+  color: var(--el-color-primary);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+}
+
+.picker-create:hover,
+.picker-create:focus-visible {
+  background: var(--el-color-primary-light-9);
+}
+
+.picker-create span,
+.pending-product > span:not(.pending-label) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-product {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  color: var(--el-text-color-primary);
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+}
+
+.pending-product .el-icon,
+.new-product-icon {
+  flex: none;
+  color: var(--el-color-primary);
+}
+
+.pending-label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--el-color-warning-dark-2);
+  background: var(--el-color-warning-light-9);
+  border: 1px solid var(--el-color-warning-light-7);
+  border-radius: 4px;
+}
+
+.new-product-panel {
+  padding: 16px 18px 12px;
+  margin: 0 0 20px;
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-7);
+  border-radius: 8px;
+}
+
+.new-product-header,
+.new-product-heading,
+.new-product-title {
+  display: flex;
+  align-items: center;
+}
+
+.new-product-header {
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.new-product-heading,
+.new-product-title {
+  gap: 10px;
+  min-width: 0;
+}
+
+.new-product-icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  font-size: 20px;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-color-primary-light-7);
+  border-radius: 8px;
+  place-items: center;
+}
+
+.new-product-title {
+  color: var(--el-text-color-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.new-product-description,
+.new-product-hint {
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--el-text-color-secondary);
+}
+
+.new-product-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0 14px;
+}
+
+.new-product-fields :deep(.el-form-item) {
+  min-width: 0;
+  margin-bottom: 14px;
+}
+
+.new-product-fields :deep(.el-select) {
+  width: 100%;
+}
+
 .el-input-number,
 .el-date-editor {
   width: 100%;
@@ -539,8 +788,13 @@ p {
 }
 
 @media (width <= 760px) {
-  .basic-grid {
+  .basic-grid,
+  .new-product-fields {
     grid-template-columns: 1fr;
+  }
+
+  .new-product-header {
+    align-items: flex-start;
   }
 }
 </style>

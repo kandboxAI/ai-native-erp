@@ -19,6 +19,14 @@ FACT_LABELS = {
 }
 
 
+class ProcessArchiveSelectionError(ValueError):
+    """正式工艺选择失败，保留工序名称供人工确认。"""
+
+    def __init__(self, operation_name: str, reason: str, work_content: str = ""):
+        super().__init__(reason)
+        self.item = dict(operation_name=operation_name, reason=reason, work_content=work_content)
+
+
 def evidence_index(pages: list[dict], start: int = 0) -> dict[str, tuple[int, dict]]:
     """短编号仅供模型引用；入库与前端定位仍使用本次解析的真实 ID。"""
     index = {}
@@ -331,14 +339,25 @@ def plan_operations(client, result, analysis, config, deadline, quantity, proces
         mode = rule.get("pricing_mode_code", "hourly")
         if decision.used and rule.get("bound_process_no"):
             if decision.process_no and decision.process_no != rule["bound_process_no"]:
-                raise ValueError("模型选择的正式工艺编号与报价专属规则绑定不一致")
+                raise ProcessArchiveSelectionError(
+                    rule["name"], "模型选择的正式工艺编号与报价专属规则绑定不一致", decision.work_content
+                )
             decision.process_no = rule["bound_process_no"]
         if decision.used and not decision.process_no:
-            raise ValueError(f"已使用的工序“{rule['name']}”必须选择现有正式工艺编号，不能留空后事后匹配")
+            raise ProcessArchiveSelectionError(
+                rule["name"], "AI 未为此工序选定正式工艺档案", decision.work_content
+            )
         if decision.process_no and manufacturing_processes is not None:
-            selected=match_process(rule["name"],manufacturing_processes,pricing_mode_code=mode,process_no=decision.process_no,process_type_code=rule.get("process_type_code"))
-            if not decision.used or selected["process"] is None:
-                raise ValueError("模型选择了库外、未启用或自制/委外属性不符的正式工艺编号")
+            if not decision.used:
+                raise ValueError("未采用的工序不能选择正式工艺档案")
+            selected = match_process(
+                rule["name"], manufacturing_processes, pricing_mode_code=mode,
+                process_no=decision.process_no, process_type_code=rule.get("process_type_code"),
+            )
+            if selected["process"] is None:
+                raise ProcessArchiveSelectionError(
+                    rule["name"], "所选档案未启用、不可用或自制／委外属性不符", decision.work_content
+                )
         if (not decision.used or mode == "external") and decision.unit_hours is not None:
             raise ValueError(f"工序“{rule['name']}”不应返回机加工工时")
         invalid = set(decision.evidence_refs) - references
@@ -597,6 +616,8 @@ def extract_requirements(
                           uncovered_count=len(result["uncovered_requirements"]))
             except (ValueError, KeyError, httpx.HTTPError) as error:
                 event("ai.plan_failed", level="ERROR", **error_metadata(error))
+                if isinstance(error, ProcessArchiveSelectionError):
+                    result["process_archive_issues"] = [error.item]
                 result["planning_status"] = "failed"
                 result["warnings"].append("整件工艺与工时估算未完成，请重试或人工补充。")
                 failed_batches += 1

@@ -1,4 +1,5 @@
 """真实订单/生产事务的内存 SQLite 验证；文件与 inv 公共读取用替身，无外部调用。"""
+from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 
 from test_quotations import store, run, submit, price, approval, final_approval, service as quote_service
 from app.core.exceptions import AppException
+from app.framework.db.models import utc_now
 from app.modules.mes import sales_order_service as module, service as production_module
 from app.modules.mes.sales_order_service import service
 from app.modules.mes.sales_order_schemas import SalesOrderBody, SalesReleaseBody, SalesOrderQuery, SalesOrderApproval, SalesOrderCommand, SalesOrderEdit
@@ -25,6 +27,8 @@ from app.modules.mes.operation_planning import configuration_plan
 from app.modules.mes.sales_pricing import discounted_price
 from app.modules.mes.quotation_schemas import QuotationCommand, EngineeringBody
 from app.modules.mes.quotation_exports import workbook
+from app.modules.mes.schemas import ProductionOrderCreate, ProductionOrderUpdate, WorkOrderCreate
+from app.modules.mes.external_import_models import MesExternalImportRow
 from app.modules.mes.models import MesProductionOrder, MesWorkOrder, MesWorkOrderOperation, MesWorkOrderEvent, MesExecutionEvent
 from app.modules.mes.archive_models import MesProcess, MesProcessDependency, MesProjectStage, MesEquipmentProcess
 from app.modules.mes.archive_repository import archive_repository
@@ -34,7 +38,7 @@ from app.modules.mes.archive_repository import archive_repository
 def sales(store, monkeypatch):
     models = (MesSalesOrder, MesSalesOrderLine, MesSalesProduction, MesSalesAllocation, MesSalesOrderEvent,
         MesProductionOrder, MesWorkOrder, MesWorkOrderOperation, MesWorkOrderEvent, MesExecutionEvent, CncQuote,
-        MesProcess, MesProcessDependency, MesProjectStage, MesEquipmentProcess)
+        MesProcess, MesProcessDependency, MesProjectStage, MesEquipmentProcess, MesExternalImportRow)
     metadata = MetaData()
     names = {m.__tablename__ for m in models}
     external = {fk.target_fullname.rsplit(".", 1)[0] for model in models for fk in model.__table__.foreign_keys} - names
@@ -426,6 +430,125 @@ def test_one_release_with_multiple_goods_is_one_project(sales):
             assert (work.heat_treatment_snapshot or "", work.surface_treatment_snapshot,
                 work.product_note) == expected[str(work.source_sales_order_line_id)]
             assert work.note and work.note != work.product_note
+
+
+def test_append_goods_to_sales_project_keeps_sales_allocation_and_customer(sales, monkeypatch):
+    order = approve_order(run(service.create(body(approved(sales)), sales.actor)), sales)
+    result = run(service.release(order["id"], release_body(order, sales, "5"), sales.actor))
+    project_id = UUID(result["productions"][0]["production_order_id"])
+    with Session(sales.engine) as session:
+        project = session.get(MesProductionOrder, project_id)
+        original_customer = project.customer_id
+        body_update = ProductionOrderUpdate(
+            org_id=project.org_id, version_no=project.version_no,
+            production_order_no=project.production_order_no, project_name=project.project_name,
+            customer_id=original_customer, products=[
+                WorkOrderCreate(work_order_no="SUPPLEMENT-01", product_item_id=sales.item_id,
+                    planned_quantity=2, publish=False),
+                WorkOrderCreate(work_order_no="SUPPLEMENT-02", product_item_id=sales.item_id,
+                    planned_quantity=3, publish=False),
+            ],
+        )
+    sales.actor.permissions.append("mes:work_order:manage")
+    sales.actor.permission_scopes["mes:work_order:manage"] = "organization"
+    @asynccontextmanager
+    async def production_sessions():
+        async with sales.sessions() as session:
+            session.exec = session.execute
+            yield session
+
+    monkeypatch.setattr(production_module, "get_session_context", production_sessions)
+
+    async def bind_no_drawings(*args):
+        return None
+
+    monkeypatch.setattr(production_module, "bind_product_drawings", bind_no_drawings)
+    with pytest.raises(AppException, match="项目沿用原订单客户"):
+        run(module.production.update_production_order(
+            project_id, body_update.model_copy(update={"customer_id": uuid4()}), sales.actor
+        ))
+    run(module.production.update_production_order(project_id, body_update, sales.actor))
+
+    with Session(sales.engine) as session:
+        project = session.get(MesProductionOrder, project_id)
+        assert project.source_sales_order_id == UUID(order["id"])
+        assert project.customer_id == original_customer
+        works = session.scalars(select(MesWorkOrder).where(MesWorkOrder.production_order_id == project_id)).all()
+        supplements = [work for work in works if work.source_sales_order_line_id is None]
+        assert len(works) == 3
+        assert {work.work_order_no: work.planned_quantity for work in supplements} == {
+            "SUPPLEMENT-01": 2, "SUPPLEMENT-02": 3,
+        }
+        assert all(work.status_code == "draft" for work in supplements)
+        allocation = session.scalars(select(MesSalesAllocation)).one()
+        assert allocation.quantity == 5
+        assert allocation.work_order_id in {work.id for work in works if work.source_sales_order_line_id}
+        sale = session.get(MesSalesOrderLine, allocation.order_line_id)
+        assert sale.quantity == 10 and sale.unit_price == Decimal("12.80")
+
+
+@pytest.mark.parametrize("imported", [False, True])
+def test_reenter_project_after_deleting_all_products(sales, monkeypatch, imported):
+    actor = sales.actor
+    actor.permissions.append("mes:work_order:manage")
+    actor.permission_scopes["mes:work_order:manage"] = "organization"
+    monkeypatch.setattr(production_module, "get_session_context", sales.sessions)
+
+    async def no_drawings(*args):
+        pass
+
+    monkeypatch.setattr(production_module, "bind_product_drawings", no_drawings)
+    body = ProductionOrderCreate(
+        org_id=actor.org_id, production_order_no="PO-REENTER", project_name="试制",
+        products=[WorkOrderCreate(work_order_no="PO-REENTER-001", product_item_id=sales.item_id,
+            planned_quantity=5, publish=False)],
+    )
+    production = module.production
+    old = run(production.create_production_order(body, actor))
+    old_project_id = UUID(old["id"])
+    old_work_id = UUID(old["work_order_ids"][0])
+    with Session(sales.engine) as session:
+        old_work = session.get(MesWorkOrder, old_work_id)
+        old_work.status_code = "cancelled"
+        session.commit()
+    with pytest.raises(AppException, match="相同项目编号"):
+        run(production.create_production_order(body, actor))
+
+    with Session(sales.engine) as session:
+        old_work = session.get(MesWorkOrder, old_work_id)
+        old_work.deleted_at, old_work.deleted_by = utc_now(), actor.user_id
+        session.commit()
+        assert session.get(MesProductionOrder, old_project_id).deleted_at is None
+        if imported:
+            session.add(MesExternalImportRow(
+                org_id=actor.org_id, source_system_key="gendanbao", record_type_key="production_order",
+                source_record_no="PO-REENTER", source_file_name="fixture.xlsx", source_file_sha256="0" * 64,
+                source_sheet_name="工单", source_row_no=2, source_row_sha256="1" * 64,
+                source_values_snapshot={}, production_order_id=old_project_id, created_by=actor.user_id,
+            ))
+            session.commit()
+    if imported:
+        with pytest.raises(AppException, match="相同项目编号"):
+            run(production.create_production_order(body, actor))
+        with Session(sales.engine) as session:
+            assert session.get(MesProductionOrder, old_project_id).deleted_at is None
+        return
+
+    with pytest.raises(AppException, match="物料不存在"):
+        invalid = body.model_copy(update={"products": [body.products[0].model_copy(update={"product_item_id": uuid4()})]})
+        run(production.create_production_order(invalid, actor))
+    with Session(sales.engine) as session:
+        assert session.get(MesProductionOrder, old_project_id).deleted_at is None
+
+    new = run(production.create_production_order(body, actor))
+    assert new["id"] != old["id"] and new["work_order_ids"] != old["work_order_ids"]
+    with Session(sales.engine) as session:
+        old_project = session.get(MesProductionOrder, old_project_id)
+        assert old_project.deleted_at and old_project.deleted_by == actor.user_id
+        assert session.get(MesWorkOrder, old_work_id).production_order_id == old_project_id
+        new_project = session.get(MesProductionOrder, UUID(new["id"]))
+        assert new_project.deleted_at is None and new_project.production_order_no == "PO-REENTER"
+        assert session.get(MesWorkOrder, UUID(new["work_order_ids"][0])).work_order_no == "PO-REENTER-001"
 
 
 def adopted_route(sales, quote, operations):
@@ -1000,6 +1123,60 @@ def test_auto_product_rows_roll_back_when_production_creation_fails(sales, monke
         from sqlalchemy import text
         assert session.execute(text("select count(*) from md_item")).scalar_one() == 1  # only original fixture item
         assert session.scalar(select(func.count()).select_from(MesSalesProduction)) == 0
+
+
+def test_manual_production_creates_reuses_and_rolls_back_new_items(sales, monkeypatch):
+    from app.modules.mes import production_items
+    from sqlalchemy import text
+
+    actor = sales.actor
+    actor.permissions.append("inventory_product:create")
+
+    @asynccontextmanager
+    async def sessions():
+        async with sales.sessions() as session:
+            session.exec = session.execute
+            yield session
+
+    async def units(*args):
+        return {"md_unit": [{"item_code": "piece"}]}
+
+    async def ensure(session, **kwargs):
+        item = await module.ensure_active_item(session, **kwargs)
+        item.specification = kwargs["specification"]
+        return item
+
+    async def no_drawings(*args):
+        pass
+
+    monkeypatch.setattr(production_module, "get_session_context", sessions)
+    monkeypatch.setattr(production_module, "bind_product_drawings", no_drawings)
+    monkeypatch.setattr(production_items.dictionaries, "options_in_session", units)
+    monkeypatch.setattr(production_items, "ensure_active_item", ensure)
+    draft = dict(item_no="NEW-01", item_name="定位板", unit_code="piece", specification="A")
+    def order(number, work_numbers, item=draft):
+        return ProductionOrderCreate(org_id=actor.org_id, production_order_no=number, project_name="试制",
+            products=[WorkOrderCreate(work_order_no=no, new_product=item, planned_quantity=2, publish=False)
+                for no in work_numbers])
+
+    result = run(production_module.service.create_production_order(order("MANUAL-1", ["W-1", "W-2"]), actor))
+    assert len(sales.created_items) == 1
+    with Session(sales.engine) as session:
+        works = session.scalars(select(MesWorkOrder).where(MesWorkOrder.production_order_id == UUID(result["id"]))).all()
+        assert len(works) == 2 and {work.product_item_id for work in works} == {sales.created_items[0].id}
+    with pytest.raises(AppException, match="工单号"):
+        run(production_module.service.create_production_order(
+            order("MANUAL-2", ["W-1"], dict(draft, item_no="NEW-02", item_name="支架")), actor))
+    with Session(sales.engine) as session:
+        assert session.execute(text("select count(*) from md_item")).scalar_one() == 2
+        assert session.scalar(select(func.count()).select_from(MesProductionOrder)) == 1
+    actor.permissions.remove("inventory_product:create")
+    with pytest.raises(AppException, match="新增物料权限"):
+        run(production_module.service.create_production_order(
+            order("MANUAL-3", ["W-3"], dict(draft, item_no="NEW-03", item_name="轴套")), actor))
+    with pytest.raises(AppException, match="计量单位"):
+        run(production_module.service.create_production_order(
+            order("MANUAL-4", ["W-4"], dict(draft, item_no="NEW-04", unit_code="unknown")), actor))
 
 
 def test_defaults_keep_confirmed_previous_product_and_reject_ambiguous_item_numbers(sales):

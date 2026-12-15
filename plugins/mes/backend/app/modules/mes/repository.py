@@ -26,6 +26,7 @@ from .models import (
 )
 from .schemas import MesWorkOrderListQuery, ProductionReportListQuery, ProductionTaskListQuery
 from .order_status import ORDER_STATUS_LABELS
+from .external_import_models import MesExternalImportRow
 from .schedule_models import MesOperationProductionPhase, MesSchedulePlan, MesSchedulePlanOperation, MesSchedulePlanSegment, MesWorkOrderFirstArticle
 from .workforce_models import MesPersonProcess, MesProductionPerson
 
@@ -288,6 +289,24 @@ class MesRepository:
         statement = select(MesProductionOrder).where(MesProductionOrder.id == project_id, *_org_conditions(MesProductionOrder, user, permission))
         if for_update: statement = statement.with_for_update()
         return (await session.exec(statement)).scalars().first()
+
+    async def active_project_by_number(self, session, org_id, production_order_no):
+        statement = select(MesProductionOrder).where(
+            MesProductionOrder.org_id == org_id,
+            MesProductionOrder.production_order_no == production_order_no,
+            MesProductionOrder.deleted_at.is_(None),
+        ).with_for_update()
+        return (await session.execute(statement)).scalar_one_or_none()
+
+    async def project_has_only_deleted_products(self, session, project_id):
+        products = select(MesWorkOrder.id).where(MesWorkOrder.production_order_id == project_id)
+        imported = select(MesExternalImportRow.id).where(MesExternalImportRow.production_order_id == project_id)
+        statement = select(and_(
+            exists(products),
+            ~exists(products.where(MesWorkOrder.deleted_at.is_(None))),
+            ~exists(imported),
+        ))
+        return (await session.execute(statement)).scalar_one()
 
     async def list_projects(self, session, query, user):
         business_status = query.status_code in ORDER_STATUS_LABELS

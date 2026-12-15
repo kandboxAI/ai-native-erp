@@ -91,6 +91,20 @@ class WorkOrderOperationCreate(BaseModel):
         return value.strip()
 
 
+class NewProductionItem(BaseModel):
+    item_no: str = Field(min_length=1, max_length=64)
+    item_name: str = Field(min_length=1, max_length=128)
+    unit_code: str = Field(min_length=1, max_length=64)
+    specification: str | None = Field(default=None, max_length=128)
+
+    @field_validator("item_no", "item_name", "unit_code")
+    @classmethod
+    def strip_item_fields(cls, value):
+        if not value.strip():
+            raise ValueError("货品编码、名称和计量单位不能为空")
+        return value.strip()
+
+
 class WorkOrderCreate(BaseModel):
     material_name_snapshot: str | None = Field(default=None, max_length=256)
     heat_treatment_snapshot: str | None = Field(default=None, max_length=256)
@@ -103,7 +117,8 @@ class WorkOrderCreate(BaseModel):
     processing_type_code: Literal["in_house", "outsourced", "purchased"] = "in_house"
     org_id: UUID | None = None
     work_order_no: str = Field(min_length=1, max_length=64)
-    product_item_id: UUID
+    product_item_id: UUID | None = None
+    new_product: NewProductionItem | None = None
     planned_quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=3)
     priority_code: str = Field(default="normal", min_length=1, max_length=64)
     due_at: datetime | None = None
@@ -131,6 +146,8 @@ class WorkOrderCreate(BaseModel):
 
     @model_validator(mode="after")
     def unique_operations(self):
+        if (self.product_item_id is None) == (self.new_product is None):
+            raise ValueError("请选择已有货品或填写新货品资料")
         if self.drawing_attachment_ids:
             if len(set(self.drawing_attachment_ids)) != len(self.drawing_attachment_ids):
                 raise ValueError("图纸文件不能重复提交")
@@ -148,6 +165,8 @@ class WorkOrderCreate(BaseModel):
 
 
 class WorkOrderUpdate(WorkOrderCreate):
+    product_item_id: UUID
+    new_product: None = None
     version_no: int = Field(ge=1)
     publish: bool = False
     refresh_equipment_requirements: bool = False
@@ -165,7 +184,7 @@ class ProjectOrderVersion(BaseModel):
 
 class ProjectPlaceOrder(BaseModel):
     version_no: int = Field(ge=1)
-    orders: list[ProjectOrderVersion] = Field(min_length=1, max_length=1000)
+    orders: list[ProjectOrderVersion] = Field(min_length=1)
 
     @model_validator(mode="after")
     def unique_orders(self):
@@ -182,7 +201,7 @@ class ProductionOrderCreate(BaseModel):
     customer_no: str | None = Field(default=None, max_length=64)
     customer_name: str | None = Field(default=None, max_length=128)
     note: str | None = Field(default=None, max_length=4000)
-    products: list[WorkOrderCreate] = Field(min_length=1, max_length=100)
+    products: list[WorkOrderCreate] = Field(min_length=1)
 
     @field_validator("production_order_no", "project_name")
     @classmethod
@@ -201,7 +220,7 @@ class ProductionOrderCreate(BaseModel):
 
 class ProductionOrderUpdate(ProductionOrderCreate):
     version_no: int = Field(ge=1)
-    products: list[WorkOrderCreate] = Field(default_factory=list, max_length=100)
+    products: list[WorkOrderCreate] = Field(default_factory=list)
 
 
 class ProductionReportBody(ProductionActionBody):

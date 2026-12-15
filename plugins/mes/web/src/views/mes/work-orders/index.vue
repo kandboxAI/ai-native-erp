@@ -686,7 +686,7 @@ watch(() => route.query.production_order_id, search);
               type="primary"
               :disabled="!!busyId"
               @click="projectCommand('edit', row)"
-              >资料 / 追加产品</el-button
+              >{{ hasPerms("mes:work_order:create") ? "资料 / 追加产品" : "项目资料" }}</el-button
             ><el-button
               v-if="hasPerms('mes:work_order:create')"
               link

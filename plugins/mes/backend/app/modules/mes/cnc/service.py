@@ -4,9 +4,10 @@ import asyncio
 import hashlib
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
+from pydantic import ValidationError
 
 from app.auth.scope_filters import resolve_write_org_id
 from app.core.exceptions import AppException
@@ -14,6 +15,7 @@ from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from app.framework.files.storage import get_storage
 from app.modules.file.service import register_file_access, register_file_scene, service as files
+from ..archive_service import archive_service
 from .artifacts import artifact_path, ocr_artifact_names
 from .config import settings
 from ..drawing_formats import MAX_DRAWING_BYTES, analysis_kind, content_type, upload_limit, validate_content
@@ -25,7 +27,7 @@ from .observability import event, error_metadata
 from .pricing import calculate_quote, IncompleteQuote
 from .process_catalog import process_catalog
 from .repository import repository as repo, LIST, MANAGE, ANALYZE, APPROVE, RULES
-from .rules import apply_rules, apply_stock_rule, preserve_sources, same_value, model_dimensions
+from .rules import RuleConfig, archive_rules, apply_rules, apply_stock_rule, preserve_sources, same_value, model_dimensions
 from .schemas import Specs, Operation, AnalysisRequest
 from .weight import estimate_weight
 from ..process_matching import matching_catalog, analysis_matches,canonical_operations, validate_rule_bindings, archive_category
@@ -43,6 +45,30 @@ register_file_scene(
 def check_version(part, version):
     if part.version_no != version:
         raise AppException("数据已更新，请重新加载后修改", 409)
+
+
+def linked_review_operation(analysis, key, operations):
+    link = analysis.get("process_review_bindings", {}).get(key) or {}
+    return next((
+        operation for operation in operations
+        if operation.process_id and str(operation.id) == link.get("operation_id")
+        and str(operation.process_id) == link.get("process_id")
+    ), None)
+
+
+def review_work_content(analysis, key):
+    group, index = key.split(":")
+    ai = analysis.get("ai", {})
+    fields = {"requirement": "uncovered_requirements", "archive": "process_archive_issues"}
+    entries = ai.get(fields[group]) or []
+    if int(index) >= len(entries):
+        raise AppException("待确认工序已变化，请重新加载报价", 409)
+    item = entries[int(index)]
+    if group == "requirement" and isinstance(item, str):
+        return item[:1000]
+    if group == "archive" and isinstance(item, dict):
+        return (item.get("work_content") or item.get("operation_name") or "")[:1000]
+    raise AppException("待确认工序已变化，请重新加载报价", 409)
 
 
 def specs_data(part):
@@ -325,44 +351,151 @@ class CncService:
         async with get_session_context() as session:
             part = await repo.part(session, identifier, user, MANAGE, lock=True)
             check_version(part, body.version_no)
-            old = specs_data(part)
-            edited = body.specs.model_dump(mode="json")
-            if edited["material"] != old["material"] and edited.get("material_rule_no") == old.get(
-                "material_rule_no"
-            ):
-                edited["material_rule_no"] = None
-                for key in ("density", "material_price"):
-                    if key in old.get("parameter_sources", {}) and same_value(edited.get(key), old.get(key)):
-                        edited[key] = None
-                if edited["material_price"] is None:
-                    edited["material_price_unit_code"] = "kg"
-            specs = preserve_sources(
-                old, edited, basis_fields=("material", "material_rule_no", "material_price_unit_code")
-            )
-            previous = {str(row.id): operation_data(row) for row in await repo.operations(session, part.id)}
-            operations = [
-                preserve_sources(
-                    previous.get(item.id, {}),
-                    item.model_dump(mode="json"),
-                    basis_fields=(
-                        "name",
-                        "process_id",
-                        "machine",
-                        "process_type_code",
-                        "pricing_mode_code",
-                        "quote_rule_no",
-                    ),
-                )
-                for item in body.operations
-            ]
-            operations=canonical_operations(operations,await matching_catalog(session,part.org_id,user,MANAGE,lock=True),strict=True)
-            part.name, part.quantity = body.name.strip(), body.quantity
-            if not part.name:
-                raise AppException("零件名称不能为空", 422)
-            await repo.save_inputs(session, part, specs, operations, user)
-            part.version_no += 1
+            await self._save_part_inputs(session, part, body, user)
             await session.commit()
             return await self.part_data(session, part)
+
+    async def _save_part_inputs(self, session, part, body, user):
+        old = specs_data(part)
+        edited = body.specs.model_dump(mode="json")
+        if edited["material"] != old["material"] and edited.get("material_rule_no") == old.get(
+            "material_rule_no"
+        ):
+            edited["material_rule_no"] = None
+            for key in ("density", "material_price"):
+                if key in old.get("parameter_sources", {}) and same_value(edited.get(key), old.get(key)):
+                    edited[key] = None
+            if edited["material_price"] is None:
+                edited["material_price_unit_code"] = "kg"
+        specs = preserve_sources(
+            old, edited, basis_fields=("material", "material_rule_no", "material_price_unit_code")
+        )
+        previous = {str(row.id): operation_data(row) for row in await repo.operations(session, part.id)}
+        operations = [
+            preserve_sources(
+                previous.get(item.id, {}),
+                item.model_dump(mode="json"),
+                basis_fields=(
+                    "name",
+                    "process_id",
+                    "machine",
+                    "process_type_code",
+                    "pricing_mode_code",
+                    "quote_rule_no",
+                ),
+            )
+            for item in body.operations
+        ]
+        operations=canonical_operations(operations,await matching_catalog(session,part.org_id,user,MANAGE,lock=True),strict=True)
+        part.name, part.quantity = body.name.strip(), body.quantity
+        if not part.name:
+            raise AppException("零件名称不能为空", 422)
+        saved_ids = await repo.save_inputs(session, part, specs, operations, user)
+        part.version_no += 1
+        return saved_ids
+
+    async def create_process_and_bind(self, identifier, body, user):
+        async with get_session_context() as session:
+            part = await repo.part(session, identifier, user, MANAGE, lock=True)
+            check_version(part, body.part.version_no)
+            if await repo.active(session, part.id):
+                raise AppException("请等待当前解析完成后再建档", 409)
+
+            operations = list(body.part.operations)
+            if body.review_key:
+                if linked_review_operation(part.analysis, body.review_key, operations):
+                    raise AppException("此加工要求已绑定工艺，请刷新后查看", 409)
+                note = review_work_content(part.analysis, body.review_key)
+                if len(operations) >= 100:
+                    raise AppException("报价工序已达上限，请先整理当前工序", 422)
+                existing_index = None
+            else:
+                existing_index = next((i for i, row in enumerate(operations) if row.id == body.operation_id), None)
+                if existing_index is None:
+                    raise AppException("待绑定工序已变化，请重新加载报价", 409)
+                note = operations[existing_index].note
+
+            rule_set, config = await repo.rules(session, user, RULES, lock=True, org_id=part.org_id)
+            catalogue = await matching_catalog(session, part.org_id, user, MANAGE, lock=True)
+            if existing_index is not None and any(
+                item["id"] == operations[existing_index].process_id for item in catalogue
+            ):
+                raise AppException("该工序已绑定可用档案，请直接编辑工序", 409)
+
+            external = body.pricing.mode == "external"
+            process = await archive_service.save_in_session(session, "processes", dict(
+                org_id=part.org_id,
+                record_no=body.record_no,
+                record_name=body.record_name,
+                description=body.description,
+                processing_type_code="outsourced" if external else "in_house",
+                execution_kind_code=body.execution_kind_code,
+                is_equipment_required=body.execution_kind_code in {"machine", "machine_inspection"},
+                is_quality_required=body.is_quality_required,
+            ), user)
+
+            catalogue = await matching_catalog(session, part.org_id, user, RULES)
+            archive = next((item for item in catalogue if item["id"] == process.id), None)
+            if archive is None:
+                raise AppException("新工艺不在当前账号的报价规则维护范围内", 403)
+            initial = archive_rules([archive])
+            entry = dict(id=body.operation_id or str(uuid4()), name=process.process_name,
+                process_id=process.id, process_no_snapshot=process.process_no, note=note,
+                pricing_mode_code=body.pricing.mode)
+            if external:
+                category = "external_processes"
+                pricing = body.pricing
+                by_area = pricing.price_unit_code == "m2"
+                rule = initial.external_processes[0].model_copy(update=dict(
+                    price_unit_code=pricing.price_unit_code, minimum_unit=pricing.minimum_unit,
+                    weight_basis_code=pricing.weight_basis_code,
+                    rate_per_m2=pricing.rate if by_area else None,
+                    rate_per_kg=None if by_area else pricing.rate,
+                ))
+                entry.update(external_rate=pricing.rate, external_price_unit_code=pricing.price_unit_code,
+                    external_minimum_unit=pricing.minimum_unit, external_weight_basis_code=pricing.weight_basis_code)
+            else:
+                category = "processes"
+                pricing = body.pricing
+                rule = initial.processes[0].model_copy(update=dict(
+                    hourly_rate=pricing.hourly_rate, unit_hours=pricing.unit_hours
+                ))
+                entry.update(process_type_code=rule.process_type_code,
+                    hourly_rate=rule.hourly_rate, unit_hours=rule.unit_hours)
+
+            current_rules = getattr(config, category)
+            try:
+                RuleConfig.model_validate({
+                    **config.model_dump(), category: [*current_rules, rule],
+                })
+            except ValidationError as error:
+                raise AppException("报价规则无法追加，请检查规则数量或工艺绑定", 422) from error
+            repo.append_rule(session, rule_set, category, rule, len(current_rules), user)
+            rule_set.version_no += 1
+
+            operation = Operation(**entry, quote_rule_no=rule.id)
+            if existing_index is None:
+                operations.append(operation)
+            else:
+                operations[existing_index] = operation
+            part_edit = body.part.model_copy(update=dict(
+                operations=operations,
+                specs=body.part.specs.model_copy(update={"is_requirements_confirmed": False}),
+            ))
+            saved_ids = await self._save_part_inputs(session, part, part_edit, user)
+            operation_id = saved_ids[operation.id]
+            links = dict(part.analysis.get("process_review_bindings", {}))
+            link = {"operation_id": operation_id, "process_id": str(process.id)}
+            if body.review_key:
+                links[body.review_key] = link
+            elif body.operation_id:
+                for key, previous in links.items():
+                    if previous["operation_id"] == body.operation_id:
+                        links[key] = link
+            if links:
+                part.analysis = {**part.analysis, "process_review_bindings": links}
+            await session.commit()
+            return {"part": await self.part_data(session, part), "operation_id": operation_id}
 
     async def delete_or_restore(self, identifier, user, *, version=None, restore=False):
         async with get_session_context() as session:
@@ -527,22 +660,33 @@ class CncService:
         catalogue = await matching_catalog(session, part.org_id, user, MANAGE, lock=True)
         canonical_operations([op.model_dump(mode="json") for op in operations], catalogue, require_selected=True)
         geometry = part.analysis.get("geometry") or {}
+        preview_only = geometry.get("preview_only") is True
+        verified_geometry = {} if preview_only else geometry
+        net_volume = verified_geometry.get("volume_mm3")
         result = calculate_quote(
             specs,
             operations,
             part.quantity,
-            net_volume_mm3=geometry.get("volume_mm3"),
-            surface_area_mm2=geometry.get("area_mm2"),
+            net_volume_mm3=net_volume,
+            surface_area_mm2=verified_geometry.get("area_mm2"),
         )
         result["weight_estimate"] = estimate_weight(specs, part.quantity, geometry)
-        uncovered = list(part.analysis.get("ai", {}).get("uncovered_requirements", []))
+        uncovered = [
+            item for index, item in enumerate(part.analysis.get("ai", {}).get("uncovered_requirements", []))
+            if not linked_review_operation(part.analysis, f"requirement:{index}", operations)
+        ]
         if uncovered:
             result.update(
                 is_reference=True,
                 uncovered_requirements=uncovered,
                 warnings=[f"{item}；该要求未自动计入，请报价人员核对并调整。" for item in uncovered],
             )
-        if geometry and specs.stock_length * specs.stock_width * specs.stock_height < geometry["volume_mm3"]:
+        if preview_only:
+            result["is_reference"] = True
+            result.setdefault("warnings", []).append(
+                "三维模型仅供预览。本参考报价依据图纸及填写的毛坯、材料和工序参数，未使用模型净体积或表面积。"
+            )
+        if net_volume is not None and specs.stock_length * specs.stock_width * specs.stock_height < net_volume:
             raise IncompleteQuote(["毛坯体积小于 CAD 净体积，请核实毛坯尺寸"])
         originals = {row.id: row for row in await files.list_for_business(session, SCENE, [part.id])}
         bindings = await repo.files(session, part.id)
@@ -626,6 +770,22 @@ class CncService:
                 await session.commit()
             if job.status_code in {"queued", "running"}:
                 raise AppException("任务仍在等待或处理中，请稍后查看", 409)
+            return {"status_code": job.status_code}
+
+    async def cancel(self, identifier, user):
+        async with get_session_context() as session:
+            job = await repo.job(session, identifier)
+            if job is None:
+                raise AppException("任务不存在", 404)
+            # 与报价写回保持相同的加锁顺序。
+            await repo.part(session, job.part_id, user, ANALYZE, lock=True)
+            await repo.part(session, job.part_id, user, MANAGE)
+            job = await repo.job(session, identifier, lock=True)
+            if job.status_code in {"queued", "running"}:
+                job.status_code, job.stage = "cancelled", "报价已终止，可重新生成"
+                job.error, job.lease_expires_at = None, None
+                job.updated_at, job.updated_by = utc_now(), user.user_id
+                await session.commit()
             return {"status_code": job.status_code}
 
     async def ocr_export(self, identifier, user):

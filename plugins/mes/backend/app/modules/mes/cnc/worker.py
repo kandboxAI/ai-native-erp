@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 import httpx
 
 from app.auth.plugin_repository import repository as tenants
@@ -20,6 +21,7 @@ from app.framework.files.storage import get_storage
 from app.modules.file.service import service as files
 from ..drawing_formats import upload_limit
 from .ai import extract_requirements
+from .cancellation import AnalysisCancelled, run_process, stop_event
 from .config import ROOT, settings
 from .drafts import apply_draft
 from .material_ai import select_material
@@ -31,7 +33,7 @@ from .pricing import IncompleteQuote
 from .repository import repository as repo, LIST, MANAGE, ANALYZE
 from .rules import apply_rules, apply_stock_rule
 from .service import service, specs_data, operation_data, SCENE
-from ..process_matching import matching_catalog, analysis_matches,canonical_operations
+from ..process_matching import analysis_matches, canonical_operations, matching_catalog, validate_rule_bindings
 
 
 async def current_actor(job, schema):
@@ -49,7 +51,7 @@ async def current_actor(job, schema):
 
 def parse_local(manifest_path, output):
     with (output / "parser.log").open("w", encoding="utf-8") as log:
-        subprocess.run(
+        run_process(
             [sys.executable, "-m", "app.modules.mes.cnc.analysis", str(manifest_path)],
             cwd=ROOT,
             stdout=log,
@@ -67,6 +69,39 @@ async def mark(identifier, stage, status="running", error=None):
         if job and job.status_code == "running":
             job.stage, job.status_code, job.error, job.updated_at = stage, status, error, utc_now()
             await session.commit()
+
+
+async def run_cancellable(job_id, function, *args, **kwargs):
+    """定期核对数据库状态，跨进程传递停止信号。"""
+    async with get_session_context() as session:
+        current = await repo.job(session, job_id)
+        if current is None or current.status_code != "running":
+            raise AnalysisCancelled()
+    signal = Event()
+
+    async def invoke():
+        token = stop_event.set(signal)
+        try:
+            return await asyncio.to_thread(function, *args, **kwargs)
+        finally:
+            stop_event.reset(token)
+
+    task = asyncio.create_task(invoke())
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=2)
+            if done:
+                break
+            async with get_session_context() as session:
+                current = await repo.job(session, job_id)
+                if current is None or current.status_code != "running":
+                    raise AnalysisCancelled()
+        return await task
+    finally:
+        if not task.done():
+            signal.set()
+            # 线程中的在途 HTTP 请求可能仍需等待超时，收集其最终异常。
+            task.add_done_callback(lambda finished: None if finished.cancelled() else finished.exception())
 
 
 async def run_pending():
@@ -102,11 +137,8 @@ async def run_pending():
                 async with get_session_context() as session:
                     part = await repo.part(session, job.part_id, user, ANALYZE)
                     input_version, quantity, input_specs = part.version_no, part.quantity, specs_data(part)
-                    record, rules = await repo.rules(session, user, ANALYZE, org_id=part.org_id)
-                    catalogue=await matching_catalog(session,part.org_id,user,ANALYZE) if job.is_use_ai else []
-                    if job.is_use_ai:
-                        from ..process_matching import validate_rule_bindings
-                        validate_rule_bindings(rules, catalogue)
+                    org_id = part.org_id
+                    record, rules = await repo.rules(session, user, ANALYZE, org_id=org_id)
                     originals = {
                         row.id: row for row in await files.list_for_business(session, SCENE, [part.id])
                     }
@@ -142,12 +174,12 @@ async def run_pending():
                 records = manifest["files"]
                 if any(is_native(item["name"]) for item in records):
                     await mark(job.id, "核对原生模型与配套 STEP")
-                required_geometry = await asyncio.to_thread(prepare_inputs, records, config)
+                required_geometry = await run_cancellable(job.id, prepare_inputs, records, config)
                 manifest_path = output / "manifest.json"
                 manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
                 await mark(job.id, "解析图纸与模型几何")
                 try:
-                    result = await asyncio.to_thread(parse_local, manifest_path, output)
+                    result = await run_cancellable(job.id, parse_local, manifest_path, output)
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                     if any(row.get("input_kind") == "mesh" for row in records):
                         raise ConversionError("网格解析失败，请检查单位、封闭性、法向和面数") from error
@@ -168,7 +200,7 @@ async def run_pending():
                 if job.is_use_ocr:
                     await mark(job.id, "解析完整文档、版面与 Markdown")
                     try:
-                        result["ocr"] = await asyncio.to_thread(cloud_ocr, result, output, manifest["files"])
+                        result["ocr"] = await run_cancellable(job.id, cloud_ocr, result, output, manifest["files"])
                         result["ocr"]["status"] = "completed"
                         result["warnings"].extend(result["ocr"].get("warnings", []))
                     except (ValueError, KeyError, OSError, httpx.HTTPError) as error:
@@ -178,7 +210,13 @@ async def run_pending():
                             status="partial" if ocr.get("processed_pages") else "failed",
                             error="文档解析未完成，请核对后重试",
                         )
-                if job.is_use_ai:
+                preview_only = (result.get("geometry") or {}).get("preview_only") is True
+                plan_with_ai = job.is_use_ai and bool(result["documents"] or not preview_only)
+                if plan_with_ai:
+                    async with get_session_context() as session:
+                        catalogue = await matching_catalog(session, org_id, user, ANALYZE)
+                    validate_rule_bindings(rules, catalogue)
+                    ai_input = {**result, "geometry": None} if preview_only else result
                     await mark(job.id, "提取制造要求并估算整件工艺")
                     process_rules = [
                         {**item.model_dump(mode="json"), "pricing_mode_code": mode}
@@ -196,9 +234,10 @@ async def run_pending():
                             for key, value in input_specs.items()
                             if key in {"material", "stock_length", "stock_width", "stock_height"}
                         }
-                        result["ai"] = await asyncio.to_thread(
+                        result["ai"] = await run_cancellable(
+                            job.id,
                             extract_requirements,
-                            result,
+                            ai_input,
                             output,
                             quantity=quantity,
                             process_rules=process_rules,
@@ -209,14 +248,14 @@ async def run_pending():
                     except (ValueError, KeyError, OSError, httpx.HTTPError) as error:
                         event("ai.failed", level="ERROR", **error_metadata(error))
                         result["ai"] = {"status": "failed", "error": "工艺分析未完成，请核对后重试"}
-                if job.is_use_ai and rules.is_auto_apply and not input_specs.get("material_rule_no"):
+                if plan_with_ai and rules.is_auto_apply and not input_specs.get("material_rule_no"):
                     candidate, _, _ = apply_draft(input_specs, [], result, str(job.id), quantity)
                     candidate, _ = apply_stock_rule(candidate, result, record.version_no)
                     if candidate.get("density") is None or candidate.get("material_price") is None:
                         await mark(job.id, "AI 选择材料参考规则")
                         try:
-                            result["material_selection"] = await asyncio.to_thread(
-                                select_material, candidate, rules, record.version_no
+                            result["material_selection"] = await run_cancellable(
+                                job.id, select_material, candidate, rules, record.version_no
                             )
                         except (ValueError, KeyError, httpx.HTTPError) as error:
                             event("ai.material_failed", level="ERROR", **error_metadata(error))
@@ -235,9 +274,9 @@ async def run_pending():
                         return
                     specs = specs_data(part)
                     operations = [operation_data(row) for row in await repo.operations(session, part.id)]
-                    if job.is_use_ai:
+                    if plan_with_ai:
                         catalogue = await matching_catalog(session, part.org_id, user, ANALYZE,lock=True)
-                    if job.is_use_ai and result.get("ai", {}).get("operations"):
+                    if plan_with_ai and result.get("ai", {}).get("operations"):
                         matches = analysis_matches(result["ai"]["operations"], catalogue)
                         result["process_archive_matches"] = matches
                         if matches["pending_count"]:
@@ -247,13 +286,13 @@ async def run_pending():
                             "解析期间核价输入已修改；本次建议未自动填表，请复核后采用。"
                         )
                     else:
-                        if job.is_use_ai:
+                        if plan_with_ai:
                             specs, operations, result["draft"] = apply_draft(
                                 specs, operations, result, str(job.id), quantity
                             )
                             operations=canonical_operations(operations,catalogue,strict=True)
                         record, rules = await repo.rules(session, user, ANALYZE, org_id=part.org_id)
-                        if job.is_use_ai:
+                        if plan_with_ai:
                             validate_rule_bindings(rules, catalogue)
                         if rules.is_auto_apply:
                             specs, operations, result["rules"] = apply_rules(
@@ -285,14 +324,22 @@ async def run_pending():
                                 "missing": error.missing,
                                 "version_no": part.version_no,
                             }
-                    elif job.is_use_ai:
+                    elif plan_with_ai:
                         result["pricing"] = {
                             "status": "incomplete",
                             "version_no": part.version_no,
                             "missing": ["本次工艺与估时尚未完整采用，请复核识别结果后再核价"],
                         }
-                    part.analysis = dict(result)
-                    if job.is_use_ai and result.get("ai", {}).get("planning_status") not in ("completed", "partial"):
+                    if preview_only and not plan_with_ai:
+                        if job.is_use_ai:
+                            result["pricing"] = {
+                                "status": "incomplete",
+                                "version_no": part.version_no,
+                                "missing": ["请依据图纸填写毛坯尺寸、材料及工序后核算参考报价"],
+                            }
+                        current.status_code, current.stage = "completed", "三维预览已生成，请核对图纸并补充计价条件"
+                        current.error = None
+                    elif plan_with_ai and result.get("ai", {}).get("planning_status") not in ("completed", "partial"):
                         current.status_code = "failed"
                         current.stage = "工艺规划未完成，请重新分析"
                         current.error = "未生成全部选用正式工艺的路线，请检查工艺档案及报价规则后重新分析"
@@ -301,11 +348,14 @@ async def run_pending():
                         current.error = None
                     else:
                         current.status_code, current.stage = "completed", "解析完成，请复核图纸与工艺"
+                    part.analysis = dict(result)
                     current.updated_at = utc_now()
                     await session.commit()
                 (output / "analysis.json").write_text(
                     json.dumps(result, ensure_ascii=False), encoding="utf-8"
                 )
+        except AnalysisCancelled:
+            event("analysis.cancelled")
         except ConversionError as error:
             await mark(job.id, str(error), "failed", str(error))
         except Exception as error:

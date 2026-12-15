@@ -6,7 +6,8 @@ import pytest
 from openpyxl import load_workbook
 
 from app.core.exceptions import AppException
-from app.modules.mes.quotation_imports import HEADERS, MAX_BYTES, SHEET, import_template, inspect_import
+from app.modules.mes.quotation_imports import HEADERS, SHEET, import_template, inspect_import
+from app.modules.mes.xlsx_import import MAX_BYTES
 
 
 def filled(rows, mutate=None):
