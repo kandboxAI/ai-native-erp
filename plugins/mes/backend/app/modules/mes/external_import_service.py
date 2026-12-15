@@ -192,11 +192,12 @@ class ExternalImportService:
                 processing_type_code=PROCESSING_TYPES[text(values["货品类型"])], status_code=status,
                 priority_code="urgent" if text(values.get("优先级")) == "紧急" else "normal",
                 due_at=timestamp(values.get("交期")), released_at=timestamp(values.get("下单时间")),
+                product_note=text(values.get("货品备注")) or None,
                 material_name_snapshot=text(values.get("货品材料")) or None,
                 heat_treatment_snapshot=text(values.get("热处理")) or None, surface_treatment_snapshot=text(values.get("表面处理")) or None,
                 process_requirement_snapshot=text(values.get("工艺要求")) or None, outsourced_due_at=timestamp(values.get("外协交期")),
                 process_template_id=template_pair[0].id if matching else None, process_template_version_snapshot=1 if matching else None,
-                note="\n".join(filter(None, (text(values.get("货品备注")), "跟单宝历史导入；未提供报工数量、执行区间及图纸原件，不生成虚构报工或图纸。"))),
+                note="跟单宝历史导入；未提供报工数量、执行区间及图纸原件，不生成虚构报工或图纸。",
                 created_at=timestamp(values.get("创建时间")) or utc_now(), created_by=user.user_id, updated_by=user.user_id))
             await session.flush()
             for index, (name, state) in enumerate(source_steps, 1):

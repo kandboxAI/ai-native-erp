@@ -42,6 +42,7 @@ test("Excel creation reuses the initial A revision row and preserves an existing
       row_no: 2,
       drawing_no: "NEW",
       description: "新货品",
+      heat_treatment: "调质",
       quantity: 2,
       customer_material: "钢",
       surface_treatment: "",
@@ -57,12 +58,13 @@ test("Excel creation reuses the initial A revision row and preserves an existing
       note: "",
     },
   ];
-  const existing = { ...line("EXISTING"), drawing_revision: "B", weight_kg: 0.125 };
+  const existing = { ...line("EXISTING"), drawing_revision: "B", heat_treatment: "退火", weight_kg: 0.125 };
   const result = mergeExcel([line(), existing], items);
   assert.equal(result.lines.length, 2);
   assert.equal(result.lines[0].drawing_revision, "A");
   assert.equal(result.lines[1].drawing_revision, "B");
   assert.equal(existing.drawing_revision, "B");
+  assert.deepEqual(api.requirements({ lines: result.lines }).lines.map(row => row.heat_treatment), ["调质", "退火"]);
   assert.equal(result.lines[1].weight_kg, 0.125);
   assert.ok(!("weight_kg" in api.requirements({ lines: result.lines }).lines[1]));
 });

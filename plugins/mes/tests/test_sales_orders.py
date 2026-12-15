@@ -404,8 +404,15 @@ def test_two_releases_make_two_real_projects_and_never_overallocate(sales):
 
 
 def test_one_release_with_multiple_goods_is_one_project(sales):
-    command = body(approved(sales)); command.lines.append(body(approved(sales)).lines[0])
+    line = sales.body.lines[0]
+    line.heat_treatment, line.surface_treatment, line.note = "时效", "本色氧化", "逐件包装"
+    command = body(approved(sales))
+    line.heat_treatment, line.surface_treatment, line.note = "", "喷砂", "保护螺纹"
+    command.lines.append(body(approved(sales)).lines[0])
     order = run(service.create(command, sales.actor))
+    expected = {str(row["id"]): (row["heat_treatment_snapshot"], row["surface_treatment_snapshot"],
+        row["product_note_snapshot"]) for row in order["lines"]}
+    assert set(expected.values()) == {("时效", "本色氧化", "逐件包装"), ("", "喷砂", "保护螺纹")}
     order = approve_order(order, sales)
     release = release_body(order, sales)
     release.lines.append(release.lines[0].model_copy(update={"order_line_id": UUID(order["lines"][1]["id"])}))
@@ -413,7 +420,12 @@ def test_one_release_with_multiple_goods_is_one_project(sales):
     assert len(result["productions"]) == 1 and len(result["productions"][0]["lines"]) == 2
     with Session(sales.engine) as session:
         assert session.scalar(select(func.count()).select_from(MesProductionOrder)) == 1
-        assert session.scalar(select(func.count()).select_from(MesWorkOrder)) == 2
+        works = session.scalars(select(MesWorkOrder)).all()
+        assert len(works) == 2
+        for work in works:
+            assert (work.heat_treatment_snapshot or "", work.surface_treatment_snapshot,
+                work.product_note) == expected[str(work.source_sales_order_line_id)]
+            assert work.note and work.note != work.product_note
 
 
 def adopted_route(sales, quote, operations):
@@ -434,6 +446,7 @@ def adopted_route(sales, quote, operations):
 
 
 def test_whole_order_approval_creates_one_draft_batch_and_cannot_duplicate_it(sales):
+    sales.body.lines[0].note = "保护外观面"
     quote = approved(sales)
     adopted_route(sales, quote, [dict(name="CNC 粗加工", unit_hours="0.125")])
     second_quote = approved(sales)
@@ -465,6 +478,7 @@ def test_whole_order_approval_creates_one_draft_batch_and_cannot_duplicate_it(sa
         run(service.approve(order["id"], review, reviewer))
     with Session(sales.engine) as session:
         assert session.scalar(select(func.count()).select_from(MesProductionOrder)) == 1
+        assert session.scalars(select(MesWorkOrder.product_note)).all() == ["保护外观面"] * 2
         assert session.scalar(select(MesWorkOrderOperation.standard_minutes_per_unit)) == Decimal("7.500")
 
 

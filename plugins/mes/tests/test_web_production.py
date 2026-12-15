@@ -61,9 +61,12 @@ def test_creation_uses_shared_item_and_keeps_all_operations(monkeypatch):
     monkeypatch.setattr(repository, "work_order_no_exists", exists)
     monkeypatch.setattr(repository, "add", lambda session, row: added.append(row))
     monkeypatch.setattr(service, "_detail", detail)
-    body = WorkOrderCreate(**payload())
+    body = WorkOrderCreate(**payload(material_name_snapshot="45钢", heat_treatment_snapshot="调质",
+        surface_treatment_snapshot="发黑", product_note="保护螺纹", note="内部说明"))
     asyncio.run(service.create_work_order(body, user))
     order = next(row for row in added if isinstance(row, MesWorkOrder))
+    assert (order.material_name_snapshot, order.heat_treatment_snapshot, order.surface_treatment_snapshot,
+        order.product_note, order.note) == ("45钢", "调质", "发黑", "保护螺纹", "内部说明")
     tasks = [row for row in added if isinstance(row, MesWorkOrderOperation)]
     assert order.org_id == user.org_id and order.work_order_no == "MO-001"
     assert [(task.sequence_no, task.operation_no) for task in tasks] == [(1, "10"), (2, "20")]
@@ -118,6 +121,7 @@ def test_actual_completion_is_not_a_partial_execution_end(monkeypatch, status, f
     async def names(*args): return {}
     async def summaries(*args): return {task.id: SimpleNamespace(started_at=now, finished_at=now)}
     monkeypatch.setattr(service_module, "user_display_names", names)
+    monkeypatch.setattr(repository, "applied_assignments", names)
     monkeypatch.setattr(repository, "execution_summaries", summaries)
     item = asyncio.run(service._task_items(object(), [(task, order)]))[0]
     assert item.actual_started_at == now

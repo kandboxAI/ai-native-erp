@@ -78,6 +78,10 @@ function initial() {
     priority_code: "normal",
     due_at: "",
     note: "",
+    material_name_snapshot: "",
+    heat_treatment_snapshot: "",
+    surface_treatment_snapshot: "",
+    product_note: "",
     source_work_order_id: null as string | null,
     process_template_id: null as string | null,
     process_template_version_snapshot: null as number | null,
@@ -127,6 +131,10 @@ watch(visible, (value) => {
         priority_code: data.priority_code || "normal",
         due_at: data.due_at || "",
         note: data.note || "",
+        material_name_snapshot: data.material_name_snapshot ?? "",
+        heat_treatment_snapshot: data.heat_treatment_snapshot ?? "",
+        surface_treatment_snapshot: data.surface_treatment_snapshot ?? "",
+        product_note: data.product_note ?? "",
         source_work_order_id: data.source_work_order_id || null,
         process_template_id: data.process_template_id || null,
         process_template_version_snapshot:
@@ -225,6 +233,14 @@ async function submit(publish = false) {
       process_template_id: form.process_template_id,
       process_template_version_snapshot: form.process_template_version_snapshot,
       note: form.note,
+      ...(!configurationLocked.value && !operationStep.value
+        ? {
+            material_name_snapshot: form.material_name_snapshot.trim() || null,
+            heat_treatment_snapshot: form.heat_treatment_snapshot.trim() || null,
+            surface_treatment_snapshot: form.surface_treatment_snapshot.trim() || null,
+            product_note: form.product_note.trim() || null,
+          }
+        : {}),
       due_at: form.due_at ? new Date(form.due_at).toISOString() : null,
       operations: operationPayload(form.operations),
     };
@@ -409,7 +425,23 @@ async function submit(publish = false) {
             placeholder="选择交付时间"
         /></el-form-item>
       </div>
-      <el-form-item v-if="!operationStep" label="工单说明"
+      <template v-if="!operationStep">
+        <div class="basic-grid">
+          <el-form-item label="货品材料">
+            <el-input v-model="form.material_name_snapshot" :disabled="configurationLocked" maxlength="256" placeholder="材料名称或牌号" />
+          </el-form-item>
+          <el-form-item label="热处理">
+            <el-input v-model="form.heat_treatment_snapshot" :disabled="configurationLocked" maxlength="256" placeholder="填写热处理要求" />
+          </el-form-item>
+          <el-form-item label="表面处理">
+            <el-input v-model="form.surface_treatment_snapshot" :disabled="configurationLocked" maxlength="500" placeholder="填写表面处理要求" />
+          </el-form-item>
+        </div>
+        <el-form-item label="货品备注（打印到工单卡）">
+          <el-input v-model="form.product_note" :disabled="configurationLocked" type="textarea" :rows="2" maxlength="4000" placeholder="填写本件货品的补充要求" />
+        </el-form-item>
+      </template>
+      <el-form-item v-if="!operationStep" label="工单说明（内部，不打印）"
         ><el-input
           v-model="form.note"
           type="textarea"

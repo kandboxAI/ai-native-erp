@@ -259,7 +259,7 @@ async function uploadDrawings() {
     destroy-on-close
   >
     <p>
-      模板包含图号、描述、数量、客户材料、表面处理和客户备注。同图号更新这些字段并保留版本及附件，未匹配的货品新增。工程人员采用 AI 报价时带入预计净重。
+      模板包含图号、描述、数量、客户材料、表面处理、客户备注和热处理。同图号更新这些字段并保留版本及附件，未匹配的货品新增。工程人员采用 AI 报价时带入预计净重。
     </p>
     <el-alert
       v-if="merge?.error"
@@ -305,6 +305,10 @@ async function uploadDrawings() {
         /><el-table-column
           prop="customer_material"
           label="客户材料"
+          min-width="140"
+        /><el-table-column
+          prop="heat_treatment"
+          label="热处理"
           min-width="140"
         /><el-table-column
           prop="surface_treatment"

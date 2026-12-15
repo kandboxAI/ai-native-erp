@@ -1,4 +1,4 @@
-"""固定六列询价模板及受限解析；只预检，不写库，不执行工作簿公式。"""
+"""询价模板及受限解析；只预检，不写库，不执行工作簿公式。"""
 from io import BytesIO
 from zipfile import ZipFile
 from openpyxl import Workbook, load_workbook
@@ -8,8 +8,9 @@ from pydantic import ValidationError
 from app.core.exceptions import AppException
 from .quotation_schemas import QuotationLineBody
 
-HEADERS = ("图号", "描述", "数量", "客户材料", "表面处理", "客户备注")
-LEGACY_HEADERS = (*HEADERS[:-1], "重量（kg）", HEADERS[-1])
+SIX_HEADERS = ("图号", "描述", "数量", "客户材料", "表面处理", "客户备注")
+LEGACY_HEADERS = (*SIX_HEADERS[:-1], "重量（kg）", SIX_HEADERS[-1])
+HEADERS = (*SIX_HEADERS, "热处理")
 MAX_ROWS = 500
 MAX_BYTES = 5 * 1024 * 1024
 SHEET = "货品清单"
@@ -21,7 +22,7 @@ def import_template():
     sheet.title = SHEET
     sheet.append(HEADERS)
     sheet.freeze_panes = "A2"
-    sheet.auto_filter.ref = "A1:F501"
+    sheet.auto_filter.ref = "A1:G501"
     sheet.sheet_view.showGridLines = True
     edge = Side(style="thin", color="B8C6D8")
     cell_border = Border(left=edge, right=edge, top=edge, bottom=edge)
@@ -37,7 +38,7 @@ def import_template():
             cell.border = cell_border
             cell.alignment = Alignment(wrap_text=True, vertical="center")
             cell.number_format = "0.###" if cell.column == 3 else "@"
-    for key, width in zip("ABCDEF", (28, 36, 16, 24, 36, 42), strict=True):
+    for key, width in zip("ABCDEFG", (28, 36, 16, 24, 36, 42, 32), strict=True):
         sheet.column_dimensions[key].width = width
     validation = DataValidation(type="decimal", operator="greaterThan", formula1="0", allow_blank=True)
     validation.errorTitle = "请核对数量"
@@ -48,7 +49,7 @@ def import_template():
     instructions = book.create_sheet("填写说明")
     for row in [
         ("填写说明", "只导入“货品清单”页，第 1 行列名和顺序不要修改。"),
-        ("必填", "图号、描述、数量、客户材料。表面处理和客户备注可留空。"),
+        ("必填", "图号、描述、数量、客户材料。热处理、表面处理和客户备注可留空。"),
         ("客户备注", "填写客户对本项货品的补充要求，最多 1000 字；与工程内部说明分开保存。"),
         ("数量", "数量大于 0，最多 3 位小数，不超过 1000000。"),
         ("图号", "按文本填写以保留前导零；同一文件不能重复图号，最多 500 项，不填写公式。"),
@@ -84,10 +85,10 @@ def inspect_import(content):
         if SHEET not in book.sheetnames:
             raise AppException("缺少“货品清单”工作表，请使用固定模板", 422)
         sheet = book[SHEET]
-        if sheet.max_column not in (len(HEADERS), len(LEGACY_HEADERS)) or not sheet.max_row or sheet.max_row > MAX_ROWS+1:
-            raise AppException("请使用系统下载的六列模板，最多导入 500 项货品", 422)
+        if sheet.max_column not in (len(HEADERS), len(SIX_HEADERS)) or not sheet.max_row or sheet.max_row > MAX_ROWS+1:
+            raise AppException("请使用系统下载的七列模板，最多导入 500 项货品", 422)
         header = tuple(str(cell.value or "").strip() for cell in next(sheet.iter_rows(min_row=1, max_row=1)))
-        if header not in (HEADERS, LEGACY_HEADERS):
+        if header not in (HEADERS, SIX_HEADERS, LEGACY_HEADERS):
             raise AppException(f"列名或顺序不正确，请按：{'、'.join(HEADERS)}填写", 422)
         items, errors, seen = [], [], set()
         for row_no, cells in enumerate(sheet.iter_rows(min_row=2, max_col=len(header)), 2):
@@ -99,7 +100,8 @@ def inspect_import(content):
                 errors.append(dict(row_no=row_no, message="不支持公式或 Excel 错误值，请粘贴为实际数值/文本"))
                 continue
             values = [cell.value for cell in cells]
-            number, description, quantity, material, treatment, note = values
+            number, description, quantity, material, treatment, note = values[:6]
+            heat = values[6] if header == HEADERS else None
             def text(value):
                 return "" if value is None else str(value).strip()
             key = text(number).casefold()
@@ -112,10 +114,14 @@ def inspect_import(content):
                 continue
             try:
                 value = QuotationLineBody(drawing_no=text(number), quantity=quantity, description=text(description),
-                    customer_material=text(material), surface_treatment=text(treatment), note=text(note))
-                items.append(dict(row_no=row_no, **value.model_dump(mode="json", exclude={"id", "files"})))
+                    customer_material=text(material), surface_treatment=text(treatment), heat_treatment=text(heat), note=text(note))
+                item = value.model_dump(mode="json", exclude={"id", "files"})
+                if header != HEADERS:
+                    item.pop("heat_treatment")  # 老模板没有此列，合并时保留已有要求。
+                items.append(dict(row_no=row_no, **item))
             except ValidationError as error:
-                labels = {"quantity": "数量须大于 0、最多 3 位小数且不超过 1000000", "note": "客户备注最多 1000 字"}
+                labels = {"quantity": "数量须大于 0、最多 3 位小数且不超过 1000000", "note": "客户备注最多 1000 字",
+                    "heat_treatment": "热处理最多 256 字", "surface_treatment": "表面处理最多 500 字"}
                 messages = list(dict.fromkeys(labels.get(str(item["loc"][0]), f"{item['loc'][0]} 内容超长或格式不正确") for item in error.errors()))
                 errors.append(dict(row_no=row_no, message="；".join(messages)))
         if not items and not errors:

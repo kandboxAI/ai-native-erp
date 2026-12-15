@@ -94,7 +94,8 @@ class WorkOrderOperationCreate(BaseModel):
 class WorkOrderCreate(BaseModel):
     material_name_snapshot: str | None = Field(default=None, max_length=256)
     heat_treatment_snapshot: str | None = Field(default=None, max_length=256)
-    surface_treatment_snapshot: str | None = Field(default=None, max_length=256)
+    product_note: str | None = Field(default=None, max_length=4000)
+    surface_treatment_snapshot: str | None = Field(default=None, max_length=500)
     process_requirement_snapshot: str | None = Field(default=None, max_length=4000)
     outsourced_due_at: datetime | None = None
     drawing_attachment_ids: list[UUID] | None = Field(default=None, max_length=2)
@@ -377,6 +378,8 @@ class MesWorkOrderItem(BaseModel):
 
 
 class MesWorkOrderDetail(MesWorkOrderItem):
+    released_at: datetime | None = None
+    product_note: str | None = None
     operations: list[ProductionTaskItem] = Field(default_factory=list)
     note: str | None = None
     events: list[dict] = Field(default_factory=list)

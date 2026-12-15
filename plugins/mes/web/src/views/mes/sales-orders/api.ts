@@ -37,6 +37,9 @@ export type OrderSource = {
   drawing_revision: string;
   description: string;
   material: string;
+  heat_treatment: string;
+  surface_treatment: string;
+  product_note: string;
   quantity: string | number;
   unit_price: string | number;
   unit_name: string;
@@ -54,6 +57,9 @@ export type OrderLine = {
   drawing_revision_snapshot: string;
   description_snapshot: string;
   material_snapshot: string;
+  heat_treatment_snapshot: string | null;
+  surface_treatment_snapshot: string | null;
+  product_note_snapshot: string | null;
   unit_name_snapshot: string;
   quoted_quantity_snapshot: string;
   original_unit_price_snapshot: string;

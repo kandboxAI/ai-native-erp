@@ -63,7 +63,7 @@ class OrderService:
                 "due_at": order.due_at.isoformat() if order.due_at else None, "note": order.note, "version_no": order.version_no,
                 "status_code": order.status_code, "publish": False,
                 "processing_type_code": order.processing_type_code,
-                **{field: getattr(order, field, None) for field in ("material_name_snapshot", "heat_treatment_snapshot", "surface_treatment_snapshot", "process_requirement_snapshot", "outsourced_due_at")},
+                **{field: getattr(order, field, None) for field in ("product_note", "material_name_snapshot", "heat_treatment_snapshot", "surface_treatment_snapshot", "process_requirement_snapshot", "outsourced_due_at")},
                 "source_work_order_id": str(order.source_work_order_id) if order.source_work_order_id else None,
                 "process_template_id": str(order.process_template_id) if order.process_template_id else None,
                 "process_template_version_snapshot": order.process_template_version_snapshot,
@@ -96,9 +96,9 @@ class OrderService:
             editable = order.status_code in {"draft", "released"} and not await repository.history_exists(session, order.id) and not await inventory_service.has_history(session, order.id)
             if body.refresh_equipment_requirements and not editable:
                 raise _conflict("工单已锁定生产配置，不能同步工艺档案的设备要求")
-            manufacturing = ("material_name_snapshot", "heat_treatment_snapshot", "surface_treatment_snapshot", "process_requirement_snapshot", "outsourced_due_at")
+            manufacturing = ("product_note", "material_name_snapshot", "heat_treatment_snapshot", "surface_treatment_snapshot", "process_requirement_snapshot", "outsourced_due_at")
             if not editable and any(field in body.model_fields_set and getattr(body, field) != getattr(order, field, None) for field in manufacturing):
-                raise _conflict("已有执行记录，不能更改材料、处理要求或外协交期")
+                raise _conflict("已有执行记录，不能更改材料、处理要求、货品备注或外协交期")
             if editable:
                 for field in manufacturing:
                     if field in body.model_fields_set: setattr(order, field, getattr(body, field))

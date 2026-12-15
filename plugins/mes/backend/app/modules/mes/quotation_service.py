@@ -50,6 +50,8 @@ def source_hash(line, bindings, *, legacy=False):
     values = [line.drawing_no, line.drawing_revision, str(Decimal(line.quantity).normalize()), line.unit_name,
         line.customer_material, line.surface_treatment, weight,
         sorted(str(row.attachment_id) for row in bindings)]
+    if line.heat_treatment:
+        values.append(line.heat_treatment)
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -290,7 +292,7 @@ class QuotationService:
                             raise AppException("附件类型不匹配", 422)
                         await files.bind(session, [item.attachment_id], user=user, org_id=quote.org_id,
                             scene_code=SCENE, business_type_code=SCENE, business_id=line.id)
-                for key in ("drawing_no", "drawing_revision", "description", "quantity", "unit_name", "customer_material", "surface_treatment", "note"):
+                for key in ("drawing_no", "drawing_revision", "description", "quantity", "unit_name", "customer_material", "heat_treatment", "surface_treatment", "note"):
                     setattr(line, key, getattr(value, key))
                 line.sequence_no, line.updated_by, line.updated_at = index, user.user_id, utc_now()
                 line.adopted_cnc_quote_id = None

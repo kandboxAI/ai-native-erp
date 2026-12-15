@@ -64,6 +64,7 @@ class MesQuotationLine(QuotationFields, table=True):
     weight_kg: Decimal | None = Field(default=None, sa_type=Numeric(18, 6), sa_column_kwargs={"comment": "工程填写的单件净重量；kg，不是毛坯重量"})
     unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={"comment": "工程确认的对客未税单价；币种同报价头"})
     lead_days: int | None = Field(default=None, sa_column_kwargs={"comment": "报价交期；自然日，实际订单日期另行确认"})
+    heat_treatment: str = Field(default="", max_length=256, sa_column_kwargs={"server_default": "", "comment": "货品热处理要求；不自动进入 AI"})
     surface_treatment: str = Field(default="", max_length=500, sa_column_kwargs={"comment": "客户表面处理要求；仅确认的制造字段可用于加工分析"})
     note: str = Field(default="", max_length=1000, sa_column_kwargs={"comment": "客户备注；不自动进入 AI"})
     engineering_note: str = Field(default="", max_length=1000, sa_column_kwargs={"comment": "工程内部说明；不对客导出或发送 AI"})

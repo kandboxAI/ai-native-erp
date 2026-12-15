@@ -178,7 +178,8 @@ class SalesOrderService:
                     quote_no=quote.quote_no, revision=quote.revision, org_id=str(quote.org_id), customer_id=str(quote.customer_id),
                     customer_name_snapshot=quote.customer_name_snapshot, currency=quote.currency,
                     drawing_no=line.drawing_no, drawing_revision=line.drawing_revision, description=line.description,
-                    material=line.quoted_material, quantity=str(line.quantity), unit_price=str(line.unit_price),
+                    material=line.quoted_material, heat_treatment=line.heat_treatment,
+                    surface_treatment=line.surface_treatment, product_note=line.note, quantity=str(line.quantity), unit_price=str(line.unit_price),
                     unit_name=line.unit_name, lead_days=line.lead_days,
                     quantity_tiers=[dict(id=str(t.id), quantity=str(t.quantity), unit_price=str(t.unit_price)) for t in await quotes.tiers(session, line.id)]))
             return dict(items=result, total=total, page=page, page_size=size)
@@ -235,6 +236,8 @@ class SalesOrderService:
                     quote_no_snapshot=quote.quote_no, quotation_revision_snapshot=quote.revision,
                     drawing_no_snapshot=source.drawing_no, drawing_revision_snapshot=source.drawing_revision,
                     description_snapshot=source.description, material_snapshot=source.quoted_material,
+                    heat_treatment_snapshot=source.heat_treatment,
+                    surface_treatment_snapshot=source.surface_treatment, product_note_snapshot=source.note,
                     unit_name_snapshot=source.unit_name, quoted_quantity_snapshot=base_quantity,
                     original_unit_price_snapshot=base_price, quantity=value.quantity, unit_price=value.unit_price, discount_rate=value.discount_rate,
                     due_date=value.due_date, adjustment_reason=value.adjustment_reason, created_by=user.user_id, updated_by=user.user_id))
@@ -379,6 +382,9 @@ class SalesOrderService:
                 due_at=datetime.combine(source.due_date, time(23, 59), ZoneInfo("Asia/Shanghai")),
                 drawing_attachment_ids=drawings, drawing_revision_label=source.drawing_revision_snapshot,
                 material_name_snapshot=source.material_snapshot.strip() or None,
+                heat_treatment_snapshot=source.heat_treatment_snapshot or None,
+                surface_treatment_snapshot=source.surface_treatment_snapshot or None,
+                product_note=source.product_note_snapshot or None,
                 note=f"客户订单 {order.order_no}；图号 {source.drawing_no_snapshot}；加工材料 {source.material_snapshot}；来源 {source.quote_no_snapshot} R{source.quotation_revision_snapshot}"))
         created = await production.create_production_in_session(session, ProductionOrderCreate(
             org_id=order.org_id, production_order_no=number, project_name=order.customer_po_no or order.order_no,

@@ -27,6 +27,7 @@ class QuotationLineBody(StrictBody):
     quantity: Quantity
     unit_name: str = Field(default="件", min_length=1, max_length=16)
     customer_material: str = Field(default="", max_length=128)
+    heat_treatment: str = Field(default="", max_length=256)
     surface_treatment: str = Field(default="", max_length=500)
     note: str = Field(default="", max_length=1000)
     files: list[QuotationFileBody] = Field(default_factory=list, max_length=2)

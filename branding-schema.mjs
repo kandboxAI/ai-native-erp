@@ -1,6 +1,6 @@
 /** 品牌仅包含展示配置；不承载权限、业务开关或秘密。 */
 export const brandTextFields = [
-  "title", "subtitle", "english_name", "mark", "assistant_name", "description",
+  "title", "subtitle", "english_name", "mark", "assistant_name", "description", "company_name",
 ];
 export const brandAssetFields = ["logo", "header_logo", "favicon", "miniapp_logo", "miniapp_assistant_avatar"];
 const loginTextFields = [

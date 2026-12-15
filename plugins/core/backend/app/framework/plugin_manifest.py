@@ -178,7 +178,7 @@ def read_plugin_manifest(path: Path) -> PluginManifest:
 
 def _validate_branding(branding: object, path: Path) -> None:
     """与管理端清单校验保持一致；品牌只允许展示字段。"""
-    text_fields = {"title", "subtitle", "english_name", "mark", "assistant_name", "description"}
+    text_fields = {"title", "subtitle", "english_name", "mark", "assistant_name", "description", "company_name"}
     asset_fields = {"logo", "header_logo", "favicon", "miniapp_logo", "miniapp_assistant_avatar"}
     login_text_fields = {"school_name", "english_name", "welcome_title", "subtitle", "tagline", "background_alt", "ai_note"}
 

@@ -136,8 +136,12 @@ def test_different_manager_can_configure_then_publish_an_unconfigured_product(mo
         asyncio.run(order_service.command(order.id, "publish", WorkOrderCommand(version_no=1), user))
     assert not commits
     body = WorkOrderUpdate(work_order_no=order.work_order_no, product_item_id=order.product_item_id,
+        material_name_snapshot="45钢", heat_treatment_snapshot="调质", surface_treatment_snapshot="发黑",
+        product_note="保护配合面", note="内部说明",
         planned_quantity=10, version_no=1, operations=[dict(operation_no="10", operation_name="CNC加工")])
     asyncio.run(order_service.update(order.id, body, user))
+    assert (order.material_name_snapshot, order.heat_treatment_snapshot, order.surface_treatment_snapshot,
+        order.product_note, order.note) == ("45钢", "调质", "发黑", "保护配合面", "内部说明")
     task = next(row for row in records if isinstance(row, MesWorkOrderOperation))
     assert order.status_code == task.status_code == "draft"
     assert order.created_by == creator and task.created_by == user.user_id
@@ -147,6 +151,9 @@ def test_different_manager_can_configure_then_publish_an_unconfigured_product(mo
 
 
 def test_manual_completion_uses_final_actual_output_without_faking_missing_output(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.modules.mes.schedule_execution import repo
+    monkeypatch.setattr(repo, "order_phases", AsyncMock(return_value=[]))
     user, order, task, commits, records = lifecycle_fixture(monkeypatch, "in_progress")
     task.good_quantity, task.scrap_quantity = Decimal("6"), Decimal("1")
     asyncio.run(order_service.command(order.id, "complete", WorkOrderCommand(version_no=1, note="客户取消剩余数量"), user))

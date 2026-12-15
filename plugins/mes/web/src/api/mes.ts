@@ -638,6 +638,10 @@ function withoutDrawingDraft<T extends object>(data: T) {
   return body;
 }
 export function createMesWorkOrder(data: {
+  product_note?: string | null;
+  material_name_snapshot?: string | null;
+  heat_treatment_snapshot?: string | null;
+  surface_treatment_snapshot?: string | null;
   drawing_attachment_ids?: string[];
   drawing_revision_label?: string;
   processing_type_code?: "in_house" | "outsourced" | "purchased";
@@ -682,6 +686,8 @@ export function getMesWorkOrder(id: string) {
   return http.request<
     ApiResponse<
       MesWorkOrder & {
+        product_note?: string | null;
+        released_at?: string | null;
         operations: MesTask[];
         note?: string;
         can_edit_configuration: boolean;
