@@ -6,6 +6,11 @@ import { buildHierarchyTree } from "@/utils/tree";
 import remainingRouter from "./modules/remaining";
 import { resolveRouteTag } from "./routeTag";
 import { isBusinessRoutePath } from "./businessRoutePaths";
+import {
+  confirmationRedirect,
+  confirmationTarget,
+  formatConfirmation
+} from "./confirmationRedirect";
 import { useMultiTagsStoreHook } from "@/store/modules/multiTags";
 import { usePermissionStoreHook } from "@/store/modules/permission";
 import {
@@ -152,6 +157,48 @@ router.beforeEach((to: ToRouteType, _from) => {
     return whiteList.includes(to.fullPath) ? _from.fullPath : undefined;
   }
   const authenticated = isLoginSessionActive();
+  const confirmTo =
+    to.path === "/mini/confirm"
+      ? null
+      : confirmationTarget(
+          to.query,
+          typeof window === "undefined" ? "" : window.location.search
+        );
+  if (confirmTo && to.path !== "/login") {
+    const url = new URL(window.location.href);
+    if (
+      url.searchParams.has("request_id") ||
+      url.searchParams.has("software_claim_id")
+    ) {
+      url.searchParams.delete("request_id");
+      url.searchParams.delete("software_claim_id");
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${url.pathname}${url.search}${url.hash}`
+      );
+    }
+    if (!(authenticated && userInfo)) {
+      removeToken();
+      return {
+        path: "/login",
+        query: { redirect: formatConfirmation(confirmTo) }
+      };
+    }
+    if (
+      usePermissionStoreHook().wholeMenus.length === 0 &&
+      !_from?.name
+    ) {
+      initRouter().then((router: Router) => {
+        router.push(confirmTo);
+      });
+    }
+    return confirmTo;
+  }
+  if (authenticated && userInfo && to.path === "/login") {
+    const next = confirmationRedirect(to.query.redirect);
+    if (next) return next;
+  }
   if (authenticated && userInfo) {
     // 动态菜单未注册的已知业务地址属于无权访问；未知地址仍进入 404。
     if (to.name === "PageNotFound" && isBusinessRoutePath(to.path)) {

@@ -1,5 +1,7 @@
 import { $t } from "@/plugins/i18n";
 const Layout = () => import("@/layout/index.vue");
+const ExpenseConfirm = () =>
+  import("@plugins/mini/web/src/views/mini/confirm.vue");
 
 export default [
   {
@@ -43,6 +45,25 @@ export default [
         path: "/redirect/:path(.*)",
         name: "Redirect",
         component: () => import("@/layout/redirect.vue")
+      }
+    ]
+  },
+  {
+    path: "/mini/confirm",
+    component: Layout,
+    meta: {
+      title: "报销确认",
+      showLink: false
+    },
+    children: [
+      {
+        path: "",
+        name: "MiniExpenseConfirm",
+        component: ExpenseConfirm,
+        meta: {
+          title: "报销确认",
+          showLink: false
+        }
       }
     ]
   },

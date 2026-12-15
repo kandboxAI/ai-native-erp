@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
+import { confirmationRedirect } from "@/router/confirmationRedirect";
 import { ref, reactive, watch, onMounted, onBeforeUnmount, computed } from "vue";
 import QRCode from "qrcode";
 import type { FormInstance } from "element-plus";
@@ -35,6 +36,12 @@ import Refresh from "~icons/ri/refresh-line";
 import Wechat from "~icons/ri/wechat-fill";
 
 defineOptions({ name: "Login" });
+
+const route = useRoute();
+
+function afterLoginPath() {
+  return confirmationRedirect(route.query.redirect) || "/workbench";
+}
 
 const captchaId = ref("");
 const captchaImage = ref("");
@@ -132,7 +139,7 @@ const onLogin = async (formEl: FormInstance | undefined) => {
           // 获取后端路由
           await initRouter();
           disabled.value = true;
-          router.push("/workbench").then(() => {
+          router.push(afterLoginPath()).then(() => {
             message(t("login.pureLoginSuccess"), { type: "success" });
           });
         })
@@ -163,7 +170,7 @@ async function finishQrLogin() {
       qrSession.value.browser_secret
     );
     await initRouter();
-    await router.push("/workbench");
+    await router.push(afterLoginPath());
     message("微信扫码登录成功", { type: "success" });
   } catch (error: any) {
     qrStatus.value = "expired";
