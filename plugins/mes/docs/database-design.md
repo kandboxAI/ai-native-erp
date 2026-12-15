@@ -15,6 +15,19 @@ python scripts/erp.py dev sync --plugin mes --schema t_actual
 
 开发同步或应用管理升级会补齐缺失的「MES 工艺变更审批」，并发布默认版本，保留租户已有的默认定义。只执行数据库迁移时，需再补齐本租户配置。若提交提示缺少流程，在「流程定义」中核对业务类型「MES 工艺变更」、适用组织、当前已发布版本和「启用」「组织默认流程」两个开关。审批人需拥有 `mes:process_change:approve`。发起和安排处置使用工单查询、管理权限，其中生成返修还需要工单创建权限，登记复检结果需要质检处置权限。使用 Harness 的环境升级后执行 `python scripts/erp.py ai sync --schema t_actual` 更新目录。按需并经授权使用 `--index` 重建检索索引。
 
+## 工单卡货品信息
+
+成交时按询价明细保存客户订单行快照。每次转生产从对应订单行复制到产品工单，之后各自维护。
+
+| 询价明细 | 客户订单行 | 产品工单 |
+| --- | --- | --- |
+| quoted_material | material_snapshot | material_name_snapshot |
+| heat_treatment | heat_treatment_snapshot | heat_treatment_snapshot |
+| surface_treatment | surface_treatment_snapshot | surface_treatment_snapshot |
+| note（客户备注） | product_note_snapshot | product_note |
+
+新增询价热处理默认空字符串，既有订单行的三个新增快照和工单的货品备注允许为空。工单表面处理容量从 256 扩为 500 字符，与询价一致。工单内部说明 `note` 不参与打印，也不回填到货品备注。
+
 ## 询价报价
 
 销售询价状态字典 `mes_quotation_status` 增加 `final_review`（待复审）和 `voided`（已作废）。`review` 为待初审，`quoted` 为审核完成。初审后复审通过、退回初审和作废分别记录为 `mes_quotation_event.action_key` 的 `final_approve`、`final_reject`、`void`，沿用事件的操作人、时间、版本和备注字段。

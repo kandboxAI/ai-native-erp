@@ -56,6 +56,7 @@ export type QuoteLine = {
   quantity: number;
   unit_name: string;
   customer_material: string;
+  heat_treatment: string;
   surface_treatment: string;
   note: string;
   quoted_material: string;
@@ -181,6 +182,7 @@ export function requirements(quote: Quote) {
       quantity: line.quantity,
       unit_name: line.unit_name,
       customer_material: line.customer_material,
+      heat_treatment: line.heat_treatment ?? "",
       surface_treatment: line.surface_treatment,
       note: line.note,
       quantity_tiers: (line.quantity_tiers || []).map((tier) => tier.quantity),
@@ -217,6 +219,7 @@ export const newLine = (): QuoteLine => ({
   quantity: 1,
   unit_name: "件",
   customer_material: "",
+  heat_treatment: "",
   surface_treatment: "",
   note: "",
   quoted_material: "",

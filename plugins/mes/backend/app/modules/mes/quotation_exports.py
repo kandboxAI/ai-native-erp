@@ -12,7 +12,7 @@ def workbook(data):
               "final_review": "待复审，仅内部预览"}.get(data["status_code"], "草稿，仅内部预览")
     sheet.append(["报价单", data["quote_no"], "修订", data["revision"], "状态", status])
     sheet.append(["客户", data["customer_name_snapshot"], "币种", data["currency"], "价格口径", "未税单价；交期为自然日"])
-    sheet.append(["序号", "图号", "图纸版本", "描述", "询价数量", "单位", "客户材料", "报价材料", "净重量(kg)", "单价", "交期(天)", "表面处理", "客户备注"])
+    sheet.append(["序号", "图号", "图纸版本", "描述", "询价数量", "单位", "客户材料", "报价材料", "净重量(kg)", "单价", "交期(天)", "表面处理", "客户备注", "热处理"])
     entries = []
     for line in data["lines"]:
         entries.append(line)
@@ -22,7 +22,7 @@ def workbook(data):
             Decimal(line["quantity"]), line["unit_name"], line["customer_material"], line["quoted_material"],
             Decimal(line["weight_kg"]) if line["weight_kg"] is not None else None,
             Decimal(line["unit_price"]) if line["unit_price"] is not None else None,
-            line["lead_days"], line["surface_treatment"], line["note"]])
+            line["lead_days"], line["surface_treatment"], line["note"], line.get("heat_treatment", "")])
     for row in sheet:
         for cell in row:
             if isinstance(cell.value, str):

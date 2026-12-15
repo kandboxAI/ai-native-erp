@@ -160,6 +160,10 @@ watch(
           ><span v-else>来源工单不在当前查看范围内</span>
         </p>
         <WorkOrderDrawings :order-id="detail.id" @saved="load" />
+        <template v-if="detail.product_note">
+          <h3>货品备注</h3>
+          <p class="instructions">{{ detail.product_note }}</p>
+        </template>
         <template v-if="detail.note"
           ><h3>工单说明</h3>
           <p class="instructions">{{ detail.note }}</p></template

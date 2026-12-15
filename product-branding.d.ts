@@ -1,4 +1,5 @@
 export interface ProductBranding {
+  company_name?: string;
   title: string;
   subtitle: string;
   english_name: string;

@@ -753,6 +753,14 @@ async function back() {
               </p></template
             ></el-table-column
           >
+          <el-table-column label="货品加工要求" min-width="210">
+            <template #default="{ row }">
+              <div>材料：{{ row.source.material || "—" }}</div>
+              <div v-if="row.source.heat_treatment">热处理：{{ row.source.heat_treatment }}</div>
+              <div v-if="row.source.surface_treatment">表面处理：{{ row.source.surface_treatment }}</div>
+              <div v-if="row.source.product_note">货品备注：{{ row.source.product_note }}</div>
+            </template>
+          </el-table-column>
           <el-table-column label="报价数量 / 单价" min-width="245"
             ><template #default="{ row }"
               ><el-select
@@ -898,7 +906,12 @@ async function back() {
                 row.quotation_revision_snapshot
               }}</template
             ></el-table-column
-          ><el-table-column
+          >
+          <el-table-column prop="material_snapshot" label="货品材料" min-width="140" />
+          <el-table-column prop="heat_treatment_snapshot" label="热处理" min-width="140" />
+          <el-table-column prop="surface_treatment_snapshot" label="表面处理" min-width="160" />
+          <el-table-column prop="product_note_snapshot" label="货品备注" min-width="180" />
+          <el-table-column
             prop="quantity"
             label="订购数量"
             width="120" /><el-table-column
@@ -937,7 +950,14 @@ async function back() {
           ><el-table-column label="图号" min-width="180"
             ><template #default="{ row }">{{
               row.source.drawing_no_snapshot
-            }}</template></el-table-column
+            }}</template></el-table-column>
+          <el-table-column label="货品加工要求" min-width="210">
+            <template #default="{ row }">
+              <div>材料：{{ row.source.material_snapshot || "—" }}</div>
+              <div v-if="row.source.heat_treatment_snapshot">热处理：{{ row.source.heat_treatment_snapshot }}</div>
+              <div v-if="row.source.surface_treatment_snapshot">表面处理：{{ row.source.surface_treatment_snapshot }}</div>
+              <div v-if="row.source.product_note_snapshot">货品备注：{{ row.source.product_note_snapshot }}</div>
+            </template></el-table-column
           ><el-table-column label="本次数量" min-width="170"
             ><template #default="{ row }"
               ><el-input-number

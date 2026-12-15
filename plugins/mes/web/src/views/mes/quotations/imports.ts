@@ -14,7 +14,7 @@ export type ImportItem = Pick<
   | "customer_material"
   | "surface_treatment"
   | "note"
-> & { row_no: number };
+> & { row_no: number; heat_treatment?: string };
 export type ExcelPreview = {
   items: ImportItem[];
   errors: { row_no: number; message: string }[];
@@ -37,6 +37,7 @@ export const isBlank = (line: QuoteLine) =>
   !line.drawing_no &&
   !line.description &&
   !line.customer_material &&
+  !line.heat_treatment &&
   !line.surface_treatment &&
   !line.note &&
   (!line.drawing_revision ||
@@ -77,6 +78,7 @@ export function mergeExcel(lines: QuoteLine[], items: ImportItem[]) {
       quantity: Number(item.quantity),
       description: item.description,
       customer_material: item.customer_material,
+      heat_treatment: item.heat_treatment ?? line.heat_treatment ?? "",
       surface_treatment: item.surface_treatment,
       note: item.note || "",
     });

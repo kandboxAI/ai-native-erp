@@ -1127,9 +1127,13 @@ async function exportQuote(zip = false) {
                 :precision="6"
                 controls-position="right" /></template
           ></el-table-column>
-          <el-table-column label="表面处理 / 客户备注" min-width="200"
+          <el-table-column label="热处理 / 表面处理 / 客户备注" min-width="245"
             ><template #default="{ row }"
               ><el-input
+                v-model="row.heat_treatment"
+                :disabled="!business"
+                placeholder="热处理"
+                maxlength="256" /><el-input
                 v-model="row.surface_treatment"
                 :disabled="!business"
                 placeholder="表面处理"

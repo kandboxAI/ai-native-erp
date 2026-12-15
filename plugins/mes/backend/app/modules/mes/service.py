@@ -380,6 +380,8 @@ class MesService:
             return MesWorkOrderDetail(
                 **self._work_order_item(work_order, len(operations), sum(item.status_code == "completed" for item in operations), operations=operations).model_dump(),
                 operations=task_items,
+                released_at=work_order.released_at,
+                product_note=work_order.product_note,
                 note=work_order.note,
                 source_work_order_no=source.work_order_no if source else None,
                 can_edit_configuration=work_order.status_code in {"draft", "released"} and not await repository.history_exists(session, work_order.id) and not await inventory_service.has_history(session, work_order.id),
@@ -518,6 +520,7 @@ class MesService:
             process_template_version_snapshot=body.process_template_version_snapshot,
             order_type_code="repair" if body.source_work_order_id else "production",
             note=body.note,
+            product_note=body.product_note,
             work_order_no=body.work_order_no.strip(),
             product_item_id=item.id,
             product_item_no_snapshot=item.item_no,

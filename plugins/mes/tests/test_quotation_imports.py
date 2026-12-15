@@ -23,16 +23,16 @@ def filled(rows, mutate=None):
     return output.getvalue()
 
 
-def test_template_has_only_six_columns_no_sample_goods_and_preserves_leading_zero():
+def test_template_has_seven_columns_no_sample_goods_and_preserves_leading_zero():
     book = load_workbook(BytesIO(import_template()))
-    assert tuple(cell.value for cell in book[SHEET][1]) == HEADERS == ("图号", "描述", "数量", "客户材料", "表面处理", "客户备注")
+    assert tuple(cell.value for cell in book[SHEET][1]) == HEADERS == ("图号", "描述", "数量", "客户材料", "表面处理", "客户备注", "热处理")
     assert all(cell.value is None for row in book[SHEET].iter_rows(min_row=2) for cell in row)
     assert book[SHEET]["A2"].number_format == "@"
     assert book[SHEET]["B2"].number_format == "@"
     assert book[SHEET]["C2"].number_format == "0.###"
     assert book[SHEET]["F2"].number_format == "@"
     assert book[SHEET]["F2"].alignment.wrap_text is True
-    assert book[SHEET].auto_filter.ref == "A1:F501"
+    assert book[SHEET].auto_filter.ref == "A1:G501"
     assert book[SHEET].sheet_view.showGridLines is True
     for address in ("A1", "F1", "A2", "C250", "F501"):
         for direction in ("left", "right", "top", "bottom"):
@@ -54,7 +54,16 @@ def test_template_has_only_six_columns_no_sample_goods_and_preserves_leading_zer
     assert "weight_kg" not in preview["items"][1]
 
 
+def test_heat_treatment_is_independent_of_note_and_absent_on_six_column_import():
+    row = ("P1", "板", 2, "45钢", "发黑", "单独包装")
+    item = inspect_import(filled([(*row, "调质")]))["items"][0]
+    assert (item["heat_treatment"], item["surface_treatment"], item["note"]) == ("调质", "发黑", "单独包装")
+    old = inspect_import(filled([row], lambda book, sheet: sheet.delete_cols(7)))["items"][0]
+    assert "heat_treatment" not in old and old["note"] == "单独包装"
+
+
 @pytest.mark.parametrize("values,reason", [
+    (("P1", "板", 1, "钢", "", "", "热"*257), "热处理最多 256 字"),
     (("P1", "板", 0, "钢", "", None), "数量"),
     (("P1", "板", 1.2345, "钢", "", None), "数量"),
     (("P1", "板", 1, None, "", None), "必填"),
@@ -80,7 +89,7 @@ def test_duplicate_casefold_and_blank_rows_keep_original_excel_row_number():
 @pytest.mark.parametrize("mutate,reason", [
     (lambda book, sheet: setattr(sheet, "title", "改名"), "工作表"),
     (lambda book, sheet: sheet.cell(1, 2, "错误列"), "列名"),
-    (lambda book, sheet: sheet.cell(2, 8, "多余列"), "六列模板"),
+    (lambda book, sheet: sheet.cell(2, 8, "多余列"), "七列模板"),
     (lambda book, sheet: sheet.cell(502, 1, "太多行"), "最多导入 500"),
 ])
 def test_requires_fixed_template_shape(mutate, reason):
