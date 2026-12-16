@@ -17,11 +17,48 @@ from . import employee_mcp_service
 from .viewer_context import MiniViewerProfile, coerce_mini_viewer
 from .employee_mcp_schemas import BindingBody
 from .employee_self_api import router as employee_self_router
+from . import project_task_service
+from .project_task_schemas import ProjectTaskBody, ProjectTaskPatch
+from . import daily_report_service
+from .daily_report_schemas import DailyReportBody
 
 router = APIRouter(prefix="/api/mini", tags=["经营"])
 router.include_router(employee_self_router)
 _guard = [Depends(require_permissions(["mini:access"]))]
+_project_finance_guard = [Depends(require_permissions(["mini:access", "mini:project:finance:view"]))]
 _self_or_admin = [Depends(require_any_permissions(["mini:access", "mini:reimbursement:self"]))]
+_daily_guard = [Depends(require_any_permissions(["mini:access", "mini:daily_report:self"]))]
+
+
+@router.get("/daily-reports/options", dependencies=_daily_guard)
+async def daily_report_options(user=Depends(get_current_user)):
+    return success_response(await daily_report_service.options(user))
+
+
+@router.get("/daily-reports", dependencies=_daily_guard)
+async def daily_reports(
+    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+    mine: bool = False, org_id: UUID | None = None, project_id: UUID | None = None,
+    start_date: date | None = None, end_date: date | None = None,
+    keyword: str | None = Query(None, max_length=128), user=Depends(get_current_user),
+):
+    return success_response(await daily_report_service.list_reports(user, page=page, page_size=page_size,
+        mine=mine, org_id=org_id, project_id=project_id, start_date=start_date, end_date=end_date, keyword=keyword))
+
+
+@router.post("/daily-reports", dependencies=_daily_guard)
+async def create_daily_report(body: DailyReportBody, user=Depends(get_current_user)):
+    return success_response(await daily_report_service.save_report(user, None, body))
+
+
+@router.get("/daily-reports/{report_id}", dependencies=_daily_guard)
+async def get_daily_report(report_id: UUID, user=Depends(get_current_user)):
+    return success_response(await daily_report_service.get_report(user, report_id))
+
+
+@router.put("/daily-reports/{report_id}", dependencies=_daily_guard)
+async def update_daily_report(report_id: UUID, body: DailyReportBody, user=Depends(get_current_user)):
+    return success_response(await daily_report_service.save_report(user, report_id, body))
 
 
 async def business_user(
@@ -349,35 +386,99 @@ async def project_list(user: AuthenticatedUser = Depends(business_user)):
 
 @router.post("/projects", dependencies=_guard)
 async def create_project(body: ProjectBody, user: AuthenticatedUser = Depends(business_user)):
-    return success_response(await service.save_project(_org(user), user.user_id, None, body.model_dump()))
+    payload = body.model_dump(exclude={"pipeline_amount"} if "pipeline_amount" not in body.model_fields_set else set())
+    return success_response(await service.save_project(_org(user), user.user_id, None, payload))
 
 
 @router.put("/projects/{project_id}", dependencies=_guard)
 async def update_project(project_id: UUID, body: ProjectBody, user: AuthenticatedUser = Depends(business_user)):
-    return success_response(await service.save_project(_org(user), user.user_id, project_id, body.model_dump()))
+    payload = body.model_dump(exclude={"pipeline_amount"} if "pipeline_amount" not in body.model_fields_set else set())
+    return success_response(await service.save_project(_org(user), user.user_id, project_id, payload))
 
 
-@router.get("/projects/{project_id}", dependencies=_guard)
+@router.get("/projects/{project_id}", dependencies=_project_finance_guard)
 async def project_detail(project_id: UUID, user: AuthenticatedUser = Depends(business_user)):
     return success_response(await service.project_detail(_org(user), project_id))
 
 
-@router.post("/projects/{project_id}/contracts", dependencies=_guard)
+@router.post("/projects/{project_id}/contracts", dependencies=_project_finance_guard)
 async def create_contract(project_id: UUID, body: ContractBody, user: AuthenticatedUser = Depends(business_user)):
     return success_response(await service.add_contract(_org(user), user.user_id, project_id, body.model_dump()))
 
 
-@router.post("/contracts/{contract_id}/plans", dependencies=_guard)
+@router.get("/projects/{project_id}/tasks", dependencies=_guard)
+async def project_tasks(
+    project_id: UUID, page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    keyword: str | None = Query(default=None, max_length=200),
+    status_code: str | None = Query(default=None, max_length=64),
+    priority_code: str | None = Query(default=None, max_length=64),
+    assignee_employee_id: UUID | None = None,
+    tag: str | None = Query(default=None, max_length=32), user=Depends(business_user),
+):
+    return success_response(await project_task_service.list_tasks(
+        user, project_id, page=page, page_size=page_size, keyword=keyword,
+        status_code=status_code, priority_code=priority_code,
+        assignee_employee_id=assignee_employee_id, tag=tag))
+
+
+@router.get("/tasks/options", dependencies=_guard)
+async def task_options(project_id: UUID | None = None, user=Depends(business_user)):
+    return success_response(await project_task_service.task_options(user, project_id))
+
+
+@router.get("/tasks", dependencies=_guard)
+async def task_list(
+    project_id: UUID | None = None, page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    keyword: str | None = Query(default=None, max_length=200),
+    status_code: str | None = Query(default=None, max_length=64),
+    priority_code: str | None = Query(default=None, max_length=64),
+    assignee_employee_id: UUID | None = None,
+    tag: str | None = Query(default=None, max_length=32), user=Depends(business_user),
+):
+    return success_response(await project_task_service.list_tasks(
+        user, project_id, page=page, page_size=page_size, keyword=keyword,
+        status_code=status_code, priority_code=priority_code,
+        assignee_employee_id=assignee_employee_id, tag=tag))
+
+
+@router.get("/projects/{project_id}/tasks/{task_id}", dependencies=_guard)
+async def project_task_detail(project_id: UUID, task_id: UUID, user=Depends(business_user)):
+    return success_response(await project_task_service.task_detail(user, project_id, task_id))
+
+
+@router.post("/projects/{project_id}/tasks", dependencies=_guard)
+async def create_project_task(project_id: UUID, body: ProjectTaskBody, user=Depends(business_user)):
+    return success_response(await project_task_service.save_task(user, project_id, None, body))
+
+
+@router.put("/projects/{project_id}/tasks/{task_id}", dependencies=_guard)
+async def update_project_task(project_id: UUID, task_id: UUID, body: ProjectTaskBody, user=Depends(business_user)):
+    return success_response(await project_task_service.save_task(user, project_id, task_id, body))
+
+
+@router.delete("/projects/{project_id}/tasks/{task_id}", dependencies=_guard)
+async def delete_project_task(project_id: UUID, task_id: UUID, user=Depends(business_user)):
+    return success_response(await project_task_service.delete_task(user, project_id, task_id))
+
+
+@router.patch("/projects/{project_id}/tasks/{task_id}", dependencies=_guard)
+async def patch_project_task(project_id: UUID, task_id: UUID, body: ProjectTaskPatch, user=Depends(business_user)):
+    return success_response(await project_task_service.save_task(user, project_id, task_id, body))
+
+
+@router.post("/contracts/{contract_id}/plans", dependencies=_project_finance_guard)
 async def create_receipt_plan(contract_id: UUID, body: ReceiptPlanBody, user: AuthenticatedUser = Depends(business_user)):
     return success_response(await service.add_plan(_org(user), user.user_id, contract_id, body.model_dump()))
 
 
-@router.post("/contracts/{contract_id}/receipts", dependencies=_guard)
+@router.post("/contracts/{contract_id}/receipts", dependencies=_project_finance_guard)
 async def create_receipt(contract_id: UUID, body: ReceiptBody, user: AuthenticatedUser = Depends(business_user)):
     return success_response(await service.add_project_receipt(_org(user), user.user_id, contract_id, body.model_dump()))
 
 
-@router.post("/projects/{project_id}/costs", dependencies=_guard)
+@router.post("/projects/{project_id}/costs", dependencies=_project_finance_guard)
 async def create_project_cost(project_id: UUID, body: ProjectCostBody, user: AuthenticatedUser = Depends(business_user)):
     return success_response(await service.add_project_cost(_org(user), user.user_id, project_id, body.model_dump()))
 

@@ -3,6 +3,9 @@ import FlexFields from "../components/FlexFields.vue";
 import OrganizationField from "../components/OrganizationField.vue";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 import BusinessTable from "../components/BusinessTable.vue";
+import { useRouter } from "vue-router";
+import { useUserStoreHook } from "@/store/modules/user";
+import ActionButton from "@/components/ActionButton/index.vue";
 import { onMounted, reactive, ref, computed, unref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
@@ -59,6 +62,15 @@ const statuses = [
   { value: "voided", label: "废止" },
 ];
 const rows = ref<ProjectRow[]>([]);
+const userStore = useUserStoreHook();
+const canViewProjectFinance = computed(() =>
+  userStore.permissions.includes("mini:project:finance:view"),
+);
+const canEditFinancial = ref(false);
+const router = useRouter();
+function openTasks(row: ProjectRow) {
+  void router.push({ name: "MiniTask", query: { project_id: row.id } });
+}
 const visible = ref(false);
 const ledger = ref(false);
 const detail = ref<
@@ -129,6 +141,7 @@ async function load() {
 }
 
 function openCreate() {
+  canEditFinancial.value = canViewProjectFinance.value;
   Object.assign(form, {
     org_id: "",
     id: "",
@@ -142,13 +155,14 @@ function openCreate() {
 }
 
 function openEdit(row: ProjectRow) {
+  canEditFinancial.value = row.can_view_financial;
   Object.assign(form, {
     org_id: row.org_id || "",
     id: row.id,
     project_name: row.project_name,
     customer_name: row.customer_name || "",
     status_code: row.status_code,
-    pipeline_amount: row.pipeline_amount,
+    pipeline_amount: row.pipeline_amount ?? 0,
     flex_form: { ...(row.flex_form || {}) },
   });
   visible.value = true;
@@ -157,6 +171,12 @@ function openEdit(row: ProjectRow) {
 async function submitProject() {
   const response = await saveProject({
     ...form,
+    pipeline_amount:
+      canViewProjectFinance.value &&
+      canEditFinancial.value &&
+      (form.id !== "" || form.pipeline_amount !== 0)
+        ? form.pipeline_amount
+        : undefined,
     customer_name: form.customer_name || null,
     id: form.id || undefined,
     flex_form: form.flex_form,
@@ -243,21 +263,19 @@ async function submitCost() {
 
 onMounted(load);
 const loading = ref(false);
-const tableColumns0 = computed<TableColumnList>(() => [
-  { prop: "project_name", label: "项目", minWidth: "140" },
-  { prop: "customer_name", label: "客户", width: "140" },
-  { label: "状态", width: "90", slot: "cell0_2" },
-  {
-    prop: "pipeline_amount",
-    label: "管道（元）",
-    width: "120",
-    align: "right",
-  },
+const financialColumns: TableColumnList = [
+  { prop: "pipeline_amount", label: "管道（元）", width: "120", align: "right" },
   { prop: "receivable_cny", label: "人民币应收", width: "120" },
   { prop: "receivable_usd", label: "美元应收", width: "110" },
   { prop: "labor_cost", label: "人力成本", width: "110", align: "right" },
   { prop: "direct_cost", label: "直接成本", width: "110", align: "right" },
   { prop: "gross_profit_cny", label: "人民币毛利", width: "120" },
+];
+const tableColumns0 = computed<TableColumnList>(() => [
+  { prop: "project_name", label: "项目", minWidth: "140" },
+  { prop: "customer_name", label: "客户", width: "140" },
+  { label: "状态", width: "90", slot: "cell0_2" },
+  ...(canViewProjectFinance.value ? financialColumns : []),
   ...flexFields.value
     .filter((field) => field.is_active)
     .map((field) => ({
@@ -272,7 +290,11 @@ const tableColumns0 = computed<TableColumnList>(() => [
     minWidth: "240",
     showOverflowTooltip: true,
   },
-  { label: "操作", width: "140", slot: "cell0_10" },
+  {
+    label: "操作",
+    width: canViewProjectFinance.value ? "250" : "160",
+    slot: "cell0_10",
+  },
 ]);
 const tableColumns1 = computed<TableColumnList>(() => [
   { prop: "contract_no", label: "合同编号" },
@@ -301,8 +323,8 @@ const tableColumns2 = computed<TableColumnList>(() => [
       @refresh="load"
     >
       <template #buttons
-        ><el-button type="primary" @click="openCreate"
-          >新建项目</el-button
+        ><ActionButton intent="create" @click="openCreate"
+          >新建项目</ActionButton
         ></template
       >
       <template #cell0_2="{ row }"
@@ -313,15 +335,22 @@ const tableColumns2 = computed<TableColumnList>(() => [
         ></template
       >
       <template #cell0_10="{ row }">
+        <el-button link type="primary" @click="openTasks(row as ProjectRow)"
+          >任务管理</el-button
+        >
         <el-button link type="primary" @click="openEdit(row as ProjectRow)"
           >编辑</el-button
         >
-        <el-button link type="primary" @click="openLedger(row as ProjectRow)"
+        <el-button
+          v-if="canViewProjectFinance && row.can_view_financial"
+          link
+          type="primary"
+          @click="openLedger(row as ProjectRow)"
           >合同与回款</el-button
         >
       </template>
     </BusinessTable>
-    <p class="mt-3 text-sm text-gray-500">
+    <p v-if="canViewProjectFinance" class="mt-3 text-sm text-gray-500">
       应收 = 合同总价 − 已收款，人民币和美元分开。毛利 = 人民币已收款 −
       工资归集的企业成本 − 直接成本。美元不换算。
     </p>
@@ -343,7 +372,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
               :label="item.label"
               :value="item.value" /></el-select
         ></el-form-item>
-        <el-form-item label="管道金额"
+        <el-form-item v-if="canViewProjectFinance && canEditFinancial" label="管道金额"
           ><el-input-number
             v-model="form.pipeline_amount"
             :min="0"
@@ -364,6 +393,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
     </el-dialog>
 
     <el-dialog
+      v-if="canViewProjectFinance"
       v-model="ledger"
       :title="detail ? detail.project_name : '项目'"
       width="920px"

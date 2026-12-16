@@ -79,9 +79,13 @@ HR_TABLES = {
     "mini_tax_bracket",
 }
 PROJECT_TABLES = {
+    "mini_daily_report",
     "mini_contract",
     "mini_import_row",
     "mini_project",
+    "mini_project_task",
+    "mini_project_task_tag",
+    "mini_project_task_participant",
     "mini_project_cost",
     "mini_receipt",
     "mini_receipt_plan",

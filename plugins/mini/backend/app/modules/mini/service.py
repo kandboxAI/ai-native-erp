@@ -525,9 +525,11 @@ async def update_flex_field(user_id: UUID | None, field_id: UUID, payload: dict)
         return repository.flex_field_payload(row)
 
 
-async def projects(org_id: UUID) -> list[dict]:
+async def projects(org_id: UUID, *, include_financial: bool = True) -> list[dict]:
     async with get_session_context() as session:
         rows = await repository.list_projects(session, org_id)
+        if not include_financial:
+            return [{key: value for key, value in repository.dump_model(row).items() if key != "pipeline_amount"} for row in rows]
         contracts = await repository.list_contracts(session, org_id)
         receipts = await repository.list_receipts_for(session, [row.id for row in contracts])
         costs = await repository.list_costs(session, org_id)
@@ -560,7 +562,7 @@ async def save_project(org_id: UUID, user_id: UUID | None, project_id: UUID | No
             "project_name": payload["project_name"],
             "customer_name": payload.get("customer_name") or None,
             "status_code": payload["status_code"],
-            "pipeline_amount": Decimal(str(payload.get("pipeline_amount") or 0)),
+            "pipeline_amount": Decimal(str(payload.get("pipeline_amount", current.pipeline_amount if current else 0) or 0)),
             "flex_form": flex_form,
         }, user_id)
         await session.commit()

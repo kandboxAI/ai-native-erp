@@ -20,6 +20,31 @@ class BusinessScope:
     def user_id(self):
         return self.user.user_id
 
+PROJECT_FINANCE_PERMISSION = "mini:project:finance:view"
+PROJECT_FINANCIAL_FIELDS = {
+    "pipeline_amount", "labor_cost", "direct_cost", "received_cny",
+    "receivable_cny", "receivable_usd", "gross_profit_cny", "contracts", "costs",
+}
+
+
+async def project_finance_org_ids(scope):
+    if PROJECT_FINANCE_PERMISSION not in scope.user.permissions:
+        return set()
+    return {row["id"] for row in await organizations(scope, PROJECT_FINANCE_PERMISSION)}
+
+
+async def require_project_finance(scope, org_id):
+    if org_id not in await project_finance_org_ids(scope):
+        raise AppException(message="无权查看或维护该组织的项目费用与成本", status_code=403)
+
+
+def project_payload(value, can_view_financial):
+    return {
+        **{key: item for key, item in value.items() if can_view_financial or key not in PROJECT_FINANCIAL_FIELDS},
+        "can_view_financial": can_view_financial,
+    }
+
+
 async def organizations(scope, permission="mini:access"):
     async with get_session_context() as session:
         return await repo.organizations(session, scope.user, scope.selected_org_id, permission)
@@ -82,6 +107,14 @@ REFERENCES = {
 
 async def read(scope, name, args):
     choices = await organizations(scope)
+    if name == "projects":
+        financial_orgs = await project_finance_org_ids(scope)
+        results = []
+        for org in choices:
+            can_view = org["id"] in financial_orgs
+            rows = await business.projects(org["id"], include_financial=can_view)
+            results.extend(tagged(project_payload(row, can_view), org) for row in rows)
+        return results
     values = [(org, await getattr(business, name)(org["id"], *args)) for org in choices]
     if name in READ_LISTS:
         return [row for org, result in values for row in tagged(result, org)]
@@ -130,6 +163,12 @@ async def invoke(name, scope, *args):
         org_id = await new_org(scope, requested)
     if requested and UUID(str(requested)) != org_id:
         raise AppException(message="所属组织必须与关联记录一致，不能通过编辑移动历史数据", status_code=422)
+    if name in {"project_detail", "add_contract", "add_plan", "add_project_receipt", "add_project_cost"}:
+        await require_project_finance(scope, org_id)
+    if name == "save_project":
+        can_view_financial = org_id in await project_finance_org_ids(scope)
+        if not can_view_financial and "pipeline_amount" in args[-1]:
+            raise AppException(message="无权修改项目管道金额", status_code=403)
     if name in {"create_loan", "create_reimbursement"}:
         # 往来账归属和任职归属分别授权；筛选资金组织不能用于过滤往来对象的任职组织。
         counterparty_org = await owner(BusinessScope(scope.user), models.SampleEmployee, payload["employee_id"])
@@ -139,6 +178,10 @@ async def invoke(name, scope, *args):
         result = await business.add_reimbursement_files(org_id, *args, actor=scope.user)
     else:
         result = await getattr(business, name)(org_id, *args)
+    if name == "project_detail":
+        result = project_payload(result, True)
+    elif name == "save_project":
+        result = project_payload(result, can_view_financial)
     if isinstance(result, (dict, list)):
         matching = next((row for row in await organizations(scope) if row["id"] == org_id), {"id": org_id, "org_name": ""})
         return tagged(result, matching)
