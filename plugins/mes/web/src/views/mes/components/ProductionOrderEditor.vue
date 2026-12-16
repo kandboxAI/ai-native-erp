@@ -18,6 +18,7 @@ import {
 } from "@plugins/mes/web/src/api/mesArchives";
 import WorkOrderCreate from "./WorkOrderCreate.vue";
 import ProductionProductBatch from "./ProductionProductBatch.vue";
+import ProductionDrawingBatch from "./ProductionDrawingBatch.vue";
 import { mesProcessingTypeLabel } from "../shared";
 import {
   uploadProductDrawings,
@@ -46,6 +47,8 @@ const form = reactive({
 const products = ref<MesOrderDefinition[]>([]);
 const productVisible = ref(false);
 const batchVisible = ref(false);
+const drawingsVisible = ref(false);
+const uploadProgress = ref("");
 const canAddProducts = computed(() => hasPerms("mes:work_order:create"));
 const customerLocked = computed(
   () =>
@@ -83,6 +86,7 @@ function removeProduct(index: number) {
   products.value.splice(index, 1);
 }
 watch(visible, (value) => {
+  drawingsVisible.value = false;
   releaseProducts();
   if (value) {
     Object.assign(form, {
@@ -187,8 +191,12 @@ function configured(value: MesOrderDefinition) {
       products.value[editingIndex.value].drawing_files,
       value.drawing_files,
     );
-  if (editingIndex.value >= 0)
+  if (editingIndex.value >= 0) {
+    const previous = products.value[editingIndex.value];
+    if (value.product_item_id && previous.product_item_id === value.product_item_id)
+      value.drawing_match = previous.drawing_match;
     products.value.splice(editingIndex.value, 1, value);
+  }
   else products.value.push(value);
 }
 async function submit() {
@@ -235,13 +243,17 @@ async function submit() {
   saving.value = true;
   try {
     const prepared: MesOrderDefinition[] = [];
+    const total = products.value.filter(row => row.drawing_files?.length).length;
+    let current = 0;
     for (const row of products.value) {
-      const { drawing_files, ...body } = row;
+      const { drawing_files, drawing_match: _match, ...body } = row;
+      if (drawing_files?.length) uploadProgress.value = `正在上传图纸与模型（${++current}/${total} 款）`;
       prepared.push({
         ...body,
         drawing_attachment_ids: await uploadProductDrawings(drawing_files),
       });
     }
+    uploadProgress.value = "";
     const payload = {
       ...form,
       customer_id: form.customer_id || null,
@@ -271,6 +283,7 @@ async function submit() {
   } catch (error: any) {
     actionMessage(getHttpErrorMessage(error, "创建失败，未完成的修改仍保留"));
   } finally {
+    uploadProgress.value = "";
     saving.value = false;
   }
 }
@@ -361,6 +374,11 @@ async function submit() {
             <ActionButton intent="create" @click="openBatch">
               批量添加货品
             </ActionButton>
+            <ActionButton
+              intent="upload"
+              :disabled="!products.length || saving"
+              @click="drawingsVisible = true"
+            >批量上传图纸与模型</ActionButton>
           </div>
         </div>
         <p v-if="customerLocked">
@@ -395,11 +413,13 @@ async function submit() {
               mesProcessingTypeLabel(row.processing_type_code || "in_house")
             }}</template></el-table-column
           ><el-table-column label="图纸 / 模型" width="120">
-            <template #default="{ row }">{{
-              row.drawing_files?.length
-                ? `${row.drawing_files.length} 个文件`
-                : "未添加"
-            }}</template> </el-table-column
+            <template #default="{ row }">
+              <span v-if="!row.drawing_files?.length">未添加</span>
+              <el-tag v-for="file in row.drawing_files" :key="file.kind" size="small"
+                :title="file.name" :type="file.kind === 'pdf' ? 'primary' : 'success'">
+                {{ file.kind === "pdf" ? "PDF" : file.name.split(".").pop().toUpperCase() }}
+              </el-tag>
+            </template> </el-table-column
           ><el-table-column label="操作" width="150"
             ><template #default="{ $index }"
               ><el-button link type="primary" @click="configure($index)"
@@ -416,7 +436,8 @@ async function submit() {
       </template>
     </el-form>
     <template #footer
-      ><el-button :disabled="saving" @click="visible = false">取消</el-button
+      ><span v-if="uploadProgress" role="status">{{ uploadProgress }}　</span>
+      <el-button :disabled="saving" @click="visible = false">取消</el-button
       ><el-button type="primary" :loading="saving" @click="submit()">{{
         purpose === "edit"
           ? canAddProducts
@@ -426,6 +447,13 @@ async function submit() {
       }}</el-button></template
     >
     <ProductionProductBatch v-model="batchVisible" @add="addBatch" />
+    <ProductionDrawingBatch
+      v-if="drawingsVisible && canAddProducts && !saving"
+      v-model="drawingsVisible"
+      :products="products"
+      :numbers="draftNumbers"
+      @apply="(index, files) => products[index].drawing_files = files"
+    />
     <WorkOrderCreate
       v-model="productVisible"
       purpose="configure"

@@ -8,8 +8,10 @@ import {
   previewMesProductionProducts,
   type MesOption,
   type MesOrderDefinition,
+  type MesProductionProductImport,
 } from "@plugins/mes/web/src/api/mes";
 import { download } from "../quotations/api";
+import { mesProcessingTypeLabel } from "../shared";
 
 const visible = defineModel<boolean>({ default: false });
 const emit = defineEmits<{ add: [products: MesOrderDefinition[]] }>();
@@ -131,6 +133,19 @@ async function loadExcel(event: Event) {
   }
 }
 
+const priorityLabels: Record<string, string> = {
+  normal: "普通", high: "高", urgent: "紧急", low: "低",
+};
+
+function changeDueDate(row: Pick<MesProductionProductImport, "due_at">, event: Event) {
+  const input = event.target as HTMLInputElement;
+  if (!input.reportValidity()) {
+    input.value = row.due_at?.slice(0, 10) || "";
+    return;
+  }
+  row.due_at = input.value ? `${input.value}T23:59:00+08:00` : null;
+}
+
 function addExcel() {
   if (!preview.value?.items.length || preview.value.errors.length || incompleteRows.value.length) return;
   const entries = preview.value.items.map((row) => ({
@@ -143,6 +158,10 @@ function addExcel() {
       Number(row.planned_quantity),
     ),
     // 预览可能未返回 is_new。没有档案 ID 时，完整资料应作为待建档货品提交。
+    processing_type_code: row.processing_type_code ?? "in_house" as const,
+    drawing_match: { item_no: row.item_no, item_name: row.item_name },
+    priority_code: row.priority_code || "normal",
+    due_at: row.due_at || null,
     new_product: !row.product_item_id?.trim() ? {
       item_no: row.item_no,
       item_name: row.item_name,
@@ -167,7 +186,7 @@ function finish(entries: MesOrderDefinition[]) {
   <el-dialog
     v-model="visible"
     title="批量添加货品"
-    width="min(800px, 94vw)"
+    width="min(1040px, 94vw)"
     append-to-body
     :close-on-click-modal="false"
     :close-on-press-escape="!importing && !downloading"
@@ -274,6 +293,25 @@ function finish(entries: MesOrderDefinition[]) {
               label="计划数量"
               width="120"
             />
+            <el-table-column label="货品类型" width="95">
+              <template #default="{ row }">{{ mesProcessingTypeLabel(row.processing_type_code ?? "in_house") }}</template>
+            </el-table-column>
+            <el-table-column label="交付时间" width="175">
+              <template #default="{ row }">
+                <input
+                  type="date"
+                  class="batch-date"
+                  min="1900-01-01"
+                  max="9999-12-31"
+                  :aria-label="`第${row.row_no}行交付时间`"
+                  :value="row.due_at?.slice(0, 10) || ''"
+                  @change="changeDueDate(row, $event)"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="优先级" width="85">
+              <template #default="{ row }">{{ priorityLabels[row.priority_code || "normal"] }}</template>
+            </el-table-column>
             <el-table-column label="档案处理" width="115">
               <template #default="{ row }">{{ row.product_item_id ? "关联已有" : "保存时建档" }}</template>
             </el-table-column>
@@ -310,6 +348,17 @@ function finish(entries: MesOrderDefinition[]) {
 </template>
 
 <style scoped>
+.batch-date {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 4px 6px;
+  font: inherit;
+  color: inherit;
+  background: var(--el-fill-color-blank);
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+}
+
 .batch-actions {
   display: flex;
   flex-wrap: wrap;

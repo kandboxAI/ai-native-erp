@@ -690,6 +690,13 @@ export function createMesWorkOrder(data: {
   );
 }
 
+export function updateMesOperationDescriptions(id: string, version_no: number, descriptions: Record<string, string>) {
+  return http.request<ApiResponse<{ version_no: number }>>(
+    "put", `/api/mes/work-orders/${id}/operation-descriptions`,
+    { data: { version_no, descriptions } },
+  );
+}
+
 export function getMesWorkOrder(id: string) {
   return http.request<
     ApiResponse<
@@ -715,6 +722,7 @@ export function getMesWorkOrder(id: string) {
 }
 
 export type MesOrderDefinition = Parameters<typeof createMesWorkOrder>[0] & {
+  drawing_match?: { item_no: string; item_name: string };
   drawing_files?: MesProductDrawing[];
   id?: string;
   version_no?: number;
@@ -877,6 +885,9 @@ export async function getMesDispatchPeople(
 }
 
 export type MesProductionProductImport = {
+  processing_type_code?: "in_house" | "outsourced" | "purchased";
+  priority_code?: string;
+  due_at?: string | null;
   row_no: number;
   product_item_id?: string | null;
   is_new?: boolean;

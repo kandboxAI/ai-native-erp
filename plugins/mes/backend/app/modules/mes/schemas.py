@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -170,6 +170,11 @@ class WorkOrderUpdate(WorkOrderCreate):
     version_no: int = Field(ge=1)
     publish: bool = False
     refresh_equipment_requirements: bool = False
+
+
+class OperationDescriptionsUpdate(BaseModel):
+    version_no: int = Field(ge=1)
+    descriptions: dict[UUID, Annotated[str, Field(max_length=4000)]] = Field(min_length=1)
 
 
 class WorkOrderCommand(BaseModel):

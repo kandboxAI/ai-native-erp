@@ -115,6 +115,24 @@ def lifecycle_fixture(monkeypatch, status="released"):
     return user, order, task, commits, records
 
 
+def test_inline_descriptions_preserve_tasks_and_reject_stale_or_foreign_rows(monkeypatch):
+    from app.modules.mes.schemas import OperationDescriptionsUpdate
+    user, order, task, commits, records = lifecycle_fixture(monkeypatch, "draft")
+    def save(identifier, version=1):
+        body = OperationDescriptionsUpdate(version_no=version, descriptions={identifier: "按图加工\n检查尺寸"})
+        return asyncio.run(order_service.update_descriptions(order.id, body, user))
+    with pytest.raises(AppException):
+        save(uuid4())
+    assert save(task.id) == {"version_no": 2}
+    assert task.operation_description == "按图加工\n检查尺寸" and task.deleted_at is None
+    with pytest.raises(AppException):
+        save(task.id)
+    order.status_code = "in_progress"
+    with pytest.raises(AppException):
+        save(task.id, 2)
+    assert len(commits) == len(records) == 1
+
+
 def test_parent_pause_preserves_independently_paused_task(monkeypatch):
     user, order, task, commits, records = lifecycle_fixture(monkeypatch, "in_progress")
     task.status_code = "paused"

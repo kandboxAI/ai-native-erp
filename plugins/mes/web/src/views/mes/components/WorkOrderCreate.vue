@@ -14,6 +14,7 @@ import {
 import { message } from "@/utils/message";
 import { getHttpErrorMessage } from "@/utils/http";
 import RemoteSelect from "./RemoteSelect.vue";
+import { mesProcessingTypeLabel } from "../shared";
 import { hasPerms } from "@/utils/auth";
 import { getDictionaryOptions, type DictionaryOption } from "@/api/systemDictionary";
 import WorkOrderOperations from "./WorkOrderOperations.vue";
@@ -380,7 +381,7 @@ async function submit(publish = false) {
           >{{ form.planned_quantity }} {{ unit }}</el-descriptions-item
         >
         <el-descriptions-item label="货品类型">{{
-          form.processing_type_code === "outsourced" ? "委外" : "自制"
+          mesProcessingTypeLabel(form.processing_type_code)
         }}</el-descriptions-item>
       </el-descriptions>
       <div v-else class="basic-grid">

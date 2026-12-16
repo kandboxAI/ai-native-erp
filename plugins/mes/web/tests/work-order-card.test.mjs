@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { renderWorkOrderCard } from "../src/views/mes/work-orders/cardTemplate.ts";
 
@@ -21,6 +23,44 @@ const sample = {
 
 const render = (overrides = {}) =>
   renderWorkOrderCard({ ...sample, ...overrides }, "data:image/png;base64,TEST", "示例公司");
+
+test("批量打印按选择顺序分页并只调用一次打印，失败不输出部分卡片", async () => {
+  const require = createRequire(new URL("../../../core/web/package.json", import.meta.url));
+  const build = require("esbuild").buildSync({
+    entryPoints: [fileURLToPath(new URL("../src/views/mes/work-orders/printCard.ts", import.meta.url))],
+    bundle: true, write: false, format: "cjs", platform: "node",
+    external: ["qrcode", "@plugins/mes/web/src/api/mes"],
+  });
+  const module = { exports: {} };
+  const printed = [];
+  const document = {
+    createElement: () => ({ style: {}, setAttribute() {}, contentWindow: {
+      addEventListener() {}, focus() {}, print() { printed.push("print"); },
+    } }),
+    body: { append(frame) { printed.push(frame.srcdoc); frame.onload(); } },
+  };
+  const mocks = name => name === "qrcode" ? { toDataURL: async no => "QR-" + no } : {
+    async getMesWorkOrder(id) {
+      if (id === "missing") throw Error();
+      return { data: { ...sample, work_order_no: id } };
+    },
+  };
+  new Function("module", "require", "document", "__PRODUCT_BRANDING__", build.outputFiles[0].text)(
+    module, mocks, document, { title: "示例公司" },
+  );
+  const orders = ["P-3", "P-1", "P-2", "P-4", "P-5"].map(id => ({ id, work_order_no: id }));
+  const progress = [];
+  await module.exports.printProjectCards("P", orders, n => progress.push(n));
+  assert.deepEqual(progress, [4, 5]);
+  assert.equal(printed.length, 2);
+  assert.equal(printed[1], "print");
+  assert.match(printed[0], /main \+ main \{ break-before: page/);
+  assert.deepEqual(printed[0].match(/QR-P-\d/g), orders.map(order => "QR-" + order.id));
+  await assert.rejects(module.exports.printProjectCards("P", [
+    ...orders, { id: "missing", work_order_no: "P-6" },
+  ], () => {}), /P-6/);
+  assert.equal(printed.length, 2);
+});
 
 test("工单卡使用产品工单编码、实际下单日及工单快照，工序说明安全转义", () => {
   const html = render();

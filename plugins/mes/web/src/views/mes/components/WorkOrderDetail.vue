@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
+import { hasPerms } from "@/utils/auth";
+import { message } from "@/utils/message";
+import { getHttpErrorMessage } from "@/utils/http";
+import { ElMessageBox } from "element-plus";
 import {
   getMesWorkOrder,
+  updateMesOperationDescriptions,
   type MesWorkOrder,
   type MesTask,
 } from "@plugins/mes/web/src/api/mes";
@@ -25,12 +30,61 @@ const error = ref("");
 const taskVisible = ref(false);
 const taskId = ref("");
 const sourceOrderId = ref("");
+const emit = defineEmits<{ updated: [] }>();
+const edits = ref<Record<string, string>>({});
+const saving = ref(false);
+const editing = computed(() => Object.keys(edits.value).length > 0);
+const lockedReason = computed(() => {
+  if (!hasPerms("mes:work_order:manage")) return "当前账号没有工单管理权限";
+  if (detail.value?.is_process_change_pending) return "工艺变更审批中";
+  if (!detail.value?.can_edit_configuration) return "当前工单状态或执行、库存记录限制了编辑";
+  if (detail.value.operations.some(task => task.planned_start_at)) return "工序已排程，暂不可编辑";
+  return "";
+});
+async function beforeClose(done: () => void) {
+  if (saving.value) return;
+  if (editing.value) {
+    try {
+      await ElMessageBox.confirm("关闭后将丢弃未保存的工艺内容。", "关闭工单详情", {
+        confirmButtonText: "丢弃并关闭", cancelButtonText: "继续编辑",
+      });
+    } catch { return; }
+  }
+  done();
+}
+async function saveDescriptions() {
+  const order = detail.value;
+  if (!order || saving.value || lockedReason.value) return;
+  const changes = Object.fromEntries(order.operations
+    .filter(row => row.id in edits.value && edits.value[row.id] !== (row.operation_description || ""))
+    .map(row => [row.id, edits.value[row.id]]));
+  if (!Object.keys(changes).length) {
+    edits.value = {};
+    return;
+  }
+  saving.value = true;
+  try {
+    const result = await updateMesOperationDescriptions(order.id, order.version_no, changes);
+    order.version_no = result.data.version_no;
+    for (const row of order.operations) {
+      if (row.id in changes) row.operation_description = changes[row.id];
+    }
+    if (order === detail.value) edits.value = {};
+    message("工艺内容已保存", { type: "success" });
+    emit("updated");
+  } catch (cause) {
+    message(getHttpErrorMessage(cause, "保存失败，已保留编辑内容"), { type: "error" });
+  } finally {
+    saving.value = false;
+  }
+}
 function emitSource(id: string) {
   sourceOrderId.value = id;
   load();
 }
 let request = 0;
 async function load() {
+  edits.value = {};
   const current = ++request;
   detail.value = undefined;
   error.value = "";
@@ -66,6 +120,7 @@ watch(
   <el-drawer
     v-model="visible"
     title="生产工单详情"
+    :before-close="beforeClose"
     size="min(1180px, 98vw)"
     destroy-on-close
   >
@@ -85,6 +140,7 @@ watch(
           <div class="heading-actions">
             <el-button
               v-if="sourceOrderId"
+              :disabled="editing"
               @click="
                 sourceOrderId = '';
                 load();
@@ -93,7 +149,7 @@ watch(
             ><el-tag :type="mesStatusType(mesWorkOrderStatusKey(detail))">{{
               mesWorkOrderStatusLabel(detail)
             }}</el-tag
-            ><el-button type="primary" plain @click="load">刷新</el-button>
+            ><el-button type="primary" plain :disabled="editing" @click="load">刷新</el-button>
           </div>
         </div>
         <el-descriptions :column="3" border
@@ -155,6 +211,7 @@ watch(
             v-if="detail.source_work_order_no"
             link
             type="primary"
+            :disabled="editing"
             @click="emitSource(detail.source_work_order_id)"
             >{{ detail.source_work_order_no }}</el-button
           ><span v-else>来源工单不在当前查看范围内</span>
@@ -236,28 +293,40 @@ watch(
         </div>
         <div class="section-heading">
           <h3>工序明细</h3>
-          <span>点击工序查看工艺说明与执行记录</span>
+          <div v-if="editing">
+            <el-button :disabled="saving" @click="edits = {}">取消</el-button>
+            <el-button type="primary" :loading="saving" @click="saveDescriptions">保存工艺内容</el-button>
+          </div>
+          <span v-else>{{ lockedReason || "点击工序查看执行记录" }}</span>
         </div>
         <el-table :data="detail.operations" row-key="id"
           ><el-table-column
             prop="sequence_no"
             label="顺序"
             width="65"
-          /><el-table-column label="工序" min-width="145"
+          /><el-table-column label="工序" min-width="135"
             ><template #default="{ row }"
               ><el-button link type="primary" @click="inspect(row.id)"
                 >{{ row.operation_no }} · {{ row.operation_name }}</el-button
               ></template
             ></el-table-column
-          ><el-table-column label="派工人员" min-width="100"
+          ><el-table-column label="派工人员" min-width="95"
             ><template #default="{ row }">{{
               row.assigned_user_name || "未派工"
             }}</template></el-table-column
-          ><el-table-column
-            prop="work_center_name"
-            label="工作中心"
-            min-width="100"
-          /><el-table-column label="报工 / 计划" min-width="160"
+          ><el-table-column prop="operation_description" label="工艺内容" min-width="265">
+            <template #default="{ row }">
+              <el-input v-if="row.id in edits" v-model="edits[row.id]" type="textarea"
+                :aria-label="row.operation_name + '工艺内容'" :disabled="saving"
+                :autosize="{ minRows: 2 }" maxlength="4000" placeholder="填写工艺内容" />
+              <template v-else>
+                <div class="instructions">{{ row.operation_description?.trim() ? row.operation_description : '未填写' }}</div>
+                <el-button v-if="!lockedReason" link type="primary" :disabled="saving"
+                  @click="edits[row.id] = row.operation_description || ''">编辑</el-button>
+              </template>
+            </template>
+          </el-table-column>
+          <el-table-column label="报工 / 计划" min-width="130"
             ><template #default="{ row }"
               ><el-progress
                 :percentage="
