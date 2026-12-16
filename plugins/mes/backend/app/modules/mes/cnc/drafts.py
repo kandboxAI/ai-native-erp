@@ -5,6 +5,7 @@ import re
 from pydantic import ValidationError
 
 from .native_cad import converter, dwg_converter
+from .process_catalog import is_stock_cutting
 from .schemas import AnalysisRequest, Operation, Specs
 
 
@@ -100,7 +101,11 @@ def apply_draft(
                     if item.get(key) is not None
                 },
             ).model_dump(mode="json")
-            for item in analysis.get("ai", {}).get("operations", [])
+            # 兼容历史 AI 建议，仅在新建初稿或明确重新采用建议时调整。
+            for item in sorted(
+                analysis.get("ai", {}).get("operations", []),
+                key=lambda row: not is_stock_cutting(row["name"], row.get("process_type_code")),
+            )
         ]
         summary["added_operations"] = len(operations)
     updated["is_requirements_confirmed"] = False

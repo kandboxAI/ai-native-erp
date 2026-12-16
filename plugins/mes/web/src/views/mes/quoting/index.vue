@@ -168,14 +168,17 @@ function selectManufacturingProcess(operation: RecordData, id: string) {
     parameter_sources: {}
   });
 }
-function addOperation(id: string, note = "") {
+function addOperation(id: string, note = "", supplement = false) {
   const operations = form.value?.operations;
   if (!canEditOperations.value || !operations || operations.length >= MAX_QUOTE_OPERATIONS)
     return;
-  const operation = { id: crypto.randomUUID(), note };
+  const operation: RecordData = { id: crypto.randomUUID(), note };
   selectManufacturingProcess(operation, id);
   if (!("process_id" in operation)) return;
-  operations.push(operation);
+  if (supplement && (operation.process_type_code === "cutting" ||
+    (!operation.process_type_code && /下料|锯切/.test(operation.name))))
+    operations.unshift(operation);
+  else operations.push(operation);
   editingOperationId.value = operation.id;
   return operation.id;
 }
@@ -245,7 +248,7 @@ function openOperationReview() {
   detailPanels.value = ["details"];
 }
 async function supplementProcess(processId: string, workContent: string) {
-  const id = addOperation(processId, Array.from(workContent).slice(0, 1000).join(""));
+  const id = addOperation(processId, Array.from(workContent).slice(0, 1000).join(""), true);
   if (!id) return;
   await nextTick();
   globalThis.document?.getElementById(`cnc-operation-${id}`)?.scrollIntoView({ block: "nearest" });

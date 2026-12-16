@@ -25,7 +25,7 @@ from .models import CncPart, CncDrawingFile, CncQuote, CncAnalysisJob
 from .material_ai import select_material
 from .observability import event, error_metadata
 from .pricing import calculate_quote, IncompleteQuote
-from .process_catalog import process_catalog
+from .process_catalog import is_stock_cutting, process_catalog
 from .repository import repository as repo, LIST, MANAGE, ANALYZE, APPROVE, RULES
 from .rules import RuleConfig, archive_rules, apply_rules, apply_stock_rule, preserve_sources, same_value, model_dimensions
 from .schemas import Specs, Operation, AnalysisRequest
@@ -475,7 +475,10 @@ class CncService:
 
             operation = Operation(**entry, quote_rule_no=rule.id)
             if existing_index is None:
-                operations.append(operation)
+                if is_stock_cutting(operation.name, operation.process_type_code):
+                    operations.insert(0, operation)
+                else:
+                    operations.append(operation)
             else:
                 operations[existing_index] = operation
             part_edit = body.part.model_copy(update=dict(

@@ -63,3 +63,8 @@ def infer_process_type(name: str) -> str | None:
         elif alias in value:
             return key
     return None
+
+
+def is_stock_cutting(name: str, process_type_code: str | None = None) -> bool:
+    """委外工序可能没有核算类别，此时按正式档案名称识别下料。"""
+    return (process_type_code or infer_process_type(name)) == "cutting"

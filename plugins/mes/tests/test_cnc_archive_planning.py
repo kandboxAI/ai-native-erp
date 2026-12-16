@@ -27,6 +27,47 @@ def fixture(monkeypatch,selected="GY006",mode="hourly",used=True):
     return records,requests,run
 
 
+@pytest.mark.parametrize("cut_name,category,used", [
+    ("下料", "cutting", True), ("委外锯切", None, True), ("下料", "cutting", False),
+])
+def test_cutting_first_without_reordering_other_steps_or_manual_edits(monkeypatch, cut_name, category, used):
+    records, rules, decisions = [], [], []
+    for no, name, kind in [("mill", "CNC", "cnc"), ("wire", "快走丝", "wire_fast"),
+                           ("check", "QC", "inspection"), ("stock", cut_name, category)]:
+        external = kind is None
+        selected = no != "stock" or used
+        record = dict(id=uuid4(), process_no=no, process_name=name,
+                      processing_type_code="outsourced" if external else "in_house")
+        records.append(record)
+        rules.append(dict(id=no, process_id=str(record["id"]), name=name, process_type_code=kind,
+                          pricing_mode_code="external" if external else "hourly"))
+        decisions.append(dict(rule_no=no, used=selected, process_no=None,
+                              unit_hours="0.1" if selected and not external else None,
+                              reason="依据几何估算", work_content=name, evidence_refs=["geometry:bounds"] if selected else []))
+
+    def request(*args, **kwargs):
+        context = json.loads(kwargs["json"]["messages"][0]["content"].split("。整件上下文：", 1)[1])
+        assert context["factory_processes"][0]["id"] == "stock"
+        payload = json.dumps(dict(assessments=decisions, warnings=[]))
+        return NS(raise_for_status=lambda: None, json=lambda: {"choices": [
+            {"finish_reason": "stop", "message": {"content": payload}}]})
+
+    monkeypatch.setattr(ai, "cloud_request", request)
+    cfg = NS(ai_base_url="https://invalid.example/v1", ai_model="offline", ai_api_key=SecretStr("offline"), ai_request_timeout=10)
+    result = ai.plan_operations(None, dict(facts=[], operations=[], warnings=[], total_pages=0),
+        dict(documents=[], geometry={"bounds": [1, 2, 3]}), cfg, time.monotonic()+30, 2, rules, {}, records)
+    expected = (["stock"] if used else []) + ["mill", "wire", "check"]
+    assert [row["quote_rule_no"] for row in result["operations"]] == expected
+    assert [row["process_no"] for row in result["process_assessments"] if row["used"]] == expected
+    legacy = sorted(result["operations"], key=lambda row: row["quote_rule_no"] == "stock")
+    analysis = {"ai": {"operations": legacy, "planning_status": "partial"}}
+    _, draft, _ = apply_draft({}, [], analysis, str(uuid4()), 2)
+    assert [row["process_no_snapshot"] for row in draft] == expected
+    manual = list(reversed(draft))
+    _, retained, _ = apply_draft({}, manual.copy(), analysis, str(uuid4()), 2)
+    assert retained == manual
+
+
 def test_ai_sees_safe_authorized_archive_definitions_and_persists_exact_selected_process(monkeypatch):
     records,requests,run=fixture(monkeypatch)
     result=run();row=result["operations"][0]

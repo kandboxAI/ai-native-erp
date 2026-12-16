@@ -188,6 +188,10 @@ test("engineering reorders, replaces and adds operations before updating a quote
     assert.equal(state.operationReviewCount, 3);
     state.openOperationReview();
     assert.equal(state.editorTab, "cost");
+    await state.supplementProcess("cutting", "毛坯准备");
+    assert.equal(state.form.operations[0].process_id, "cutting");
+    assert.equal(state.form.operations[0].note, "毛坯准备");
+    state.form.operations.shift();
     state.moveOperation(0, -1);
     assert.deepEqual(state.form.operations.map(row => row.id), ["op1", "op2"]);
     state.moveOperation(1, -1);

@@ -23,8 +23,8 @@ import {
   type ProductDrawing,
 } from "../work-orders/productDrawings";
 
-const props = defineProps<{ orderId: string }>();
-const emit = defineEmits<{ saved: [] }>();
+const props = defineProps<{ orderId: string; orderVersion: number }>();
+const emit = defineEmits<{ saved: [previous: number, version: number]; count: [value: number | null] }>();
 type Drawing = Omit<ProductDrawing, "kind"> & {
   kind?: "pdf" | "model";
   url?: string;
@@ -105,6 +105,7 @@ async function load() {
     const result = await getMesDrawings(id);
     if (current !== request || id !== props.orderId) return;
     data.value = result.data;
+    emit("count", result.data.items.length);
     revision.value = result.data.revision_label || "";
     entries.value = result.data.items.map((row) => ({
       id: row.id,
@@ -115,8 +116,10 @@ async function load() {
     }));
     if (historyOpen.value.includes("history")) await loadHistory(1);
   } catch (cause: any) {
-    if (current === request)
+    if (current === request) {
+      emit("count", null);
       error.value = getHttpErrorMessage(cause, "图纸读取失败");
+    }
   } finally {
     if (current === request) loading.value = false;
   }
@@ -211,7 +214,7 @@ async function save() {
       releaseProductDrawings(draft);
       return;
     }
-    await saveMesDrawings(id, {
+    const result = await saveMesDrawings(id, {
       version_no: version,
       revision_label: label,
       change_note: note,
@@ -220,7 +223,7 @@ async function save() {
     markProductDrawingsBound(draft);
     if (current !== request || id !== props.orderId) return;
     message("文件已更新，旧文件保留在历史版本中", { type: "success" });
-    emit("saved");
+    emit("saved", version, result.data.version_no);
     await load();
   } catch (cause: any) {
     if (current === request) {
@@ -255,6 +258,9 @@ watch(historyOpen, (value) => {
   if (value.includes("history")) loadHistory(1);
 });
 watch(() => props.orderId, load, { immediate: true });
+watch(() => props.orderVersion, (version, previous) => {
+  if (data.value && data.value.version_no === previous) data.value.version_no = version;
+});
 onBeforeUnmount(() => {
   ++request;
   ++historyRequest;
