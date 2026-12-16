@@ -76,6 +76,38 @@ class OrderService:
                     "assigned_user_name": names.get(row.assigned_user_id),
                     "is_quality_required": row.is_quality_required, "operation_description": row.operation_description} for row in operations]}
 
+    async def update_descriptions(self, order_id, body, user):
+        from .inventory_service import inventory_service
+        async with get_session_context() as session:
+            order = await self._get(session, order_id, user)
+            if order.version_no != body.version_no:
+                raise _conflict("工单已更新，请刷新后重新核对工艺内容")
+            if order.is_process_change_pending or order.status_code not in {"draft", "released"}:
+                raise _conflict("工单状态已变化或存在待审批工艺变更")
+            await service._ensure_no_pending_change(session, order.id)
+            if await repository.history_exists(session, order.id) or await inventory_service.has_history(session, order.id):
+                raise _conflict("工单已有执行或库存记录，不能直接修改工艺内容")
+            tasks = await repository.work_order_operations(session, order.id)
+            if any(task.planned_start_at is not None for task in tasks):
+                raise _conflict("工序已有排程，请先清空计划时间")
+            if body.descriptions.keys() - {task.id for task in tasks}:
+                raise _conflict("工序已变化或不属于本工单，请刷新后重试")
+            changed = 0
+            for task in tasks:
+                if task.id not in body.descriptions:
+                    continue
+                value = body.descriptions[task.id] or None
+                if value != task.operation_description:
+                    task.operation_description = value
+                    task.updated_at, task.updated_by = utc_now(), user.user_id
+                    task.version_no += 1
+                    changed += 1
+            if changed:
+                repository.add(session, touch(order, user, "updated", previous=order.status_code,
+                    note=f"修改 {changed} 道工序的工艺内容"))
+                await session.commit()
+            return {"version_no": order.version_no}
+
     async def update(self, order_id, body, user):
         async with get_session_context() as session:
             order = await self._get(session, order_id, user)

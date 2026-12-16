@@ -23,6 +23,7 @@ from .schemas import (
     MesOptionQuery,
     WorkOrderUpdate,
     WorkOrderCommand,
+    OperationDescriptionsUpdate,
     ProjectPlaceOrder,
     ProductionOrderCreate,
     ProductionOrderUpdate,
@@ -301,6 +302,12 @@ async def order_definition(work_order_id: UUID, user: AuthenticatedUser = Depend
 async def place_production_order(project_id: UUID, body: ProjectPlaceOrder,
     user: AuthenticatedUser = Depends(require_permissions(["mes:work_order:manage"]))):
     return success_response(await order_service.place_project(project_id, body, user))
+
+
+@router.put("/work-orders/{work_order_id}/operation-descriptions", summary="修改工单工艺内容")
+async def update_operation_descriptions(work_order_id: UUID, body: OperationDescriptionsUpdate,
+        user: AuthenticatedUser = Depends(require_permissions(["mes:work_order:manage"]))):
+    return success_response(await order_service.update_descriptions(work_order_id, body, user))
 
 
 @router.put("/work-orders/{work_order_id}", summary="变更工单配置或交期")

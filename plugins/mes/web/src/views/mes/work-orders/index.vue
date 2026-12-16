@@ -41,7 +41,7 @@ import OrderActions from "../components/OrderActions.vue";
 import RemoteSelect from "../components/RemoteSelect.vue";
 import OperationRouteProgress from "../components/OperationRouteProgress.vue";
 import OperationReportsDialog from "../components/OperationReportsDialog.vue";
-import { openWorkOrderCard } from "./printCard";
+import { openWorkOrderCard, printProjectCards } from "./printCard";
 import { loadMesViews, saveMesViews, type MesSavedView } from "./savedViews";
 
 defineOptions({ name: "MesWorkOrders" });
@@ -49,6 +49,37 @@ const props = defineProps<{ repairOnly?: boolean }>();
 const route = useRoute(),
   router = useRouter();
 const sourceVisible = ref(false);
+const printVisible = ref(false);
+const printProject = ref<MesProductionOrder>();
+const printSelection = ref(new Set<string>());
+const preparing = ref(false);
+const preparedCount = ref(0);
+const printOrders = computed(() => printProject.value?.orders || []);
+function chooseCards(project: MesProductionOrder) {
+  printProject.value = project;
+  printSelection.value = new Set(project.orders.filter(order => order.status_code !== "cancelled").map(order => order.id));
+  printVisible.value = true;
+}
+function selectAllCards(checked: boolean) {
+  printSelection.value = new Set(checked ? printOrders.value.map(order => order.id) : []);
+}
+async function printSelectedCards() {
+  if (preparing.value || !printProject.value || !printSelection.value.size) return;
+  preparing.value = true;
+  preparedCount.value = 0;
+  try {
+    await printProjectCards(
+      printProject.value.production_order_no,
+      printOrders.value.filter(order => printSelection.value.has(order.id)),
+      count => (preparedCount.value = count),
+    );
+    printVisible.value = false;
+  } catch (error) {
+    message(error instanceof Error ? error.message : "工单卡生成失败", { type: "error" });
+  } finally {
+    preparing.value = false;
+  }
+}
 const operationReportsVisible = ref(false);
 const reportContext = ref<{
   work_order_id: string;
@@ -87,6 +118,38 @@ async function newRepair() {
 const rows = ref<MesWorkOrder[]>([]);
 const projects = ref<MesProductionOrder[]>([]);
 const viewMode = ref<"project" | "product">("product");
+const projectId = computed(() => typeof route.query.production_order_id === "string"
+  ? route.query.production_order_id : undefined);
+const projectNumber = ref("");
+const selectedCards = ref(new Map<string, MesWorkOrder>());
+const pageSelected = computed(() => rows.value.filter(row => selectedCards.value.has(row.id)).length);
+function selectCard(row: MesWorkOrder, checked: boolean) {
+  if (checked) selectedCards.value.set(row.id, row);
+  else selectedCards.value.delete(row.id);
+}
+function openProducts(project: MesProductionOrder) {
+  router.push({ path: route.path, query: { ...route.query, production_order_id: project.id } });
+}
+function changeMode() {
+  if (projectId.value) {
+    const query = { ...route.query };
+    delete query.production_order_id;
+    router.replace({ path: route.path, query });
+  } else search();
+}
+async function printChecked() {
+  if (preparing.value || !selectedCards.value.size) return;
+  preparing.value = true;
+  preparedCount.value = 0;
+  try {
+    await printProjectCards(projectNumber.value || "生产", [...selectedCards.value.values()],
+      count => (preparedCount.value = count));
+  } catch (cause) {
+    message(cause instanceof Error ? cause.message : "工单卡生成失败", { type: "error" });
+  } finally {
+    preparing.value = false;
+  }
+}
 const total = ref(0),
   page = ref(1),
   pageSize = ref(10);
@@ -134,10 +197,7 @@ let request = 0;
 function query(): MesListParams {
   return {
     ...filters,
-    production_order_id:
-      typeof route.query.production_order_id === "string"
-        ? route.query.production_order_id
-        : undefined,
+    production_order_id: projectId.value,
     ...(props.repairOnly ? { order_type_code: "repair" } : {}),
     created_from: createdRange.value?.[0],
     created_to: createdRange.value?.[1],
@@ -161,6 +221,8 @@ async function load() {
       const res = await getMesWorkOrders(params);
       if (current === request) {
         rows.value = res.data.items;
+        if (projectId.value && rows.value.length)
+          projectNumber.value = rows.value[0].production_order_no || projectNumber.value;
         total.value = res.data.total;
       }
     }
@@ -176,6 +238,7 @@ async function load() {
   }
 }
 function search() {
+  selectedCards.value.clear();
   page.value = 1;
   load();
 }
@@ -390,7 +453,12 @@ function removeView() {
   }
 }
 onMounted(load);
-watch(() => route.query.production_order_id, search);
+watch(projectId, id => {
+  projectNumber.value = projects.value.find(project => project.id === id)?.production_order_no || "";
+  rows.value = [];
+  if (id) viewMode.value = "product";
+  reset();
+});
 </script>
 
 <template>
@@ -423,7 +491,7 @@ watch(() => route.query.production_order_id, search);
     </div>
     <el-card shadow="never">
       <div class="view-toolbar">
-        <el-radio-group v-if="!repairOnly" v-model="viewMode" @change="search"
+        <el-radio-group v-if="!repairOnly" v-model="viewMode" @change="changeMode"
           ><el-radio-button value="project">工单 / 项目</el-radio-button
           ><el-radio-button value="product"
             >货品 / 执行工单</el-radio-button
@@ -443,6 +511,10 @@ watch(() => route.query.production_order_id, search);
         ><el-button v-if="selectedView" link type="danger" @click="removeView"
           >删除视图</el-button
         >
+      </div>
+      <div v-if="projectId" class="view-toolbar">
+        <strong>当前项目 {{ projectNumber || "（已限定）" }}</strong>
+        <el-button link type="primary" @click="changeMode">查看全部货品</el-button>
       </div>
       <el-form inline class="erp-query-form" @submit.prevent="search">
         <el-form-item label="搜索"
@@ -557,6 +629,12 @@ watch(() => route.query.production_order_id, search);
           >重新加载</el-button
         ></el-alert
       >
+      <div v-if="viewMode === 'product' && !repairOnly" class="view-toolbar">
+        <el-button type="primary" :disabled="loading || !selectedCards.size" :loading="preparing" @click="printChecked">
+          {{ preparing ? `正在生成 ${preparedCount} 张` : `批量打印工单卡（${selectedCards.size}）` }}
+        </el-button>
+        <el-button v-if="selectedCards.size" link :disabled="preparing" @click="selectedCards.clear()">清空选择</el-button>
+      </div>
       <el-table
         v-if="viewMode === 'project'"
         v-loading="loading"
@@ -609,7 +687,13 @@ watch(() => route.query.production_order_id, search);
           prop="production_order_no"
           label="工单 / 项目编号"
           min-width="190"
-        /><el-table-column
+        >
+          <template #default="{ row }">
+            <el-button link type="primary" title="查看本项目全部货品" @click.stop="openProducts(row as MesProductionOrder)">
+              {{ row.production_order_no }}
+            </el-button>
+          </template>
+        </el-table-column><el-table-column
           prop="project_name"
           label="项目名称"
           min-width="180"
@@ -661,7 +745,7 @@ watch(() => route.query.production_order_id, search);
             ></template
           ></el-table-column
         ><RecordTimeColumns />
-        <el-table-column label="项目操作" min-width="235" fixed="right"
+        <el-table-column label="项目操作" min-width="310" fixed="right"
           ><template #default="{ row }"
             ><el-button
               v-if="
@@ -694,6 +778,8 @@ watch(() => route.query.production_order_id, search);
               :disabled="!!busyId"
               @click="projectCommand('copy', row)"
               >复制</el-button
+            ><el-button link type="primary" :disabled="!!busyId || !row.orders.length"
+              @click="chooseCards(row as MesProductionOrder)">批量打印工单卡</el-button
             ></template
           ></el-table-column
         >
@@ -705,6 +791,18 @@ watch(() => route.query.production_order_id, search);
         row-key="id"
         empty-text="暂无符合条件的工单"
       >
+        <el-table-column v-if="!repairOnly" width="48" fixed="left" align="center">
+          <template #header>
+            <el-checkbox aria-label="全选本页货品" :disabled="preparing || !rows.length"
+              :model-value="rows.length > 0 && pageSelected === rows.length"
+              :indeterminate="pageSelected > 0 && pageSelected < rows.length"
+              @change="rows.forEach(item => selectCard(item, !!$event))" />
+          </template>
+          <template #default="{ row }">
+            <el-checkbox :aria-label="row.work_order_no" :disabled="preparing"
+              :model-value="selectedCards.has(row.id)" @change="selectCard(row as MesWorkOrder, !!$event)" />
+          </template>
+        </el-table-column>
         <el-table-column label="工单 / 产品" min-width="240"
           ><template #default="{ row }"
             ><el-button
@@ -825,7 +923,40 @@ watch(() => route.query.production_order_id, search);
       :step="editorStep"
       :initial-order="definition"
       @created="created"
-    /><WorkOrderDetail v-model="detailVisible" :work-order-id="orderId" />
+    /><WorkOrderDetail v-model="detailVisible" :work-order-id="orderId" @updated="load()" />
+    <el-dialog v-model="printVisible" title="批量打印工单卡" width="min(850px, 95vw)"
+      :show-close="!preparing" :close-on-press-escape="!preparing" :close-on-click-modal="false">
+      <p>{{ printProject?.production_order_no }} · {{ printProject?.project_name }}</p>
+      <p>每款货品单独起页，已取消的工单默认不勾选。</p>
+      <el-table :data="printOrders" row-key="id" max-height="440">
+        <el-table-column width="56" align="center">
+          <template #header>
+            <el-checkbox aria-label="全选工单" :disabled="preparing"
+              :model-value="printSelection.size === printOrders.length"
+              :indeterminate="printSelection.size > 0 && printSelection.size < printOrders.length"
+              @change="selectAllCards(!!$event)" />
+          </template>
+          <template #default="{ row }">
+            <el-checkbox :aria-label="row.work_order_no" :disabled="preparing"
+              :model-value="printSelection.has(row.id)"
+              @change="$event ? printSelection.add(row.id) : printSelection.delete(row.id)" />
+          </template>
+        </el-table-column>
+        <el-table-column prop="work_order_no" label="产品工单号" min-width="165" />
+        <el-table-column prop="product_item_no" label="货品编码" min-width="135" />
+        <el-table-column prop="product_item_name" label="货品名称" min-width="165" />
+        <el-table-column prop="planned_quantity" label="计划数量" width="95" />
+        <el-table-column label="状态" width="105">
+          <template #default="{ row }">{{ mesWorkOrderStatusLabel(row) }}</template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button :disabled="preparing" @click="printVisible = false">取消</el-button>
+        <el-button type="primary" :disabled="!printSelection.size" :loading="preparing" @click="printSelectedCards">
+          {{ preparing ? `正在生成 ${preparedCount} / ${printSelection.size}` : `打印所选（${printSelection.size}）` }}
+        </el-button>
+      </template>
+    </el-dialog>
     <WorkOrderProcessChanges v-model="processChangesVisible" :order-id="processChangeOrderId"
       @changed="load" @repair="id => { processChangesVisible = false; handleCommand('detail', { id }); }" />
   </div>

@@ -14,7 +14,7 @@ const { createRenderer, reactive, nextTick } = require("vue");
 const directory = fileURLToPath(new URL("../src/views/mes/", import.meta.url));
 const bundle = await build({
   stdin: {
-    contents: `export {default as Order} from './sales-orders/OrderPage.vue';export {default as History} from './quotations/HistoricalPrices.vue';export {default as Edit} from './sales-orders/CustomerOrderEdit.vue';export {default as Tiers} from './quotations/QuantityTiers.vue';export {default as Project} from './components/ProductionOrderEditor.vue';export {default as Batch} from './components/ProductionProductBatch.vue';`,
+    contents: `export {default as Order} from './sales-orders/OrderPage.vue';export {default as History} from './quotations/HistoricalPrices.vue';export {default as Edit} from './sales-orders/CustomerOrderEdit.vue';export {default as Tiers} from './quotations/QuantityTiers.vue';export {default as Project} from './components/ProductionOrderEditor.vue';export {default as Batch} from './components/ProductionProductBatch.vue';export {default as Drawings} from './components/ProductionDrawingBatch.vue';`,
     resolveDir: directory,
   },
   bundle: true,
@@ -40,7 +40,7 @@ const bundle = await build({
             export const updateMesProductionOrder=async (id,body)=>globalThis.__orderFixture.calls.push({id,...body});
             export const getMesOrgOptions=async()=>[];`,
           "@plugins/mes/web/src/api/mesArchives": `export const archiveOptions=async()=>[];`,
-          "@/api/systemFile": `export const uploadFile=async()=>{};export const discardFile=async()=>{};`,
+          "@/api/systemFile": `export const uploadFile=async file=>({id:file.name});export const discardFile=async()=>{};`,
         };
         builder.onResolve({ filter: /.*/ }, (args) => {
           if (mocks[args.path]) return { path: args.path, namespace: "mock" };
@@ -53,7 +53,7 @@ const bundle = await build({
         }));
         builder.onLoad({ filter: /\.vue$/ }, (args) => {
           if (
-            !/(OrderPage|HistoricalPrices|CustomerOrderEdit|QuantityTiers|ProductionOrderEditor|ProductionProductBatch)\.vue$/.test(
+            !/(OrderPage|HistoricalPrices|CustomerOrderEdit|QuantityTiers|ProductionOrderEditor|ProductionProductBatch|ProductionDrawingBatch)\.vue$/.test(
               args.path,
             )
           )
@@ -75,8 +75,8 @@ new Function("require", "module", "exports", bundle.outputFiles[0].text)(
   module,
   module.exports,
 );
-const { Order, History, Edit, Tiers, Project, Batch } = module.exports;
-for (const component of [Order, History, Edit, Tiers, Project, Batch]) component.render = () => null;
+const { Order, History, Edit, Tiers, Project, Batch, Drawings } = module.exports;
+for (const component of [Order, History, Edit, Tiers, Project, Batch, Drawings]) component.render = () => null;
 const renderer = createRenderer({
   createElement: () => ({ children: [] }),
   createText: (text) => ({ text }),
@@ -937,14 +937,22 @@ test("Excel new goods retain their catalog draft through project submission with
     batch.state.visible = true;
     await flush();
     batch.f.excelPreview = { errors: [], items: [
-      { row_no: 2, product_item_id: null, item_no: "213123", item_name: "qwe", unit_code: "piece", planned_quantity: "4" },
+      { row_no: 2, product_item_id: null, item_no: "213123", item_name: "qwe", unit_code: "piece", planned_quantity: "4", processing_type_code: "outsourced" },
       { row_no: 3, product_item_id: "existing-id", item_no: "P2", item_name: "旧件", unit_code: "kg", planned_quantity: "2" },
+      { row_no: 4, product_item_id: "buy-id", item_no: "P3", item_name: "采购件", unit_code: "kg", planned_quantity: "1",
+        processing_type_code: "purchased", priority_code: "urgent", due_at: "2027-01-02T23:59:00+08:00" },
     ] };
     await batch.state.loadExcel({ target: { files: [{ name: "batch.xlsx", size: 100 }], value: "" } });
+    batch.state.changeDueDate(batch.state.preview.items[0], {
+      target: { value: "2027-01-01", reportValidity: () => true },
+    });
     batch.state.addExcel();
     await project.state.submit();
     const rows = batch.f.calls[0].products;
     assert.deepEqual(rows[0].new_product, { item_no: "213123", item_name: "qwe", unit_code: "piece", specification: undefined });
+    assert.deepEqual(rows.map(row => row.processing_type_code), ["outsourced", "in_house", "purchased"]);
+    assert.deepEqual(rows.map(row => row.priority_code), ["normal", "normal", "urgent"]);
+    assert.deepEqual(rows.map(row => row.due_at), ["2027-01-01T23:59:00+08:00", null, "2027-01-02T23:59:00+08:00"]);
     assert.equal(rows[0].product_item_id, "");
     assert.equal(rows[1].product_item_id, "existing-id");
     assert.equal(rows[1].new_product, null);
@@ -952,6 +960,117 @@ test("Excel new goods retain their catalog draft through project submission with
     batch.stop();
     project.stop();
   }
+});
+
+test("batch drawings pair with Excel goods and upload only on project save", async () => {
+  const project = await fixture(Project);
+  project.state.visible = true;
+  await nextTick();
+  Object.assign(project.state.form, { org_id: "org", production_order_no: "PO", project_name: "项目" });
+  const batch = await fixture(Batch, { onAdd: project.state.addBatch });
+  batch.state.preview = { errors: [], items: Array.from({length: 125}, (_, i) => ({
+    item_no: "P" + i, item_name: "货品" + i, unit_code: "piece", planned_quantity: "1",
+    product_item_id: i ? "id" + i : null,
+  })) };
+  batch.state.addExcel();
+  const products = project.state.products;
+  const drawings = await fixture(Drawings, {
+    products, numbers: project.state.draftNumbers,
+    onApply: (index, files) => { products[index].drawing_files = files; },
+  });
+  try {
+    drawings.state.addFiles(products.flatMap((_, i) => [
+      { name: "货品" + i + ".step", size: 200, type: "application/step" },
+      { name: "p" + i + ".PDF", size: 100, type: "application/pdf" },
+    ]));
+    assert.equal(drawings.state.review.ready.size, 125);
+    assert.equal(drawings.state.pageRows.length, 20);
+    assert.equal(products[0].drawing_files, undefined);
+    drawings.state.apply();
+    assert.equal(products[0].drawing_files[0].id, undefined);
+    await project.state.submit();
+    const rows = drawings.f.calls[0].products;
+    assert.deepEqual(rows[124].drawing_attachment_ids, ["p124.PDF", "货品124.step"]);
+    assert.deepEqual(rows[0].drawing_attachment_ids, ["p0.PDF", "货品0.step"]);
+    assert.ok(!("drawing_match" in rows[0]));
+  } finally {
+    drawings.stop(); batch.stop(); project.stop();
+  }
+});
+
+test("drawing pairs find embedded drawing numbers, preferring exact and rejecting partial or ambiguous matches", async () => {
+  const {state, stop} = await fixture(Drawings, {
+    products: [
+      {product_label: "P1 · DW-028-00 · 轴 / 钢"},
+      {drawing_match: {item_no: "P2", item_name: "DW-026-00 · 支架"}},
+      {new_product: {item_no: "P3", item_name: "定位板（A.02+）"}},
+      {product_label: "P4 · P2 · 盖板"},
+      {product_label: "P5 · 盖板 · DW-026-001"},
+    ],
+    numbers: ["O1", "O2", "O3", "O4", "O5"],
+  });
+  try {
+    state.addFiles(["DW-026-00.pdf", "dw-026-00.STEP", "DW-028-00.pdf", "DW-028-00.stp",
+      "A.02+.pdf", "P2.pdf", "盖板.pdf", "DW-028.pdf", "AX02+.stp", "钢.pdf"]
+      .map(name => ({name, size: 100})));
+    assert.deepEqual(state.entries.slice(0, 5).map(item => item.target), [1, 1, 0, 0, 2]);
+    assert.ok(state.entries.slice(0, 5).every(item => item.method === "模糊匹配"));
+    assert.equal(state.entries[5].target, 1);
+    assert.equal(state.entries[5].method, "精确匹配");
+    assert.equal(state.entries[6].reason, "匹配到多个货品");
+    assert.ok(state.entries.slice(7).every(item => item.reason === "未匹配货品"));
+    assert.equal(state.review.rows[0].issue, "同类文件重复");
+    state.entries.splice(5);
+    assert.equal(state.review.issues.length, 0);
+    assert.equal(state.review.ready.get(1).length, 2);
+  } finally { stop(); }
+});
+
+test("remove pending across pages keeps matched files and removes both sides of a conflict", async () => {
+  const applied = [];
+  const {state, stop} = await fixture(Drawings, {
+    products: [{product_label: "A · 件"}, {product_label: "B · 板"}],
+    numbers: ["PO-001", "PO-002"], onApply: (...args) => applied.push(args),
+  });
+  try {
+    state.addFiles(["A.pdf", "A.step", "B.pdf", "PO-002.pdf",
+      ...Array.from({length: 23}, (_, i) => `extra${i}.pdf`),
+    ].map(name => ({name, size: 100})));
+    state.issuesOnly = true;
+    await nextTick();
+    state.page = 2;
+    assert.equal(state.review.issues.length, 25);
+    state.removePending();
+    assert.equal(state.issuesOnly, false);
+    assert.equal(state.page, 1);
+    assert.deepEqual(state.entries.map(entry => entry.name), ["A.pdf", "A.step"]);
+    state.apply();
+    assert.equal(applied.length, 1);
+    assert.equal(applied[0][0], 0);
+  } finally { stop(); }
+});
+
+test("batch drawings require explicit resolution of duplicates, ambiguous and invalid files", async () => {
+  const applied = [];
+  const {state, stop} = await fixture(Drawings, {
+    products: [{new_product: {item_no: "A"}, drawing_files: [{kind:"pdf",name:"old.pdf"}]}, {product_label:"A · 件"}],
+    numbers: ["PO-001", "PO-002"], onApply: (...args) => applied.push(args),
+  });
+  try {
+    state.addFiles(["A.pdf", "PO-001.pdf", "PO-002.stp", "PO-002.step", "B.pdf", "C.exe", "D.pdf"]
+      .map(name => ({name, size: name === "D.pdf" ? 21 * 1024 * 1024 : 100})));
+    assert.deepEqual(state.review.issues.map(row => row.issue), [
+      "匹配到多个货品", "已有同类附件", "同类文件重复", "同类文件重复",
+      "未匹配货品", "不支持该图纸或模型格式", "每个文件须大于0且不超过20MB",
+    ]);
+    state.entries[0].target = 1;
+    state.apply();
+    assert.equal(applied.length, 0);
+    state.entries = [state.entries[0], state.entries[2]];
+    state.apply();
+    assert.equal(applied.length, 1);
+    assert.equal(applied[0][0], 1);
+  } finally { stop(); }
 });
 
 test("incomplete Excel preview cannot be submitted as a product", async () => {

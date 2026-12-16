@@ -39,6 +39,10 @@ function field(label: string, value: unknown, style = "") {
 }
 
 export function renderWorkOrderCard(data: CardData, qr: string, company: string) {
+  return renderCardDocument(data.work_order_no, [renderCardPage(data, qr, company)]);
+}
+
+export function renderCardPage(data: CardData, qr: string, company: string) {
   // 外部货品编码为产品工单号。项目自动编号形如 项目号-003。
   const sequence = data.production_order_id
     ? data.work_order_no.match(/-0*([1-9]\d*)$/)?.[1]
@@ -54,31 +58,7 @@ export function renderWorkOrderCard(data: CardData, qr: string, company: string)
       <td>${text(row.operation_description)}</td>
     </tr>`;
   });
-  return `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<title>${text(data.work_order_no)} 工单卡</title>
-<style>
-@page { size: A4 portrait; margin: 7mm 12mm; }
-* { box-sizing: border-box; }
-body { margin: 0; background: white; color: #000; font: 10pt/1.45 Arial, "Microsoft YaHei", sans-serif; overflow-wrap: anywhere; }
-main { max-width: 186mm; margin: auto; padding-top: 2mm; }
-h1 { margin: 0 34mm 4mm; text-align: center; font-size: 16pt; line-height: 1.35; }
-img { float: right; width: 35mm; height: 35mm; margin: -3mm -3mm 1mm 2mm; }
-header { display: flow-root; break-inside: avoid; }
-.summary { display: grid; grid-template-columns: 42% 33% 25%; margin-right: 34mm; }
-.field { display: flex; align-items: baseline; min-width: 0; min-height: 7mm; padding-right: 1mm; break-inside: avoid; }
-.field span { white-space: nowrap; text-align: right; flex: none; width: 5.5em; margin-right: .6em; }
-.field div, td { white-space: pre-wrap; min-width: 0; }
-.quantity span { margin-right: .15em; width: auto; }
-.wide { grid-column: 1 / -1; }
-.remark { margin-top: 2mm; min-height: 10mm; }
-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 9pt; }
-thead { display: table-header-group; }
-tr { break-inside: avoid; }
-th, td { border: .25mm solid black; padding: 2mm 1.4mm; text-align: left; }
-td:first-child, th { text-align: center; }
-@media screen { body { padding: 7mm 12mm; min-width: 210mm; } }
-</style></head><body><main>
+  return `<main>
 <header>
 <img alt="工单二维码" src="${text(qr)}">
 <h1>${text(company)}</h1>
@@ -99,5 +79,34 @@ ${field("货品备注", data.product_note, "remark")}
 <colgroup><col style="width:7%"><col style="width:23%"><col style="width:22%"><col style="width:13%"><col></colgroup>
 <thead><tr><th>顺序</th><th>工序号 / 名称</th><th>工作中心 / 站</th><th>计划</th><th>工艺说明</th></tr></thead>
 <tbody>${rows.join("")}</tbody></table>
-</main></body></html>`;
+</main>`;
+}
+
+export function renderCardDocument(title: string, pages: string[]) {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>${text(title)} 工单卡</title>
+<style>
+@page { size: A4 portrait; margin: 7mm 12mm; }
+* { box-sizing: border-box; }
+body { margin: 0; background: white; color: #000; font: 10pt/1.45 Arial, "Microsoft YaHei", sans-serif; overflow-wrap: anywhere; }
+main { max-width: 186mm; margin: auto; padding-top: 2mm; }
+main + main { break-before: page; }
+h1 { margin: 0 34mm 4mm; text-align: center; font-size: 16pt; line-height: 1.35; }
+img { float: right; width: 35mm; height: 35mm; margin: -3mm -3mm 1mm 2mm; }
+header { display: flow-root; break-inside: avoid; }
+.summary { display: grid; grid-template-columns: 42% 33% 25%; margin-right: 34mm; }
+.field { display: flex; align-items: baseline; min-width: 0; min-height: 7mm; padding-right: 1mm; break-inside: avoid; }
+.field span { white-space: nowrap; text-align: right; flex: none; width: 5.5em; margin-right: .6em; }
+.field div, td { white-space: pre-wrap; min-width: 0; }
+.quantity span { margin-right: .15em; width: auto; }
+.wide { grid-column: 1 / -1; }
+.remark { margin-top: 2mm; min-height: 10mm; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 9pt; }
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+th, td { border: .25mm solid black; padding: 2mm 1.4mm; text-align: left; }
+td:first-child, th { text-align: center; }
+@media screen { body { padding: 7mm 12mm; min-width: 210mm; } }
+</style></head><body>${pages.join("")}</body></html>`;
 }
