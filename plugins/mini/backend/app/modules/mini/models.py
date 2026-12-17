@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Index, Numeric, Text, text
+from sqlalchemy import CheckConstraint, DateTime, Index, Numeric, Text, text
 from sqlmodel import Field, SQLModel
 
 from app.framework.db.models import (
@@ -311,6 +311,109 @@ class SampleProject(SQLModel, table=True):
     updated_by: UUID | None = audit_user_field("修改人")
     deleted_at: datetime | None = deleted_at_field()
     deleted_by: UUID | None = audit_user_field("删除人")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectTask(SQLModel, table=True):
+    """项目任务：项目内一个可独立分配和跟踪的工作项。"""
+
+    __tablename__ = "mini_project_task"
+    __table_args__ = (
+        Index("idx_mini_project_task_org_id_project_id", "org_id", "project_id"),
+        CheckConstraint("estimated_hours >= 0 AND actual_hours >= 0", name="hours_nonnegative"),
+        CheckConstraint("planned_end_at >= planned_start_at", name="planned_time_order"),
+        {"comment": "项目任务：一行为一个项目内的工作项；工时为人工登记的累计小时，不参与工资或成本核算。"},
+    )
+
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    project_id: UUID = Field(foreign_key="mini_project.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属项目；引用 mini_project.id；归属组织须与项目一致"})
+    task_name: str = Field(max_length=200, nullable=False, sa_column_kwargs={"comment": "任务名称；敏感：内部自由文本，不默认提供给 AI"})
+    description: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "任务说明与验收要求；敏感：内部自由文本，不默认提供给 AI"})
+    status_code: str = Field(default="todo", max_length=64, nullable=False, sa_column_kwargs={"comment": "任务状态；字典 mini_project_task_status"})
+    priority_code: str = Field(default="normal", max_length=64, nullable=False, sa_column_kwargs={"comment": "优先级；字典 mini_project_task_priority"})
+    assignee_employee_id: UUID | None = Field(default=None, foreign_key="mini_employee.id", ondelete="RESTRICT", index=True, sa_column_kwargs={"comment": "负责人；引用 mini_employee.id；仅选项目所属组织人员；敏感：个人"})
+    planned_start_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "计划开始时间；带时区"})
+    planned_end_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "计划完成时间；不得早于计划开始时间；带时区"})
+    estimated_hours: Decimal = Field(default=Decimal("0"), sa_type=Numeric(10, 2), nullable=False, sa_column_kwargs={"server_default": text("0"), "comment": "预计工时；小时，非负，精确到 0.01 小时"})
+    actual_hours: Decimal = Field(default=Decimal("0"), sa_type=Numeric(10, 2), nullable=False, sa_column_kwargs={"server_default": text("0"), "comment": "实际累计工时；小时，人工登记，非负，不自动计薪"})
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "实际完成时间；进入已完成状态时记录，重新打开时清空；带时区"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectTaskTag(SQLModel, table=True):
+    __tablename__ = "mini_project_task_tag"
+    __table_args__ = (
+        Index("uk_mini_project_task_tag_task_id_tag_name", "task_id", "tag_name", unique=True, postgresql_where=text("deleted_at is null")),
+        {"comment": "任务标签：一行为一个任务上的一个标签；同任务有效标签名唯一。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    task_id: UUID = Field(foreign_key="mini_project_task.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属任务；引用 mini_project_task.id；组织与任务一致"})
+    tag_name: str = Field(max_length=32, nullable=False, sa_column_kwargs={"comment": "标签名称；去除首尾空白；敏感：内部自由文本，不默认提供给 AI"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectTaskParticipant(SQLModel, table=True):
+    """任务参与者：一个任务与一个人员名册成员的有效参与关系。"""
+
+    __tablename__ = "mini_project_task_participant"
+    __table_args__ = (
+        Index("uk_mini_project_task_participant_task_id_employee_id", "task_id", "employee_id", unique=True, postgresql_where=text("deleted_at is null")),
+        {"comment": "任务参与者：一行为一个任务的一名参与人员；与任务同组织，负责人可同时参与。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    task_id: UUID = Field(foreign_key="mini_project_task.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属任务；引用 mini_project_task.id；组织与任务一致"})
+    employee_id: UUID = Field(foreign_key="mini_employee.id", nullable=False, ondelete="RESTRICT", index=True, sa_column_kwargs={"comment": "参与者；引用 mini_employee.id；选择任务所属组织的人员名册成员；敏感：个人"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class DailyReport(SQLModel, table=True):
+    """员工日报：一名员工一天一份直接汇报，可关联一个项目和任务。"""
+
+    __tablename__ = "mini_daily_report"
+    __table_args__ = (
+        Index("uk_mini_daily_report_employee_id_report_date", "employee_id", "report_date", unique=True, postgresql_where=text("deleted_at is null")),
+        Index("idx_mini_daily_report_org_id_report_date", "org_id", "report_date"),
+        Index("idx_mini_daily_report_user_id_report_date", "user_id", "report_date"),
+        CheckConstraint("task_id IS NULL OR project_id IS NOT NULL", name="task_requires_project"),
+        {"comment": "员工日报：一行为一名员工某日的工作汇报；每天一份，可补报和修改本人内容，无审批，不自动累计任务工时。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    employee_id: UUID = Field(foreign_key="mini_employee.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "汇报员工；引用 mini_employee.id；由当前账号有效绑定确定；敏感：个人"})
+    user_id: UUID = Field(foreign_key="sys_user.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "汇报租户用户；引用 sys_user.id；仅该账号且当前绑定同一员工时可修改；敏感：个人"})
+    report_date: date = Field(nullable=False, sa_column_kwargs={"comment": "日报所属日期；按本地业务日期填写，不允许未来日期"})
+    project_id: UUID | None = Field(default=None, foreign_key="mini_project.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "关联项目；引用 mini_project.id；可空，须与员工同组织"})
+    task_id: UUID | None = Field(default=None, foreign_key="mini_project_task.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "关联任务；引用 mini_project_task.id；可空，须属于关联项目且本人为负责人或参与者"})
+    work_content: str = Field(sa_type=Text, nullable=False, sa_column_kwargs={"comment": "今日工作内容；必填；敏感：内部自由文本，不默认提供给 AI"})
+    next_plan: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "明日工作计划；敏感：内部自由文本，不默认提供给 AI"})
+    blockers: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "问题阻碍与需协调事项；敏感：内部自由文本，不默认提供给 AI"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
     flex_form: dict[str, Any] = flex_form_field()
 
 

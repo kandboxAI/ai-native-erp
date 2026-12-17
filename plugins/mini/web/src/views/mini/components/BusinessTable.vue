@@ -24,6 +24,7 @@ const props = withDefaults(
     deleteResource?: string;
     /** client：前端切片；server：data 已是当前页，total/page 由父组件驱动 */
     paginationMode?: "client" | "server";
+    paginationVisible?: boolean;
     total?: number;
     page?: number;
     pageSize?: number;
@@ -35,6 +36,7 @@ const props = withDefaults(
     emptyText: "暂无数据",
     organizationFilterVisible: true,
     paginationMode: "client",
+    paginationVisible: true,
     total: 0,
     page: 1,
     pageSize: 20,
@@ -333,7 +335,7 @@ watch(columnKey, () => {
             background: 'var(--el-fill-color-light)',
             color: 'var(--el-text-color-primary)',
           }"
-          :pagination="{
+          :pagination="paginationVisible ? {
             total: paginationTotal,
             currentPage,
             pageSize,
@@ -341,7 +343,7 @@ watch(columnKey, () => {
             background: true,
             size,
             layout: 'total, sizes, prev, pager, next, jumper',
-          }"
+          } : undefined"
           @page-size-change="
             (value) => {
               pageSize = value;

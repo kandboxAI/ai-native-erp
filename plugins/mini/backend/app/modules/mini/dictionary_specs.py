@@ -1,4 +1,6 @@
 DICTIONARIES = [
+    {"dict_code": "mini_project_task_status", "dict_name": "项目任务状态", "scope": "global", "items": [("todo", "待开始"), ("in_progress", "进行中"), ("blocked", "已阻塞"), ("done", "已完成"), ("cancelled", "已取消")]},
+    {"dict_code": "mini_project_task_priority", "dict_name": "项目任务优先级", "scope": "global", "items": [("low", "低"), ("normal", "普通"), ("high", "高"), ("urgent", "紧急")]},
     {"dict_code": "mini_expense_source", "dict_name": "员工报销申请来源", "scope": "global", "items": [("manual", "本人手动"), ("mcp", "员工MCP"), ("legacy", "历史未声明")]},
     {"dict_code": "mini_expense_request_status", "dict_name": "员工报销申请状态", "scope": "global", "items": [("preparing", "准备中"), ("ready", "待核对"), ("approved", "已确认"), ("submitted", "已提交"), ("superseded", "已失效"), ("legacy", "历史待重新准备")]},
     {"dict_code": "mini_social_bill_status", "dict_name": "社保缴费单状态", "scope": "global", "items": [("draft", "待核对"), ("confirmed", "已确认")]},

@@ -28,6 +28,9 @@ async def delete_record(scope, resource, identity):
         org_id = await access_repository.record_org(session, scope.user, model, identity, scope.selected_org_id)
         if org_id is None:
             raise AppException("记录不存在或不在授权范围内", status_code=404)
+        if resource in {"contracts", "project-costs", "receipt-plans"}:
+            from .scoped_service import require_project_finance
+            await require_project_finance(scope, org_id)
         await lock_org(session, org_id)
         row = await repo.owned_row(session, model, scope.user, identity, scope.selected_org_id)
         if row is None:

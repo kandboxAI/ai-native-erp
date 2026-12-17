@@ -8,14 +8,14 @@ module_codes = ["mini"]
 module_names = ["mini"]
 table_prefixes = ["mini_"]
 routers = ["app.modules.mini.api:router"]
-menu_keys = ["MiniRoot", "MiniAiConnect", "MiniHome", "MiniEmployee", "MiniOutsourced", "MiniAttendance", "MiniSalary", "MiniPayroll", "MiniSetting", "MiniProject", "MiniCash", "MiniFunds", "MiniCashAccounts", "MiniCashBalances", "MiniCashDebts", "MiniCashClaims", "MiniCashCosts", "MiniSource", "MiniSocialBasis", "MiniSocialBills", "MiniSocial", "MiniWages"]
+menu_keys = ["MiniRoot", "MiniAiConnect", "MiniHome", "MiniEmployee", "MiniOutsourced", "MiniAttendance", "MiniSalary", "MiniPayroll", "MiniSetting", "MiniProjectManagement", "MiniProject", "MiniTask", "MiniTaskCreate", "MiniTaskEdit", "MiniDailyReport", "MiniCash", "MiniFunds", "MiniCashAccounts", "MiniCashBalances", "MiniCashDebts", "MiniCashClaims", "MiniCashCosts", "MiniSource", "MiniSocialBasis", "MiniSocialBills", "MiniSocial", "MiniWages"]
 miniapp_menu_keys = ["mini_entry"]
 frontend_manifest = "frontend.json"
 migration_base = "core"
 migration_location = "alembic/versions/plugins/mini"
 ai_providers = []
 ai_skill_keys = []
-package_files = ["web/src/api/mini.ts", "web/src/api/miniContext.ts"]
+package_files = ["web/src/api/mini.ts", "web/src/api/miniContext.ts", "web/src/api/miniDailyReport.ts"]
 
 [configuration]
 env_prefix = "MINI_"

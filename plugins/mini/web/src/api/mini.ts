@@ -29,6 +29,61 @@ export type FlexField = {
 };
 export type FlexValues = Record<string, string | number | boolean | null>;
 
+export type ProjectTaskInput = {
+  task_name: string;
+  description: string | null;
+  status_code: string;
+  priority_code: string;
+  assignee_employee_id: string | null;
+  planned_start_at: string | null;
+  planned_end_at: string | null;
+  estimated_hours: number;
+  actual_hours: number;
+  tags: string[];
+  participant_employee_ids: string[];
+};
+export type ProjectTaskRow = ProjectTaskInput & {
+  id: string;
+  project_id: string;
+  org_id: string;
+  assignee_name: string | null;
+  completed_at: string | null;
+  project_name: string;
+  org_name?: string;
+  participants: Array<{ employee_id: string; full_name: string | null }>;
+};
+export type ProjectTaskPatch = Partial<Pick<ProjectTaskInput,
+  "status_code" | "priority_code" | "assignee_employee_id" | "tags" |
+  "planned_start_at" | "planned_end_at" | "estimated_hours" | "actual_hours" | "participant_employee_ids"
+>>;
+export type ProjectTaskOptions = {
+  projects: Array<{ id: string; project_name: string; org_id: string; org_name: string }>;
+  assignees: Array<{
+    id: string;
+    employee_no: string;
+    full_name: string;
+    employment_status_code: string;
+    org_id: string;
+    org_name: string;
+  }>;
+  tags: string[];
+  statuses: Array<{ value: string; label: string }>;
+  priorities: Array<{ value: string; label: string }>;
+};
+export type ProjectTaskPage = PagedResult<ProjectTaskRow> & ProjectTaskOptions & {
+  summary: { total: number; done: number; estimated_hours: number; actual_hours: number };
+};
+export type ProjectTaskQuery = {
+  project_id?: string;
+  page: number;
+  page_size: number;
+  keyword?: string;
+  status_code?: string;
+  priority_code?: string;
+  assignee_employee_id?: string;
+  tag?: string;
+};
+
 export function flexDisplay(value: unknown, valueType: FlexValueType) {
   if (value === null || value === undefined || value === "") return "—";
   if (valueType === "boolean") return value ? "是" : "否";
@@ -168,13 +223,14 @@ export type ProjectRow = {
   flex_form?: FlexValues;
   customer_name: string | null;
   status_code: string;
-  pipeline_amount: number;
-  labor_cost: number;
-  direct_cost: number;
-  received_cny: number;
-  receivable_cny: number;
-  receivable_usd: number;
-  gross_profit_cny: number;
+  can_view_financial: boolean;
+  pipeline_amount?: number;
+  labor_cost?: number;
+  direct_cost?: number;
+  received_cny?: number;
+  receivable_cny?: number;
+  receivable_usd?: number;
+  gross_profit_cny?: number;
 } & OrganizationRow;
 
 export type ProjectContract = {
@@ -372,7 +428,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
           : {}),
       },
     });
-  const send = <T>(method: "post" | "put", url: string, data?: object) => {
+  const send = <T>(method: "post" | "put" | "patch" | "delete", url: string, data?: object) => {
     const organizationAction = [
       "/api/mini/attendance",
       "/api/mini/pay-setting",
@@ -545,12 +601,38 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
 
   const listProjects = () => get<ProjectRow[]>("/api/mini/projects");
 
+  const listProjectTasks = (projectId: string, query: ProjectTaskQuery) =>
+    get<ProjectTaskPage>(`/api/mini/projects/${projectId}/tasks`, query);
+  const listTasks = (query: ProjectTaskQuery) => get<ProjectTaskPage>("/api/mini/tasks", query);
+  const getTaskOptions = (projectId?: string) => get<ProjectTaskOptions>(
+    "/api/mini/tasks/options", projectId ? { project_id: projectId } : {},
+  );
+  const getProjectTask = (projectId: string, taskId: string) =>
+    get<ProjectTaskRow>(`/api/mini/projects/${projectId}/tasks/${taskId}`);
+  const saveProjectTask = (
+    projectId: string,
+    data: ProjectTaskInput,
+    taskId?: string,
+  ) =>
+    send<ProjectTaskRow>(
+      taskId ? "put" : "post",
+      `/api/mini/projects/${projectId}/tasks${taskId ? `/${taskId}` : ""}`,
+      data,
+    );
+  const deleteProjectTask = (projectId: string, taskId: string) =>
+    send<{ id: string }>(
+      "delete",
+      `/api/mini/projects/${projectId}/tasks/${taskId}`,
+    );
+  const patchProjectTask = (projectId: string, taskId: string, changes: ProjectTaskPatch) =>
+    send<ProjectTaskRow>("patch", `/api/mini/projects/${projectId}/tasks/${taskId}`, changes);
+
   const saveProject = (data: {
     id?: string;
     project_name: string;
     customer_name?: string | null;
     status_code: string;
-    pipeline_amount: number;
+    pipeline_amount?: number;
     flex_form?: FlexValues;
   }) =>
     data.id
@@ -753,6 +835,13 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
   const payPayroll = (data: PaymentInput & { period_month: string }) =>
     send("post", "/api/mini/payrolls/pay", data);
   return {
+    patchProjectTask,
+    listTasks,
+    getTaskOptions,
+    getProjectTask,
+    listProjectTasks,
+    saveProjectTask,
+    deleteProjectTask,
     listEmployeeAccountBindings,
     listEmployeeAccountOptions,
     bindEmployeeAccount,
