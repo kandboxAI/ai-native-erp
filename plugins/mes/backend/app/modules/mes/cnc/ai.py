@@ -416,6 +416,7 @@ def extract_requirements(
     process_rules: list[dict] | None = None,
     manufacturing_processes: list[dict] | None = None,
     specs: dict | None = None,
+    progress=None,
 ) -> dict:
     config = settings()
     pages = [page for doc in analysis["documents"] for page in doc["pages"]]
@@ -440,11 +441,13 @@ def extract_requirements(
     }
     # 每批三页保持图片、Markdown 与版面框一致，处理全部页面而不是只看前三页。
     event("ai.started", model=config.ai_model, pages=len(pages), timeout_seconds=config.ai_total_timeout)
-    batches = [(start, pages[start : start + 3]) for start in range(0, len(pages), 3)] or [(0, [])]
+    batches = [(start, pages[start : start + 3], False) for start in range(0, len(pages), 3)] or [(0, [], False)]
     completed_batches, failed_batches = 0, 0
     with httpx.Client() as client:
-        for start, batch in batches:
+        for start, batch, retry in batches:
             numbers = list(range(start + 1, start + len(batch) + 1))
+            if progress and numbers:
+                progress(f"识别图纸 {numbers[0]}-{numbers[-1]}/{len(pages)} 页" + ("（单页重试）" if retry else ""))
             batch_label = f"第 {numbers[0]} 至 {numbers[-1]} 页" if numbers else "模型几何"
             batch_started = time.monotonic()
             try:
@@ -598,6 +601,9 @@ def extract_requirements(
                     if isinstance(error, httpx.HTTPError)
                     else error_metadata(error)["error_message"][:300]
                 )
+                if batch and not retry and time.monotonic() < deadline:
+                    batches.extend((start + offset, [page], True) for offset, page in enumerate(batch))
+                    continue
                 result["failed_pages"].extend(numbers)
                 failed_batches += 1
                 result["warnings"].append(f"{batch_label} AI 分析未完成：{detail}")

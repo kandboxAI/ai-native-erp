@@ -71,7 +71,7 @@ async def mark(identifier, stage, status="running", error=None):
             await session.commit()
 
 
-async def run_cancellable(job_id, function, *args, **kwargs):
+async def run_cancellable(job_id, function, *args, progress_file=None, **kwargs):
     """定期核对数据库状态，跨进程传递停止信号。"""
     async with get_session_context() as session:
         current = await repo.job(session, job_id)
@@ -87,11 +87,20 @@ async def run_cancellable(job_id, function, *args, **kwargs):
             stop_event.reset(token)
 
     task = asyncio.create_task(invoke())
+    last_progress = ""
     try:
         while not task.done():
             done, _ = await asyncio.wait({task}, timeout=2)
             if done:
                 break
+            if progress_file:
+                try:
+                    progress = progress_file.read_text(encoding="utf8").strip()
+                except (OSError, UnicodeError):
+                    progress = ""
+                if progress and progress != last_progress:
+                    await mark(job_id, f"图纸进度 {progress[:150]}")
+                    last_progress = progress
             async with get_session_context() as session:
                 current = await repo.job(session, job_id)
                 if current is None or current.status_code != "running":
@@ -102,6 +111,49 @@ async def run_cancellable(job_id, function, *args, **kwargs):
             signal.set()
             # 线程中的在途 HTTP 请求可能仍需等待超时，收集其最终异常。
             task.add_done_callback(lambda finished: None if finished.cancelled() else finished.exception())
+
+
+async def parse_inputs(job_id, manifest, output, config):
+    records = manifest["files"]
+    pdf = [row for row in records if row["kind"] == "pdf"]
+    has_model = any(input_kind(row["kind"], row["name"]) in {"native", "step", "iges", "mesh"}
+                    for row in records)
+    path = output / "manifest.json"
+    progress = output / "page-progress"
+
+    async def parse(rows):
+        path.write_text(json.dumps({**manifest, "files": rows}, ensure_ascii=False), encoding="utf-8")
+        return await run_cancellable(job_id, parse_local, path, output, progress_file=progress)
+
+    required = None
+    try:
+        required = await run_cancellable(job_id, prepare_inputs, records, config)
+        await mark(job_id, "解析图纸与模型几何")
+        result = await parse(records)
+    except (ConversionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        if pdf and has_model:
+            event("geometry.failed", level="WARNING", **error_metadata(error))
+            await mark(job_id, "三维解析失败，改用 PDF 生成参考报价")
+            result = await parse(pdf)
+        elif isinstance(error, ConversionError):
+            raise
+        elif any(row.get("input_kind") == "mesh" for row in records):
+            raise ConversionError("网格解析失败，请检查单位、封闭性、法向和面数") from error
+        elif any(row.get("input_kind") == "drawing" for row in records):
+            raise ConversionError("二维图纸渲染失败，请检查图纸或导出 PDF") from error
+        elif required:
+            raise ConversionError("STEP 解析未完成，请检查转换结果是否为有效单实体") from error
+        else:
+            raise
+    if pdf and not result.get("documents"):
+        raise ConversionError("PDF 未能完整解析，请检查图纸或按图号拆分后重试")
+    if has_model and (not result.get("geometry") or (required and result["geometry"].get("file_id") != required)):
+        if not pdf:
+            raise ConversionError("未取得有效单实体，请检查网格封闭性或 STEP 模型")
+        result["geometry"] = None
+        result["geometry_fallback"] = "三维模型未解析成功，当前仅依据 PDF 及填写的参数生成参考报价，未使用模型体积或表面积。"
+        result["warnings"].append(result["geometry_fallback"])
+    return result
 
 
 async def run_pending():
@@ -119,7 +171,7 @@ async def run_pending():
         config = settings()
         job.status_code, job.stage = "running", "核对权限与原件"
         job.lease_expires_at = utc_now() + timedelta(
-            seconds=2 * config.analysis_timeout_seconds
+            seconds=3 * config.analysis_timeout_seconds
             + config.paddleocr_poll_timeout
             + config.ai_total_timeout
             + 90
@@ -174,22 +226,11 @@ async def run_pending():
                 records = manifest["files"]
                 if any(is_native(item["name"]) for item in records):
                     await mark(job.id, "核对原生模型与配套 STEP")
-                required_geometry = await run_cancellable(job.id, prepare_inputs, records, config)
-                manifest_path = output / "manifest.json"
-                manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-                await mark(job.id, "解析图纸与模型几何")
-                try:
-                    result = await run_cancellable(job.id, parse_local, manifest_path, output)
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-                    if any(row.get("input_kind") == "mesh" for row in records):
-                        raise ConversionError("网格解析失败，请检查单位、封闭性、法向和面数") from error
-                    if any(row.get("input_kind") == "drawing" for row in records):
-                        raise ConversionError("二维图纸渲染失败，请检查图纸或导出 PDF") from error
-                    if required_geometry:
-                        raise ConversionError("STEP 解析未完成，请检查转换结果是否为有效单实体") from error
-                    raise
-                if required_geometry and (result.get("geometry") or {}).get("file_id") != required_geometry:
-                    raise ConversionError("未取得有效单实体，请检查网格封闭性或 STEP 模型")
+                result = await parse_inputs(job.id, manifest, output, config)
+                cloud_progress = output / "cloud-progress"
+
+                def report_progress(stage):
+                    cloud_progress.write_text(stage, encoding="utf8")
                 result["artifact_job"] = str(job.id)
                 stems = {
                     Path(item["name"]).stem.casefold() for item in records
@@ -200,8 +241,9 @@ async def run_pending():
                 if job.is_use_ocr:
                     await mark(job.id, "解析完整文档、版面与 Markdown")
                     try:
-                        result["ocr"] = await run_cancellable(job.id, cloud_ocr, result, output, manifest["files"])
-                        result["ocr"]["status"] = "completed"
+                        result["ocr"] = await run_cancellable(job.id, cloud_ocr, result, output, manifest["files"],
+                                                             progress=report_progress, progress_file=cloud_progress)
+                        result["ocr"]["status"] = "partial" if result["ocr"].get("failed_pages") else "completed"
                         result["warnings"].extend(result["ocr"].get("warnings", []))
                     except (ValueError, KeyError, OSError, httpx.HTTPError) as error:
                         event("ocr.failed", level="ERROR", **error_metadata(error))
@@ -243,6 +285,7 @@ async def run_pending():
                             process_rules=process_rules,
                             manufacturing_processes=[dict(row) for row in catalogue],
                             specs=safe_specs,
+                            progress=report_progress, progress_file=cloud_progress,
                         )
                         result["warnings"].extend(result["ai"].get("warnings", []))
                     except (ValueError, KeyError, OSError, httpx.HTTPError) as error:

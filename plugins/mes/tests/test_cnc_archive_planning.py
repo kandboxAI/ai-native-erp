@@ -246,6 +246,15 @@ def test_quote_marks_uncovered_work_or_preview_geometry_as_reference(monkeypatch
     assert any(row[0] == "报价提示" for row in rows) == bool(uncovered)
     assert ["单件预计净重 kg", "0.002700"] in rows
     assert ["整批预计净重 kg", "0.005400"] in rows
+    if not uncovered:
+        original_analysis = part.analysis
+        part.analysis = {"geometry": None, "geometry_fallback": "三维模型未解析，仅依据 PDF"}
+        reference = asyncio.run(module.service.make_quote(NS(), part, NS(user_id=uuid4())))
+        assert reference.result_snapshot["is_reference"] is True
+        assert reference.inputs_snapshot["model_dimensions"] is None
+        assert reference.result_snapshot["weight_estimate"]["net_weight_kg"] is None
+        assert part.analysis["geometry_fallback"] in reference.result_snapshot["warnings"]
+        part.analysis = original_analysis
     if uncovered:
         part.analysis = {**part.analysis, "process_review_bindings": {
             "requirement:0": {"operation_id": str(operation.id), "process_id": str(process_id)}

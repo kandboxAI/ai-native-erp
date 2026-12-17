@@ -125,6 +125,55 @@ async function flush() {
   }
 }
 
+test("合并图纸只提交匹配的零件页，重试不重复建件", async () => {
+  const route = reactive({name:"MesQuoting", path:"/mes/quoting", query:{}});
+  const workbench = reactive({
+    parts: [], current: null,
+    async refreshList() {}, async load(id) { this.current = {id, files:[], specs:{}, operations:[]}; },
+    $reset() { this.current = null; },
+  });
+  const uploads = [], jobs = [];
+  globalThis.__quotationFixture = {
+    route, workbench, messages: [], replacements: [], principal: {permissions:["mes:quote:manage"]},
+    async getPartData(url, options) {
+      if (url === "/pdf-groups") return {total: 31, groups: [
+        {name:"P12345_BODY", pages:[4], kind:"part"},
+        {name:"P23456_BASE", pages:[14], kind:"part"},
+        {name:"P23456_BASE_ASM", pages:[27], kind:"assembly"},
+        {name:"", pages:[1], kind:"unknown"},
+      ]};
+      if (url === "/parts") {
+        uploads.push([options.body.getAll("pdf_pages"), options.body.getAll("files").map(f=>f.name)]);
+        return {id:"item"+uploads.length};
+      }
+      if (url.endsWith("/analyze")) {
+        jobs.push(url);
+        if (jobs.length === 2) throw Error("offline");
+      }
+      if (url.endsWith("/processes")) return [];
+      return {};
+    },
+  };
+  const app = renderer.createApp(Workbench);
+  const component = app.mount({children:[]});
+  try {
+    await flush();
+    const state = component.$.setupState;
+    state.uploadFiles = ["all.pdf", "P23456_BASE.step", "p12345_body.STEP"].map(name=>new File(["sample"],name));
+    await state.createPart();
+    assert.equal(state.selectedCount, 2);
+    assert.equal(uploads.length, 0);
+    await state.createPart();
+    assert.equal(state.pdfPlan[0].queued, true);
+    await state.createPart();
+    assert.deepEqual(uploads, [
+      [["4"],["all.pdf","p12345_body.STEP"]], [["14"],["all.pdf","P23456_BASE.step"]],
+    ]);
+    assert.deepEqual(jobs, ["/parts/item1/analyze","/parts/item2/analyze","/parts/item2/analyze"]);
+    assert.equal(state.pdfPlan.length, 0);
+  } finally { app.unmount(); }
+});
+
 test("engineering reorders, replaces and adds operations before updating a quote", async () => {
   const route = reactive({ name: "MesQuoting", path: "/mes/quoting", query: {} });
   const calls = [];

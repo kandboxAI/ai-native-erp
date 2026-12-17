@@ -169,6 +169,40 @@ def test_revision_multipart_contract(case, monkeypatch):
     assert [upload.filename for upload in uploads] == ["A.step"]
 
 
+def test_pdf_pages_multipart_and_selected_attachment(case, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from pypdf import PdfReader, PdfWriter
+    from app.modules.mes.cnc.api import router
+
+    app = FastAPI()
+    for route in router.routes:
+        if route.name in {"pdf_groups", "create"}:
+            for dep in route.dependant.dependencies:
+                app.dependency_overrides[dep.call] = lambda: case.user
+    app.include_router(router)
+    client = TestClient(app)
+    writer, buffer = PdfWriter(), BytesIO()
+    for width in [200, 201, 202]:
+        writer.add_blank_page(width=width, height=300)
+    writer.write(buffer)
+    pdf = ("combined.pdf", buffer.getvalue(), "application/pdf")
+    case.user.org_ids = [case.user.org_id]
+    result = client.post("/cnc/pdf-groups", files={"file": pdf})
+    assert result.json()["data"]["total"] == 3
+    case.files.upload_bytes.assert_not_awaited()
+    create = module.service.create
+    call = AsyncMock(return_value={"id": "test"})
+    monkeypatch.setattr(module.service, "create", call)
+    result = client.post("/cnc/parts", data={"pdf_pages": ["1", "3"]}, files={"files": pdf})
+    assert result.status_code == 200 and call.await_args.kwargs["pdf_pages"] == [1, 3]
+    upload = UploadFile(filename=pdf[0], file=BytesIO(pdf[1]))
+    asyncio.run(create([upload], "sample", 1, case.user, pdf_pages=[1, 3]))
+    saved = case.files.upload_bytes.await_args.kwargs["content"]
+    assert [int(page.mediabox.width) for page in PdfReader(BytesIO(saved)).pages] == [200, 202]
+    case.files.bind.assert_awaited_once()
+
+
 def test_no_revision_outside_analysis_scope(case):
     case.user.org_id = uuid4()
     with pytest.raises(AppException) as denied:

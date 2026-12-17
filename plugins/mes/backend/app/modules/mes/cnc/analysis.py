@@ -16,13 +16,23 @@ def parse_pdf(source: Path, output: Path, file_id: str) -> dict:
 
     pages = []
     with pdfplumber.open(source) as document, pdfium.PdfDocument(source) as renderer:
-        if len(document.pages) > 20:
-            raise ValueError("MVP 单份 PDF 最多支持 20 页，请拆分后上传")
+        total = len(document.pages)
+        if not total or total != len(renderer):
+            raise ValueError("图纸为空或 PDF 页数不一致")
+        pixels = 0
         for number, page in enumerate(document.pages, start=1):
+            (output / "page-progress").write_text(f"{number}/{total}", encoding="ascii")
             image_name = f"{file_id}-page-{number}.png"
             # 整页用于定位，局部视图避免视觉模型整页缩放后丢失小字和旋转标注。
             scale = min(3.2, 4000 / max(page.width, page.height))
-            image = renderer[number - 1].render(scale=scale).to_pil()
+            pixels += math.ceil(page.width * scale) * math.ceil(page.height * scale)
+            if pixels > 1_000_000_000:
+                raise ValueError("图纸渲染量过大，请按图号拆分")
+            pdf_page = renderer[number - 1]
+            try:
+                image = pdf_page.render(scale=scale).to_pil().copy()
+            finally:
+                pdf_page.close()
             image.save(output / image_name)
             words = page.extract_words(x_tolerance=2, y_tolerance=3)
             tokens = []
@@ -54,6 +64,8 @@ def parse_pdf(source: Path, output: Path, file_id: str) -> dict:
                     ),
                 }
             )
+            page.close()
+            image.close()
     return {"file_id": file_id, "pages": pages}
 
 

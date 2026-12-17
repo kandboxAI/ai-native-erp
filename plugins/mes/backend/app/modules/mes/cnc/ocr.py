@@ -271,6 +271,36 @@ def persist_layout_page(
     return warnings
 
 
+def document_batches(documents, sources, output, *, retry=False):
+    from tempfile import TemporaryDirectory
+    from pypdf import PdfReader, PdfWriter
+
+    for document in documents:
+        source = sources[document["file_id"]]
+        pages = document["pages"]
+        if not retry and source.get("input_kind") == "drawing":
+            pdf_path = output / f"{document['file_id']}-drawing.pdf"
+            source = dict(source, path=str(pdf_path), name=pdf_path.name)
+        size = 1 if retry else 10
+        if len(pages) <= size:
+            yield document, source, f"-retry{pages[0]['number']}" if retry else ""
+            continue
+        with TemporaryDirectory(dir=output) as folder, Path(source["path"]).open("rb") as stream:
+            reader = PdfReader(stream)
+            if len(reader.pages) != len(pages):
+                raise ValueError("PDF 原件与预览页数不一致")
+            for start in range(0, len(pages), size):
+                check_cancelled()
+                batch = pages[start:start + size]
+                path = Path(folder) / f"pages-{start + 1}.pdf"
+                writer = PdfWriter()
+                for index in range(start, start + len(batch)):
+                    writer.add_page(reader.pages[index])
+                writer.write(str(path))
+                tag = f"-retry{batch[0]['number']}" if retry else f"-p{start+1}"
+                yield dict(document, pages=batch), dict(source, path=str(path), name=path.name), tag
+
+
 def cloud_ocr(
     analysis: dict,
     output: Path,
@@ -301,85 +331,100 @@ def cloud_ocr(
         documents=len(documents),
         timeout_seconds=config.paddleocr_poll_timeout,
     )
-    with httpx.Client(timeout=httpx.Timeout(45, connect=10)) as client:
-        for document in documents:
+    class BatchFailed(ValueError):
+        """远端作业或页数校验失败，尚未写入本批任何页。"""
+
+    def recognize(document, source, suffix):
+        check_cancelled()
+        first, last = document["pages"][0]["number"], document["pages"][-1]["number"]
+        data = submit_document(
+            client, jobs_url, headers, source, config.paddleocr_model, deadline, progress
+        )
+        job_id = str(data["jobId"])
+        summary["job_ids"].append(job_id)
+        event("ocr.accepted", remote_job_id=job_id, file_id=document["file_id"])
+        if progress:
+            progress(f"OCR 识别 {first}-{last}/{total} 页")
+        while True:
             check_cancelled()
-            source = sources[document["file_id"]]
-            if source.get("input_kind") == "drawing":
-                # 只发送与本地预览一致的派生 PDF，不上传 CAD 源文件。
-                pdf_path = output / f"{document['file_id']}-drawing.pdf"
-                source = dict(source, path=str(pdf_path), name=pdf_path.name)
-            data = submit_document(
-                client, jobs_url, headers, source, config.paddleocr_model, deadline, progress
-            )
-            job_id = str(data["jobId"])
-            summary["job_ids"].append(job_id)
-            event("ocr.accepted", remote_job_id=job_id, file_id=document["file_id"])
-            if progress:
-                progress("PaddleOCR 已接收文档，等待云端解析")
-            while True:
-                check_cancelled()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ValueError("PaddleOCR 总等待时间已超过配置")
-                status = api_data(
-                    cloud_request(
-                        client,
-                        "GET",
-                        f"{jobs_url}/{job_id}",
-                        stage="ocr.poll",
-                        fields={"remote_job_id": job_id},
-                        headers=headers,
-                        timeout=min(45, remaining),
-                    )
-                )
-                progress_info = status.get("extractProgress") or {}
-                event(
-                    "ocr.poll",
-                    remote_job_id=job_id,
-                    state=safe_id(status.get("state")),
-                    total_pages=progress_info.get("totalPages"),
-                    extracted_pages=progress_info.get("extractedPages"),
-                )
-                if status["state"] == "failed":
-                    event(
-                        "ocr.remote_failed",
-                        level="ERROR",
-                        remote_job_id=job_id,
-                        remote_message=safe_text(status.get("errorMsg", "未知原因")),
-                    )
-                    raise ValueError("PaddleOCR 远端任务失败，请检查服务控制台")
-                if status["state"] == "done":
-                    break
-                if status["state"] not in ("running", "pending"):
-                    raise ValueError("PaddleOCR 返回未知任务状态")
-                time.sleep(min(2, max(0, deadline - time.monotonic())))
-            raw = download_resource(client, status["resultUrl"]["jsonUrl"], deadline, RESOURCE_LIMIT)
-            raw_name = f"ocr-{document['file_id']}-raw.jsonl"
-            (output / raw_name).write_bytes(raw)
-            summary["raw_files"].append(raw_name)
-            lines = [json.loads(line) for line in raw.decode("utf-8-sig").splitlines() if line.strip()]
-            results, metadata = [], []
-            for line in lines:
-                result = line["result"]
-                if not isinstance(result.get("layoutParsingResults"), list):
-                    raise ValueError("服务未返回 layoutParsingResults，请使用 PaddleOCR-VL 文档解析模型")
-                results.extend(result["layoutParsingResults"])
-                metadata.extend(result.get("dataInfo", {}).get("pages", []))
-            if len(results) != len(document["pages"]):
-                raise ValueError("云端与原始 PDF 页数不一致，停止绑定，避免证据错页")
-            for index, (item, page) in enumerate(zip(results, document["pages"], strict=True)):
-                prefix = f"ocr-{document['file_id']}-p{page['number']}"
-                warnings = persist_layout_page(
-                    item,
-                    page,
-                    output,
-                    prefix,
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("PaddleOCR 总等待时间已超过配置")
+            status = api_data(
+                cloud_request(
                     client,
-                    deadline,
-                    budget,
-                    metadata[index] if index < len(metadata) else None,
+                    "GET",
+                    f"{jobs_url}/{job_id}",
+                    stage="ocr.poll",
+                    fields={"remote_job_id": job_id},
+                    headers=headers,
+                    timeout=min(45, remaining),
                 )
-                summary["warnings"].extend(f"第 {page['number']} 页：{warning}" for warning in warnings)
-                summary["processed_pages"] += 1
+            )
+            progress_info = status.get("extractProgress") or {}
+            event(
+                "ocr.poll",
+                remote_job_id=job_id,
+                state=safe_id(status.get("state")),
+                total_pages=progress_info.get("totalPages"),
+                extracted_pages=progress_info.get("extractedPages"),
+            )
+            if status["state"] == "failed":
+                event(
+                    "ocr.remote_failed",
+                    level="ERROR",
+                    remote_job_id=job_id,
+                    remote_message=safe_text(status.get("errorMsg", "未知原因")),
+                )
+                raise BatchFailed("PaddleOCR 远端任务失败，请检查服务控制台")
+            if status["state"] == "done":
+                break
+            if status["state"] not in ("running", "pending"):
+                raise ValueError("PaddleOCR 返回未知任务状态")
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
+        raw = download_resource(client, status["resultUrl"]["jsonUrl"], deadline, RESOURCE_LIMIT)
+        raw_name = f"ocr-{document['file_id']}{suffix}-raw.jsonl"
+        (output / raw_name).write_bytes(raw)
+        summary["raw_files"].append(raw_name)
+        lines = [json.loads(line) for line in raw.decode("utf-8-sig").splitlines() if line.strip()]
+        results, metadata = [], []
+        for line in lines:
+            result = line["result"]
+            if not isinstance(result.get("layoutParsingResults"), list):
+                raise ValueError("服务未返回 layoutParsingResults，请使用 PaddleOCR-VL 文档解析模型")
+            results.extend(result["layoutParsingResults"])
+            metadata.extend(result.get("dataInfo", {}).get("pages", []))
+        if len(results) != len(document["pages"]):
+            raise BatchFailed("云端与原始 PDF 页数不一致，停止绑定，避免证据错页")
+        for index, (item, page) in enumerate(zip(results, document["pages"], strict=True)):
+            prefix = f"ocr-{document['file_id']}-p{page['number']}"
+            warnings = persist_layout_page(
+                item,
+                page,
+                output,
+                prefix,
+                client,
+                deadline,
+                budget,
+                metadata[index] if index < len(metadata) else None,
+            )
+            summary["warnings"].extend(f"第 {page['number']} 页：{warning}" for warning in warnings)
+            summary["processed_pages"] += 1
+
+    with httpx.Client(timeout=httpx.Timeout(45, connect=10)) as client:
+        total = sum(len(doc["pages"]) for doc in documents)
+        for document, source, suffix in document_batches(documents, sources, output):
+            try:
+                recognize(document, source, suffix)
+            except BatchFailed:
+                # 仅重试已接受但处理失败的批次。鉴权、配额、网络错误继续沿用原策略。
+                if time.monotonic() >= deadline:
+                    raise
+                for single, part, tag in document_batches([document], {document["file_id"]: source}, output, retry=True):
+                    try:
+                        recognize(single, part, tag)
+                    except BatchFailed:
+                        number = single["pages"][0]["number"]
+                        summary.setdefault("failed_pages", []).append(number)
+                        summary["warnings"].append(f"第 {number} 页 OCR 重试未完成，需核对原图。")
     return summary

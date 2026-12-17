@@ -109,7 +109,7 @@ class AdoptDraft(BaseModel):
 class AIFact(BaseModel):
     key: Literal["material", "treatment", "hardness", "tolerance", "drawing_number", "requirement"]
     value: str = Field(min_length=1, max_length=2000)
-    page: int = Field(ge=1, le=20)
+    page: int = Field(ge=1)
     bbox: tuple[float, float, float, float]
     evidence_id: str | None = Field(default=None, max_length=160)
 
