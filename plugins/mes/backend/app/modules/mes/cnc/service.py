@@ -21,11 +21,12 @@ from .config import settings
 from ..drawing_formats import MAX_DRAWING_BYTES, analysis_kind, content_type, upload_limit, validate_content
 from .native_cad import binding_kind, input_kind, validate_pair
 from .drafts import analysis_plan, apply_draft
+from .pdf_groups import process_pdf
 from .models import CncPart, CncDrawingFile, CncQuote, CncAnalysisJob
 from .material_ai import select_material
 from .observability import event, error_metadata
 from .pricing import calculate_quote, IncompleteQuote
-from .process_catalog import process_catalog
+from .process_catalog import is_stock_cutting, process_catalog
 from .repository import repository as repo, LIST, MANAGE, ANALYZE, APPROVE, RULES
 from .rules import RuleConfig, archive_rules, apply_rules, apply_stock_rule, preserve_sources, same_value, model_dimensions
 from .schemas import Specs, Operation, AnalysisRequest
@@ -319,12 +320,29 @@ class CncService:
                 event("drawing.cleanup_failed", level="ERROR", **error_metadata(error))
         return data
 
-    async def create(self, uploads, name, quantity, user):
+    async def pdf_groups(self, upload, user):
+        resolve_write_org_id(user, None, MANAGE)
+        (filename, kind, content), = await self.prepare_uploads([upload])
+        if kind != "pdf":
+            raise AppException("请选择 PDF 图纸", 422)
+        return await asyncio.to_thread(process_pdf, content)
+
+    async def create(self, uploads, name, quantity, user, *, pdf_pages=None):
         org_id = resolve_write_org_id(user, None, MANAGE)
         if not 1 <= quantity <= 1000000 or not 1 <= len(uploads) <= 3:
             raise AppException("数量须为正整数；可上传 PDF、模型和配套 STEP", 422)
         prepared = await self.prepare_uploads(uploads)
         validate_pair(prepared)
+        if pdf_pages is not None:
+            index = next((i for i, row in enumerate(prepared) if row[1] == "pdf"), None)
+            if index is None:
+                raise AppException("拆分时须上传 PDF 原件", 422)
+            original, _, content = prepared[index]
+            selected = await asyncio.to_thread(process_pdf, content, pdf_pages)
+            model = next((Path(row[0]).stem for row in prepared if row[1] != "pdf"), None)
+            filename = (model or Path(original).stem)[:196] + ".pdf"
+            validate_content(filename, selected)
+            prepared[index] = (filename, "pdf", selected)
         tickets = []
         try:
             await self.upload_tickets(prepared, tickets, user)
@@ -475,7 +493,10 @@ class CncService:
 
             operation = Operation(**entry, quote_rule_no=rule.id)
             if existing_index is None:
-                operations.append(operation)
+                if is_stock_cutting(operation.name, operation.process_type_code):
+                    operations.insert(0, operation)
+                else:
+                    operations.append(operation)
             else:
                 operations[existing_index] = operation
             part_edit = body.part.model_copy(update=dict(
@@ -686,6 +707,9 @@ class CncService:
             result.setdefault("warnings", []).append(
                 "三维模型仅供预览。本参考报价依据图纸及填写的毛坯、材料和工序参数，未使用模型净体积或表面积。"
             )
+        if part.analysis.get("geometry_fallback"):
+            result["is_reference"] = True
+            result.setdefault("warnings", []).append(part.analysis["geometry_fallback"])
         if net_volume is not None and specs.stock_length * specs.stock_width * specs.stock_height < net_volume:
             raise IncompleteQuote(["毛坯体积小于 CAD 净体积，请核实毛坯尺寸"])
         originals = {row.id: row for row in await files.list_for_business(session, SCENE, [part.id])}

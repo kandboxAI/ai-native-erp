@@ -49,14 +49,20 @@ async def listing(
     return success_response(await service.listing(user, deleted, search, page, page_size))
 
 
+@router.post("/pdf-groups")
+async def pdf_groups(file: UploadFile = File(...), user=Depends(require_permissions([LIST, MANAGE]))):
+    return success_response(await service.pdf_groups(file, user))
+
+
 @router.post("/parts")
 async def create(
     files: list[UploadFile] = File(...),
     name: str = Form("", max_length=200),
     quantity: int = Form(1),
+    pdf_pages: list[int] | None = Form(None),
     user=Depends(require_permissions([LIST, MANAGE])),
 ):
-    return success_response(await service.create(files, name, quantity, user))
+    return success_response(await service.create(files, name, quantity, user, pdf_pages=pdf_pages))
 
 
 @router.post("/parts/{part_id}/files")

@@ -178,6 +178,7 @@ def plan_operations(client, result, analysis, config, deadline, quantity, proces
     # 专属规则只向模型公开安全工艺编号；不发送内部外键或费率。
     rules = {key: {**row} for key, row in rules.items()}
     from ..process_matching import match_process
+    from .process_catalog import is_stock_cutting
 
     for row in rules.values():
         if not row.get("process_id"):
@@ -189,6 +190,10 @@ def plan_operations(client, result, analysis, config, deadline, quantity, proces
             raise ValueError("报价规则绑定的正式工艺不可用，请重新维护规则")
         row["bound_process_no"] = process["process_no"]
         row["name"] = process["process_name"]
+    cutting_ids = {
+        key for key, row in rules.items()
+        if is_stock_cutting(row["name"], row.get("process_type_code"))
+    }
     context = {
         "quantity": quantity,
         "confirmed_specs": {
@@ -241,7 +246,7 @@ def plan_operations(client, result, analysis, config, deadline, quantity, proces
                 )
                 if key in row
             }
-            for row in rules.values()
+            for row in sorted(rules.values(), key=lambda rule: rule["id"] not in cutting_ids)
         ],
         "warnings": result["warnings"],
         # 仅允许发送经组织/记录范围筛选的工艺定义；不发送内部UUID、自由文本、人员、客户或价格。
@@ -259,6 +264,8 @@ def plan_operations(client, result, analysis, config, deadline, quantity, proces
         "模型几何、询价数量和工厂工序配置，输出完整有序且可编辑的工艺初稿与预估工时。"
         "图纸事实与加工估算必须区分；不得将估算当成图纸标注或实测工时。"
         "对 factory_processes 中每一个工序返回一条 assessments，rule_no 必须逐字复制 id，不能遗漏、重复或新增规则。"
+        "规则和档案的排列不代表生产顺序。采用的工序按实际加工先后排列，未采用的评估放在后面。"
+        "若需要从原材料下料或锯切制备毛坯，将该工序放在机加工之前；已有合适毛坯时不强加下料。线切割不等同于下料。"
         "used 表示是否用到该工序；不用的工序 used=false、unit_hours=null，并简述原因。"
         "用到的工序 used=true，reason 说明选用理由和估时依据，work_content 说明加工内容。"
         "W/C 是线切割，快/慢分别为快走丝/慢走丝。NC 指普通数控，CNC 指加工中心；"
@@ -334,7 +341,8 @@ def plan_operations(client, result, analysis, config, deadline, quantity, proces
     if len(set(ids)) != len(ids) or set(ids) != set(rules):
         raise ValueError("工序评估必须逐项覆盖已启用规则，不能遗漏、重复或引用库外规则")
     operations, assessments = [], []
-    for decision in plan.assessments:
+    # 先稳定调整评估顺序，再同步构建工序和评估，避免工时、证据与档案错位。
+    for decision in sorted(plan.assessments, key=lambda item: not (item.used and item.rule_no in cutting_ids)):
         rule = rules[decision.rule_no]
         mode = rule.get("pricing_mode_code", "hourly")
         if decision.used and rule.get("bound_process_no"):
@@ -408,6 +416,7 @@ def extract_requirements(
     process_rules: list[dict] | None = None,
     manufacturing_processes: list[dict] | None = None,
     specs: dict | None = None,
+    progress=None,
 ) -> dict:
     config = settings()
     pages = [page for doc in analysis["documents"] for page in doc["pages"]]
@@ -432,11 +441,13 @@ def extract_requirements(
     }
     # 每批三页保持图片、Markdown 与版面框一致，处理全部页面而不是只看前三页。
     event("ai.started", model=config.ai_model, pages=len(pages), timeout_seconds=config.ai_total_timeout)
-    batches = [(start, pages[start : start + 3]) for start in range(0, len(pages), 3)] or [(0, [])]
+    batches = [(start, pages[start : start + 3], False) for start in range(0, len(pages), 3)] or [(0, [], False)]
     completed_batches, failed_batches = 0, 0
     with httpx.Client() as client:
-        for start, batch in batches:
+        for start, batch, retry in batches:
             numbers = list(range(start + 1, start + len(batch) + 1))
+            if progress and numbers:
+                progress(f"识别图纸 {numbers[0]}-{numbers[-1]}/{len(pages)} 页" + ("（单页重试）" if retry else ""))
             batch_label = f"第 {numbers[0]} 至 {numbers[-1]} 页" if numbers else "模型几何"
             batch_started = time.monotonic()
             try:
@@ -590,6 +601,9 @@ def extract_requirements(
                     if isinstance(error, httpx.HTTPError)
                     else error_metadata(error)["error_message"][:300]
                 )
+                if batch and not retry and time.monotonic() < deadline:
+                    batches.extend((start + offset, [page], True) for offset, page in enumerate(batch))
+                    continue
                 result["failed_pages"].extend(numbers)
                 failed_batches += 1
                 result["warnings"].append(f"{batch_label} AI 分析未完成：{detail}")

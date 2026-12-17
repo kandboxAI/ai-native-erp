@@ -7,8 +7,6 @@ import { ElMessageBox } from "element-plus";
 import {
   getMesWorkOrder,
   updateMesOperationDescriptions,
-  type MesWorkOrder,
-  type MesTask,
 } from "@plugins/mes/web/src/api/mes";
 import {
   formatMesDate,
@@ -25,6 +23,28 @@ import WorkOrderDrawings from "./WorkOrderDrawings.vue";
 const props = defineProps<{ workOrderId?: string }>();
 const visible = defineModel<boolean>({ default: false });
 const detail = ref<Awaited<ReturnType<typeof getMesWorkOrder>>["data"]>();
+const activeTab = ref("progress");
+const drawingCount = ref<number | null>(null);
+const events = computed(() => [...(detail.value?.events ?? [])].sort(
+  (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.version_no - a.version_no,
+));
+async function refreshHistory(previous: number, version: number) {
+  const order = detail.value;
+  if (!order) return;
+  // 仅推进本次保存基于的版本，避免覆盖其他人修改后的工单。
+  if (order.version_no === previous) order.version_no = version;
+  const current = ++historyRequest;
+  try {
+    const { data } = await getMesWorkOrder(order.id);
+    if (current !== historyRequest || detail.value !== order) return;
+    order.events = data.events;
+    order.updated_at = data.updated_at;
+  } catch {
+    if (current === historyRequest && detail.value === order)
+      message("操作记录刷新失败，请稍后刷新工单", { type: "warning" });
+  }
+}
+let historyRequest = 0;
 const loading = ref(false);
 const error = ref("");
 const taskVisible = ref(false);
@@ -64,8 +84,10 @@ async function saveDescriptions() {
   }
   saving.value = true;
   try {
-    const result = await updateMesOperationDescriptions(order.id, order.version_no, changes);
-    order.version_no = result.data.version_no;
+    const previous = order.version_no;
+    const result = await updateMesOperationDescriptions(order.id, previous, changes);
+    if (order !== detail.value) return;
+    void refreshHistory(previous, result.data.version_no);
     for (const row of order.operations) {
       if (row.id in changes) row.operation_description = changes[row.id];
     }
@@ -79,11 +101,13 @@ async function saveDescriptions() {
   }
 }
 function emitSource(id: string) {
+  activeTab.value = "progress";
   sourceOrderId.value = id;
   load();
 }
 let request = 0;
 async function load() {
+  drawingCount.value = null;
   edits.value = {};
   const current = ++request;
   detail.value = undefined;
@@ -109,6 +133,7 @@ function inspect(id: string) {
 watch(
   () => [visible.value, props.workOrderId],
   () => {
+    activeTab.value = "progress";
     taskVisible.value = false;
     sourceOrderId.value = "";
     load();
@@ -143,6 +168,7 @@ watch(
               :disabled="editing"
               @click="
                 sourceOrderId = '';
+                activeTab = 'progress';
                 load();
               "
               >返回原工单</el-button
@@ -216,152 +242,164 @@ watch(
             >{{ detail.source_work_order_no }}</el-button
           ><span v-else>来源工单不在当前查看范围内</span>
         </p>
-        <WorkOrderDrawings :order-id="detail.id" @saved="load" />
-        <template v-if="detail.product_note">
-          <h3>货品备注</h3>
-          <p class="instructions">{{ detail.product_note }}</p>
-        </template>
-        <template v-if="detail.note"
-          ><h3>工单说明</h3>
-          <p class="instructions">{{ detail.note }}</p></template
-        >
-        <template v-if="detail.events?.length"
-          ><h3>工单操作记录</h3>
-          <el-timeline
-            ><el-timeline-item
-              v-for="event in detail.events"
-              :key="event.id"
-              :timestamp="formatMesDate(event.created_at)"
-              >{{
-                {
-                  created: "创建",
-                  updated: "变更配置",
-                  published: "下单",
-                  paused: "暂停生产",
-                  resumed: "恢复生产",
-                  withdrawn: "撤回下单",
-                  completed: "完结",
-                  cancelled: "取消",
-                  deleted: "删除",
-                  scheduled: "排程调整",
-                  drawing_updated: "图纸更新",
-                  report_corrected: "报工更正",
-                  process_change_requested: "发起工艺变更",
-                  process_change_closed: "关闭工艺变更",
-                  process_changed: "工艺变更生效",
-                }[event.event_type_code] || event.event_type_code
-              }}
-              · 版本 {{ event.version_no }}
-              <p class="instructions muted">
-                {{ event.note }}
-              </p></el-timeline-item
-            ></el-timeline
-          ></template
-        >
-        <div class="section-heading">
-          <h3>加工进度</h3>
-          <span
-            >完成 {{ detail.completed_operation_count }} /
-            {{ detail.operation_count }} 道工序</span
-          >
-        </div>
-        <el-progress
-          :percentage="
-            mesPercent(detail.completed_operation_count, detail.operation_count)
-          "
-          :stroke-width="8"
-        />
-        <div class="process-flow">
-          <button
-            v-for="task in detail.operations"
-            :key="task.id"
-            type="button"
-            class="process-node"
-            :class="[task.status_code]"
-            @click="inspect(task.id)"
-          >
-            <span class="node-order">{{
-              task.status_code === "completed" ? "✓" : task.sequence_no
-            }}</span
-            ><strong>{{ task.operation_name }}</strong
-            ><small>{{ task.status_label }}</small
-            ><small
-              >{{ task.good_quantity }} / {{ task.planned_quantity }}
-              {{ task.unit_name }} 合格</small
+        <el-tabs v-model="activeTab" class="order-tabs">
+          <el-tab-pane label="生产进度" name="progress">
+            <div class="section-heading">
+              <h3>加工进度</h3>
+              <span
+                >完成 {{ detail.completed_operation_count }} /
+                {{ detail.operation_count }} 道工序</span
+              >
+            </div>
+            <el-progress
+              :percentage="
+                mesPercent(detail.completed_operation_count, detail.operation_count)
+              "
+              :stroke-width="8"
+            />
+            <div class="process-flow">
+              <button
+                v-for="task in detail.operations"
+                :key="task.id"
+                type="button"
+                class="process-node"
+                :class="[task.status_code]"
+                @click="inspect(task.id)"
+              >
+                <span class="node-order">{{
+                  task.status_code === "completed" ? "✓" : task.sequence_no
+                }}</span
+                ><strong>{{ task.operation_name }}</strong
+                ><small>{{ task.status_label }}</small
+                ><small
+                  >{{ task.good_quantity }} / {{ task.planned_quantity }}
+                  {{ task.unit_name }} 合格</small
+                >
+              </button>
+            </div>
+            <div class="section-heading">
+              <h3>工序明细</h3>
+              <div v-if="editing">
+                <el-button :disabled="saving" @click="edits = {}">取消</el-button>
+                <el-button type="primary" :loading="saving" @click="saveDescriptions">保存工艺内容</el-button>
+              </div>
+              <span v-else>{{ lockedReason || "点击工序查看执行记录" }}</span>
+            </div>
+            <el-table :data="detail.operations" row-key="id"
+              ><el-table-column
+                prop="sequence_no"
+                label="顺序"
+                width="65"
+              /><el-table-column label="工序" min-width="135"
+                ><template #default="{ row }"
+                  ><el-button link type="primary" @click="inspect(row.id)"
+                    >{{ row.operation_no }} · {{ row.operation_name }}</el-button
+                  ></template
+                ></el-table-column
+              ><el-table-column label="派工人员" min-width="95"
+                ><template #default="{ row }">{{
+                  row.assigned_user_name || "未派工"
+                }}</template></el-table-column
+              ><el-table-column prop="operation_description" label="工艺内容" min-width="265">
+                <template #default="{ row }">
+                  <el-input v-if="row.id in edits" v-model="edits[row.id]" type="textarea"
+                    :aria-label="row.operation_name + '工艺内容'" :disabled="saving"
+                    :autosize="{ minRows: 2 }" maxlength="4000" placeholder="填写工艺内容" />
+                  <template v-else>
+                    <div class="instructions">{{ row.operation_description?.trim() ? row.operation_description : '未填写' }}</div>
+                    <el-button v-if="!lockedReason" link type="primary" :disabled="saving"
+                      @click="edits[row.id] = row.operation_description || ''">编辑</el-button>
+                  </template>
+                </template>
+              </el-table-column>
+              <el-table-column label="报工 / 计划" min-width="130"
+                ><template #default="{ row }"
+                  ><el-progress
+                    :percentage="
+                      mesPercent(mesReportedQuantity(row), row.planned_quantity)
+                    "
+                    :show-text="false"
+                    :stroke-width="6"
+                  /><small
+                    >{{ mesReportedQuantity(row) }} / {{ row.planned_quantity }}
+                    {{ row.unit_name }}</small
+                  ></template
+                ></el-table-column
+              ><el-table-column label="合格 / 报废 / 返工" min-width="150"
+                ><template #default="{ row }"
+                  >{{ row.good_quantity }} / {{ row.scrap_quantity }} /
+                  {{ row.rework_quantity }}</template
+                ></el-table-column
+              ><el-table-column label="状态" width="100"
+                ><template #default="{ row }"
+                  ><el-tag :type="mesStatusType(row.status_code)">{{
+                    row.status_label
+                  }}</el-tag></template
+                ></el-table-column
+              ><el-table-column label="实际开始 / 完成" min-width="175"
+                ><template #default="{ row }"
+                  ><div>{{ formatMesDate(row.actual_started_at) }}</div>
+                  <div class="muted">
+                    {{ formatMesDate(row.actual_finished_at) }}
+                  </div></template
+                ></el-table-column
+              ></el-table
             >
-          </button>
-        </div>
-        <div class="section-heading">
-          <h3>工序明细</h3>
-          <div v-if="editing">
-            <el-button :disabled="saving" @click="edits = {}">取消</el-button>
-            <el-button type="primary" :loading="saving" @click="saveDescriptions">保存工艺内容</el-button>
-          </div>
-          <span v-else>{{ lockedReason || "点击工序查看执行记录" }}</span>
-        </div>
-        <el-table :data="detail.operations" row-key="id"
-          ><el-table-column
-            prop="sequence_no"
-            label="顺序"
-            width="65"
-          /><el-table-column label="工序" min-width="135"
-            ><template #default="{ row }"
-              ><el-button link type="primary" @click="inspect(row.id)"
-                >{{ row.operation_no }} · {{ row.operation_name }}</el-button
-              ></template
-            ></el-table-column
-          ><el-table-column label="派工人员" min-width="95"
-            ><template #default="{ row }">{{
-              row.assigned_user_name || "未派工"
-            }}</template></el-table-column
-          ><el-table-column prop="operation_description" label="工艺内容" min-width="265">
-            <template #default="{ row }">
-              <el-input v-if="row.id in edits" v-model="edits[row.id]" type="textarea"
-                :aria-label="row.operation_name + '工艺内容'" :disabled="saving"
-                :autosize="{ minRows: 2 }" maxlength="4000" placeholder="填写工艺内容" />
-              <template v-else>
-                <div class="instructions">{{ row.operation_description?.trim() ? row.operation_description : '未填写' }}</div>
-                <el-button v-if="!lockedReason" link type="primary" :disabled="saving"
-                  @click="edits[row.id] = row.operation_description || ''">编辑</el-button>
-              </template>
+            <p class="muted">
+              报工进度包含合格、报废和返工；工序完成以执行状态为准。
+            </p>
+            <template v-if="detail.product_note">
+              <h3>货品备注</h3>
+              <p class="instructions">{{ detail.product_note }}</p>
             </template>
-          </el-table-column>
-          <el-table-column label="报工 / 计划" min-width="130"
-            ><template #default="{ row }"
-              ><el-progress
-                :percentage="
-                  mesPercent(mesReportedQuantity(row), row.planned_quantity)
-                "
-                :show-text="false"
-                :stroke-width="6"
-              /><small
-                >{{ mesReportedQuantity(row) }} / {{ row.planned_quantity }}
-                {{ row.unit_name }}</small
-              ></template
-            ></el-table-column
-          ><el-table-column label="合格 / 报废 / 返工" min-width="150"
-            ><template #default="{ row }"
-              >{{ row.good_quantity }} / {{ row.scrap_quantity }} /
-              {{ row.rework_quantity }}</template
-            ></el-table-column
-          ><el-table-column label="状态" width="100"
-            ><template #default="{ row }"
-              ><el-tag :type="mesStatusType(row.status_code)">{{
-                row.status_label
-              }}</el-tag></template
-            ></el-table-column
-          ><el-table-column label="实际开始 / 完成" min-width="175"
-            ><template #default="{ row }"
-              ><div>{{ formatMesDate(row.actual_started_at) }}</div>
-              <div class="muted">
-                {{ formatMesDate(row.actual_finished_at) }}
-              </div></template
-            ></el-table-column
-          ></el-table
-        >
-        <p class="muted">
-          报工进度包含合格、报废和返工；工序完成以执行状态为准。
-        </p>
+            <template v-if="detail.note"
+              ><h3>工单说明</h3>
+              <p class="instructions">{{ detail.note }}</p></template
+            >
+          </el-tab-pane>
+          <el-tab-pane name="drawings" :label="drawingCount == null ? '工单图纸' : `工单图纸（${drawingCount}）`">
+            <WorkOrderDrawings
+              :order-id="detail.id"
+              :order-version="detail.version_no"
+              @count="drawingCount = $event"
+              @saved="refreshHistory"
+            />
+          </el-tab-pane>
+          <el-tab-pane name="history" :label="`操作记录（${events.length}）`">
+            <div v-if="events.length" class="event-list" tabindex="0" aria-label="工单操作记录">
+              <el-timeline
+                ><el-timeline-item
+                  v-for="event in events"
+                  :key="event.id"
+                  :timestamp="formatMesDate(event.created_at)"
+                  >{{
+                    {
+                      created: "创建",
+                      updated: "变更配置",
+                      published: "下单",
+                      paused: "暂停生产",
+                      resumed: "恢复生产",
+                      withdrawn: "撤回下单",
+                      completed: "完结",
+                      cancelled: "取消",
+                      deleted: "删除",
+                      scheduled: "排程调整",
+                      drawing_updated: "图纸更新",
+                      report_corrected: "报工更正",
+                      process_change_requested: "发起工艺变更",
+                      process_change_closed: "关闭工艺变更",
+                      process_changed: "工艺变更生效",
+                    }[event.event_type_code] || event.event_type_code
+                  }}
+                  · 版本 {{ event.version_no }}
+                  <p v-if="event.note" class="instructions muted">
+                    {{ event.note }}
+                  </p></el-timeline-item
+                ></el-timeline>
+            </div>
+            <el-empty v-else description="暂无操作记录" />
+          </el-tab-pane>
+        </el-tabs>
       </template>
     </div>
     <TaskDetail v-model="taskVisible" :task-id="taskId" />
@@ -371,6 +409,21 @@ watch(
 <style scoped>
 .detail-body {
   min-height: 260px;
+}
+
+.order-tabs {
+  margin-top: 16px;
+}
+
+.section-heading:first-child {
+  margin-top: 4px;
+}
+
+.event-list {
+  max-height: clamp(240px, 50vh, 640px);
+  padding: 8px 12px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .instructions {

@@ -25,6 +25,7 @@ import {
   type RecordData
 } from "./api";
 import DrawingView from "./components/DrawingView.vue";
+import { companionStep, pdfRows, selectedGroups, type PdfRow, type PdfIndex } from "./pdfGroups";
 import ModelView from "./components/ModelView.vue";
 import OcrDocument from "./components/OcrDocument.vue";
 import QuoteRules from "./components/QuoteRules.vue";
@@ -56,6 +57,23 @@ const deletingId = ref("");
 const rulesEditor = ref<InstanceType<typeof QuoteRules> | null>(null);
 const quoteRules = ref<RecordData | null>(null);
 const uploadFiles = ref<File[]>([]);
+const uploadPdf = computed(() => uploadFiles.value.find(f => /\.pdf$/i.test(f.name)));
+const uploadModels = computed(() => uploadFiles.value.filter(f => !isDrawing(f.name)));
+const modelLabels = computed(() => uploadModels.value.map(file => {
+  const paired = companionStep(file, uploadModels.value);
+  return paired ? file.name + " + " + paired.name : file.name;
+}));
+const pdfPlan = ref<PdfRow[]>([]);
+const pdfTotal = ref(0);
+const batchStage = ref("");
+const selectedCount = computed(() => pdfPlan.value.filter(row => row.selected).length);
+function chooseQuoteFiles(event: Event) {
+  const input = event.target as HTMLInputElement;
+  uploadFiles.value = Array.from(input.files || []);
+  input.value = "";
+  pdfPlan.value = [];
+  pdfTotal.value = 0;
+}
 const reviseOpen = ref(false);
 const revision = ref<{
   id: string;
@@ -168,14 +186,17 @@ function selectManufacturingProcess(operation: RecordData, id: string) {
     parameter_sources: {}
   });
 }
-function addOperation(id: string, note = "") {
+function addOperation(id: string, note = "", supplement = false) {
   const operations = form.value?.operations;
   if (!canEditOperations.value || !operations || operations.length >= MAX_QUOTE_OPERATIONS)
     return;
-  const operation = { id: crypto.randomUUID(), note };
+  const operation: RecordData = { id: crypto.randomUUID(), note };
   selectManufacturingProcess(operation, id);
   if (!("process_id" in operation)) return;
-  operations.push(operation);
+  if (supplement && (operation.process_type_code === "cutting" ||
+    (!operation.process_type_code && /下料|锯切/.test(operation.name))))
+    operations.unshift(operation);
+  else operations.push(operation);
   editingOperationId.value = operation.id;
   return operation.id;
 }
@@ -245,7 +266,7 @@ function openOperationReview() {
   detailPanels.value = ["details"];
 }
 async function supplementProcess(processId: string, workContent: string) {
-  const id = addOperation(processId, Array.from(workContent).slice(0, 1000).join(""));
+  const id = addOperation(processId, Array.from(workContent).slice(0, 1000).join(""), true);
   if (!id) return;
   await nextTick();
   globalThis.document?.getElementById(`cnc-operation-${id}`)?.scrollIntoView({ block: "nearest" });
@@ -476,6 +497,7 @@ const taskStage = computed(() => {
   if (job.status_code === "cancelled") return "报价已终止，可重新生成";
   if (job.status_code === "failed") return "报价生成中断，可重试";
   if (job.status_code === "running") {
+    if (job.stage?.startsWith("图纸进度") || job.stage?.startsWith("三维解析失败")) return job.stage;
     if (/选择材料|选材|材料参考/.test(job.stage)) return "正在匹配材料参考价";
     if (/文件|几何|计算/.test(job.stage)) return "正在读取图纸与模型";
     if (/文档|OCR|版面|Markdown|云端/.test(job.stage)) return "正在识别图纸";
@@ -1055,12 +1077,64 @@ async function reviseFiles() {
   });
 }
 
+async function createGroups(pdf: File) {
+  const groups = selectedGroups(pdfPlan.value, pdfTotal.value, uploadModels.value);
+  try {
+    for (const [index, { row, pages, model, paired }] of groups.entries()) {
+      if (row.queued) continue;
+      batchStage.value = `提交第 ${index + 1} / ${groups.length} 组`;
+      if (!row.created) {
+        const body = new FormData();
+        body.append("name", row.name.trim() || `${pdf.name} 第${pages[0]}页`);
+        body.append("quantity", String(newQuantity.value));
+        body.append("files", pdf);
+        pages.forEach(page => body.append("pdf_pages", String(page)));
+        if (model) body.append("files", model);
+        if (paired) body.append("files", paired);
+        row.created = (await request("/parts", { method: "POST", body })).id;
+      }
+      await request(`/parts/${row.created}/analyze`, jsonOptions({ mode: "auto", cloud_allowed: true }));
+      row.queued = true;
+    }
+  } finally {
+    batchStage.value = "";
+    if (groups.some(group => group.row.created)) await store.refreshList();
+  }
+  const first = groups[0].row.created!;
+  createOpen.value = false;
+  uploadFiles.value = [];
+  pdfPlan.value = [];
+  newName.value = "";
+  newQuantity.value = 1;
+  dirty.value = false;
+  await nextTick();
+  await selectPart(first);
+  ElMessage.success(`已提交 ${groups.length} 个零件，未勾选的图纸和未分配的模型未提交`);
+}
+
 async function createPart() {
   if (!uploadFiles.value.length) {
     ElMessage.warning("请选择图纸或模型");
     return;
   }
   await act(async () => {
+    const pdf = uploadPdf.value;
+    if (pdf && pdfPlan.value.length) return createGroups(pdf);
+    if (pdf) {
+      if (uploadFiles.value.filter(f => /\.pdf$/i.test(f.name)).length > 1)
+        throw Error("一次请选择一份 PDF，可同时选择多份模型");
+      const check = new FormData();
+      check.append("file", pdf);
+      const info: PdfIndex = await request("/pdf-groups", { method: "POST", body: check });
+      if (info.total > 1) {
+        if (uploadFiles.value.some(f => f !== pdf && isDrawing(f.name)))
+          throw Error("拆分多页 PDF 时请只选择 PDF 及对应的三维模型");
+        pdfTotal.value = info.total;
+        pdfPlan.value = pdfRows(info, uploadModels.value);
+        if (pdfPlan.value.length === 1 && newName.value.trim()) pdfPlan.value[0].name = newName.value;
+        return;
+      }
+    }
     const body = new FormData();
     body.append("name", newName.value);
     body.append("quantity", String(newQuantity.value));
@@ -1703,6 +1777,8 @@ onBeforeUnmount(() => {
         </main>
 
         <aside class="editor-panel" :class="{ 'has-quote': !!quote }">
+          <el-alert v-if="analysis.geometry_fallback" type="warning" show-icon :closable="false"
+            :title="analysis.geometry_fallback" />
           <section class="quote-panel">
             <div class="section-title">
               <h2>报价结果</h2>
@@ -2981,10 +3057,12 @@ onBeforeUnmount(() => {
       v-model="createOpen"
       @open="!checkingServices && refreshAnalysisServices()"
       title="上传图纸并生成报价"
-      width="540px"
+      :width="pdfPlan.length ? 'min(1050px, 96vw)' : '540px'"
+      :show-close="!busy"
+      :close-on-press-escape="!busy"
       :close-on-click-modal="false"
-      ><el-form label-position="top"
-        ><el-form-item label="零件名称 / 图号"
+      ><el-form label-position="top" :disabled="busy"
+        ><el-form-item v-if="!pdfPlan.length" label="零件名称 / 图号"
           ><el-input
             v-model="newName"
             placeholder="留空时使用文件名称" /></el-form-item
@@ -2994,11 +3072,11 @@ onBeforeUnmount(() => {
             :min="1"
             :max="1000000"
             :precision="0" /></el-form-item
-        ><el-form-item label="图纸文件"
+        ><el-form-item v-if="!pdfPlan.length" label="图纸文件"
           ><label class="upload-zone"
             ><strong>选择图纸或模型</strong
             ><span
-              >DXF 不超过 30 MB，其他文件不超过 20 MB。可选一份 PDF 和一份模型。如同时选择同名 STEP，将优先用它核价，请核对版本。</span
+              >DXF 不超过 30 MB，其他文件不超过 20 MB。合并 PDF 可同时选择多份模型，按图号拆分后分别核价。</span
             ><span v-if="checkingServices">正在检查 CAD 和 DWG 转换服务…</span
             ><span v-else-if="conversionStatusUnknown">{{
               servicesError
@@ -3007,31 +3085,60 @@ onBeforeUnmount(() => {
             }}</span
             ><span v-else>{{ nativeConfigured
               ? "可直接上传单实体 SLDPRT、受支持的 NX PRT、X_T 或 X_B。"
-              : "原生 CAD 转换不可用，请加传配套 STEP。"
+              : "原生 CAD 转换不可用，可加传配套 STEP 或依据 PDF 生成参考报价。"
             }}{{ dwgConfigured ? "支持直接上传 DWG。" : "DWG 需先转 DXF。" }}</span
             ><span>支持 STEP、IGES、封闭 STL / PLY（按毫米）和 3MF。二维图纸支持 PDF、JPG、PNG、DXF，同时上传 PDF 时优先识别 PDF。</span
             ><input
               type="file"
               :accept="drawingAccept"
               multiple
-              @change="
-                event =>
-                  (uploadFiles = Array.from(
-                    (event.target as HTMLInputElement).files || []
-                  ))
-              "
+              :disabled="busy"
+              @change="chooseQuoteFiles"
           /></label>
           <div class="pending-files">
             <span v-for="file in uploadFiles" :key="file.name"
               >{{ file.name }} ·
               {{ (file.size / 1024 / 1024).toFixed(2) }} MB</span
             >
-          </div></el-form-item
-        ></el-form
+          </div></el-form-item>
+        <template v-else>
+          <p>{{ uploadPdf?.name }} · 共 {{ pdfTotal }} 页，已选 {{ selectedCount }} 组。仅提交勾选的页码和对应模型，请核对图号及版本。</p>
+          <p>同一零件可在一行填写多个页码，如 1,3-5。未分配模型的行仅依据图纸分析。确认后将调用已配置的在线分析服务。</p>
+          <el-button v-if="pdfPlan.length > 1 && !pdfPlan.some(row => row.created)"
+            link type="primary" @click="pdfPlan = [{ name: newName || uploadPdf?.name || '', kind: 'unknown', pages: '1-' + pdfTotal, selected: true, model: uploadModels.length === 1 ? 0 : -1 }]">
+            全部页面属于同一零件，合并为一组
+          </el-button>
+          <el-table :data="pdfPlan" max-height="45vh">
+            <el-table-column label="选择" width="60">
+              <template #default="{ row }"><el-checkbox v-model="row.selected" :disabled="!!row.created" /></template>
+            </el-table-column>
+            <el-table-column label="页码" width="128">
+              <template #default="{ row }"><el-input v-model="row.pages" :disabled="!!row.created" /></template>
+            </el-table-column>
+            <el-table-column label="识别结果" width="112">
+              <template #default="{ row }">{{ row.queued ? "已提交" : row.created ? "待重试" :
+                row.kind === "part" ? "零件图" : row.kind === "assembly" ? "疑似装配图" : row.kind === "list" ? "疑似明细表" : "待确认" }}</template>
+            </el-table-column>
+            <el-table-column label="零件名称 / 图号" min-width="240">
+              <template #default="{ row }"><el-input v-model="row.name" maxlength="200" :disabled="!!row.created" /></template>
+            </el-table-column>
+            <el-table-column label="匹配模型" min-width="245">
+              <template #default="{ row }">
+                <el-select v-model="row.model" filterable :disabled="!!row.created">
+                  <el-option label="仅 PDF" :value="-1" />
+                  <el-option v-for="(label, i) in modelLabels" :key="i" :label="label" :value="i" />
+                </el-select>
+              </template>
+            </el-table-column>
+          </el-table>
+          <p v-if="batchStage">{{ batchStage }}</p>
+        </template>
+      </el-form
       ><template #footer
-        ><el-button @click="createOpen = false">取消</el-button
+        ><el-button :disabled="busy" @click="createOpen = false">取消</el-button>
+        <el-button v-if="pdfPlan.length" :disabled="busy" @click="pdfPlan = []; uploadFiles = []">重新选文件</el-button
         ><ActionButton intent="upload" :loading="busy || checkingServices" @click="createPart"
-          >{{ uploadFiles.length && !canAnalyzeUpload ? "上传原件" : "上传并生成报价" }}</ActionButton
+          >{{ pdfPlan.length ? "确认并生成报价（" + selectedCount + "）" : uploadFiles.length && !canAnalyzeUpload ? "上传原件" : "上传并生成报价" }}</ActionButton
         ></template
       ></el-dialog
     >
