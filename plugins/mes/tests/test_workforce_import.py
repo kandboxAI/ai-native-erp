@@ -157,6 +157,21 @@ def test_inactive_person_or_process_not_eligible(state,tmp_path):
         assert run(repository.qualified(Adapter(session),state.org_id,process.id,start,end,state.actor))==[]
 
 
+def test_namesakes_need_separate_numbers(tmp_path):
+    _, path, photo = data(tmp_path)
+    value = json.loads(path.read_text(encoding="utf-8"))
+    first, second = value["people"][:2]
+    second["full_name"] = first["full_name"]
+    for numbers in [(None, None), ("P1", "P1"), ("P1", "P2")]:
+        first["person_no"], second["person_no"] = numbers
+        path.write_text(json.dumps(value), encoding="utf-8")
+        if numbers[0] == numbers[1]:
+            with pytest.raises(ValueError, match="编号"):
+                read_roster(path, photo)
+        else:
+            assert len(read_roster(path, photo)) == 3
+
+
 def test_source_digest_and_unconfirmed_mapping_rejected(tmp_path):
     rows,path,photo=data(tmp_path)
     value=json.loads(path.read_text(encoding='utf-8'))

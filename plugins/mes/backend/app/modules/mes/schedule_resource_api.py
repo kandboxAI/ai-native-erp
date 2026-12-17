@@ -49,6 +49,11 @@ async def calendar_list(query: CalendarQuery = Depends(), user=Depends(reader)):
     return paginated_response(**await service.calendar_page(query, user))
 
 
+@router.get("/login-accounts", include_in_schema=False)
+async def login_accounts(org_id: UUID, keyword: str = "", user=Depends(writer)):
+    return success_response(await service.login_accounts(org_id, keyword[:100], user))
+
+
 @router.get("/{kind}")
 async def page(kind: Literal["people", "calendars"], query: ResourceQuery = Depends(), user=Depends(reader)):
     return paginated_response(**await service.page(kind, query, user))

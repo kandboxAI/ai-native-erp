@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.auth.data_scope import DATA_SCOPE_ALL
 from app.auth.models import AuthMembership, AuthUser
@@ -52,9 +53,30 @@ def _role_count():
     )
 
 
+def same_department_condition(subject_id, other_id):
+    """只匹配有效的同一部门，不以同名、同组织或上下级关系替代。"""
+    subject, other, dept = aliased(SysUser), aliased(SysUser), aliased(SysDepartment)
+    return select(subject.id).select_from(subject).join(
+        dept, dept.id == subject.department_id,
+    ).join(other, other.department_id == dept.id).where(
+        subject.id == subject_id, other.id == other_id,
+        subject.deleted_at.is_(None), other.deleted_at.is_(None),
+        subject.is_active.is_(True), other.is_active.is_(True),
+        dept.deleted_at.is_(None), dept.is_active.is_(True),
+    ).correlate_except(subject, other, dept).exists()
+
+
 class UserRepository:
+    async def same_department_ids(self, session, subject_id, candidates):
+        if not subject_id or not candidates:
+            return set()
+        statement = select(SysUser.id).where(
+            SysUser.id.in_(candidates), same_department_condition(subject_id, SysUser.id),
+        )
+        return set((await session.execute(statement)).scalars().all())
+
     async def business_assignees(self, session, *, tenant_id, keyword="", user_id=None, limit=100,
-                                 org_id=None, condition=None, user_ids=None, for_update=False):
+                                 org_id=None, condition=None, user_ids=None, for_update=False, search_login=False):
         """业务人员引用：当前租户有效登录成员及有效责任部门，不返回认证资料。"""
         statement = (select(SysUser, SysDepartment.department_name)
             .join(AuthUser, AuthUser.id == SysUser.auth_user_id)
@@ -75,8 +97,43 @@ class UserRepository:
         if for_update:
             statement = statement.with_for_update(of=SysUser).execution_options(populate_existing=True)
         if keyword.strip():
-            statement = statement.where(SysUser.display_name.icontains(keyword.strip(), autoescape=True))
+            term = keyword.strip()
+            matches = [SysUser.display_name.icontains(term, autoescape=True)]
+            if search_login:
+                matches.extend([exists().where(MdPerson.user_id == SysUser.id, MdPerson.deleted_at.is_(None),
+                                                MdPerson.full_name.icontains(term, autoescape=True)),
+                                SysDepartment.department_name.icontains(term, autoescape=True),
+                                func.lower(AuthUser.email) == term.lower(), AuthUser.mobile == term])
+            statement = statement.where(or_(*matches))
         return (await session.execute(statement.order_by(SysUser.display_name, SysUser.id).limit(limit))).all()
+
+    async def account_hints(self, session, user_ids, org_id):
+        """仅供已按组织及权限过滤的账号选择器，返回脱敏标识和有效岗位。"""
+        from app.modules.position.models import SysPosition
+        if not user_ids:
+            return {}
+        now = utc_now()
+        rows = (await session.execute(
+            select(SysUser.id, AuthUser.email, AuthUser.mobile, SysPosition.position_name, MdPerson.full_name)
+            .join(AuthUser, AuthUser.id == SysUser.auth_user_id)
+            .outerjoin(MdPerson, and_(MdPerson.user_id == SysUser.id, MdPerson.deleted_at.is_(None)))
+            .outerjoin(SysUserPosition, and_(
+                SysUserPosition.user_id == SysUser.id, SysUserPosition.org_id == org_id,
+                SysUserPosition.deleted_at.is_(None), SysUserPosition.valid_from <= now,
+                or_(SysUserPosition.valid_to.is_(None), SysUserPosition.valid_to > now)))
+            .outerjoin(SysPosition, and_(SysPosition.id == SysUserPosition.position_id,
+                SysPosition.org_id == org_id, SysPosition.is_active.is_(True), SysPosition.deleted_at.is_(None)))
+            .where(SysUser.id.in_(user_ids), SysUser.org_id == org_id, SysUser.deleted_at.is_(None))
+            .order_by(SysPosition.position_name)
+        )).all()
+        result = {}
+        for uid, email, mobile, title, full_name in rows:
+            local, _, domain = (email or "").partition("@")
+            hint = f"***{local[-3:]}@{domain}" if domain else f"***{(mobile or '')[-4:]}"
+            info = result.setdefault(uid, dict(account_label=f"{hint} · {uid.hex[-6:]}", full_name=full_name, positions=[]))
+            if title and title not in info["positions"]:
+                info["positions"].append(title)
+        return result
 
     async def current_contact(self, session, user_id: UUID, auth_user_id: UUID):
         """本人联系信息；绑定租户用户和认证账号，不提供任意人员检索。"""

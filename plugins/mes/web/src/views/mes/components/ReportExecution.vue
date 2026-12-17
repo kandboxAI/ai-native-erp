@@ -186,7 +186,16 @@ async function action(action: "track-in" | "hold" | "release" | "track-out") {
   busy.value = true;
   const current = request;
   try {
-    if (action === "track-out")
+    let note: string | undefined;
+    if (action === "track-out" && detail.value.current_execution?.requires_end_reason) {
+      const result = await ElMessageBox.prompt("本次开工没有报产量，请填写结束原因", "结束加工", {
+        inputPlaceholder: "如缺料、设备故障或误开工",
+        inputValidator: (value) => !!value?.trim() && value.length <= 500 || "请填写 1 至 500 字的原因",
+        confirmButtonText: "确认结束",
+        cancelButtonText: "取消",
+      });
+      note = result.value.trim();
+    } else if (action === "track-out")
       await ElMessageBox.confirm(
         "确认结束本次执行？数量未达到计划时，任务会回到待执行；需要检验的任务会进入待检验。",
         "结束执行",
@@ -196,7 +205,9 @@ async function action(action: "track-in" | "hold" | "release" | "track-out") {
           cancelButtonText: "取消",
         },
       );
+    if (current !== request) return;
     const result = await actMesReportingTask(detail.value.id, action, {
+      note,
       version_no: detail.value.version_no,
       execution_id: detail.value.current_execution?.id,
       production_phase_code:
@@ -279,6 +290,25 @@ async function submit() {
   busy.value = true;
   const current = request;
   try {
+    const task = detail.value;
+    const execution = task.current_execution;
+    const duplicate = quantity > 0 && execution?.recent_output?.every(
+      (n, i) => n === [good_quantity, scrap_quantity, rework_quantity][i],
+    );
+    if (quantity > 0 && !previousAttempt) {
+      const large = execution && quantity >= task.planned_quantity / 2 &&
+        Date.now() - Date.parse(execution.tracked_in_at) < 300000;
+      const total = Number((task.good_quantity + task.scrap_quantity + task.rework_quantity + quantity).toFixed(3));
+      await ElMessageBox.confirm([
+        duplicate ? "与最近一笔数量相同，请确认这批尚未报过。" : "",
+        large ? "开工未满5分钟，本笔达到计划的一半或以上，请核实。" : "",
+        `本笔合格 ${good_quantity}，报废 ${scrap_quantity}，返工 ${rework_quantity}。`,
+        `提交后累计 ${total}/${task.planned_quantity}，剩余 ${Number((task.planned_quantity - total).toFixed(3))}。`,
+      ].join(""), duplicate ? "确认新增产量？" : "核对报工数量", {
+        type: duplicate || large ? "warning" : "info", confirmButtonText: "确认提交", cancelButtonText: "返回修改",
+      });
+      if (current !== request) return;
+    }
     for (const file of attachments.value) {
       if (file.id) continue;
       file.status = "uploading";
@@ -311,6 +341,7 @@ async function submit() {
     }
     const result = await submitMesWebReport(detail.value.id, {
       ...facts,
+      confirm_repeat: duplicate,
       version_no: detail.value.version_no,
       idempotency_key: idempotencyKey,
     } as MesReportBody);
@@ -320,6 +351,7 @@ async function submit() {
     message("报工已提交", { type: "success" });
     emit("changed");
   } catch (cause: any) {
+    if (["cancel", "close"].includes(cause)) return;
     actionMessage(getHttpErrorMessage(cause, "报工提交失败，内容已保留，可使用同一请求重试"));
   } finally {
     busy.value = false;
@@ -384,10 +416,14 @@ onBeforeUnmount(() => {
             当前为返工复作，保留原数量，不重复计产；完成后重新提交检验。
           </p>
         </el-alert>
+        <el-alert v-if="detail.current_execution?.frequent_starts" type="warning" :closable="false"
+          title="本工序 10 分钟内已开工至少 3 次，请核对交接记录。" />
         <el-descriptions :column="2" border
           ><el-descriptions-item label="计划"
             >{{ detail.planned_quantity }}
             {{ detail.unit_name }}</el-descriptions-item
+          ><el-descriptions-item label="本次开工已报"
+            >{{ detail.current_execution?.reported_quantity ?? 0 }} {{ detail.unit_name }}</el-descriptions-item
           ><el-descriptions-item label="剩余可报"
             >{{ remaining }} {{ detail.unit_name }}</el-descriptions-item
           ><el-descriptions-item label="合格 / 报废 / 返工"

@@ -1,6 +1,17 @@
 import { http } from "@/utils/http/index";
 import type { ApiResponse, MesPage, MesOption } from "./mes";
+export type LoginAccount = {
+  user_id: string;
+  display_name: string;
+  full_name?: string | null;
+  department_name?: string | null;
+  positions: string[];
+  account_label: string;
+  is_bound?: boolean;
+};
 export type ResourceRow = {
+  is_login_bound?: boolean;
+  login_account?: LoginAccount | null;
   id: string;
   created_at?: string;
   updated_at?: string;
@@ -54,6 +65,11 @@ export type ResourceOptions = {
   equipment: Array<{ id: string; label: string }>;
 };
 const base = "/api/mes/schedule-resources";
+export async function loginAccounts(org_id: string, keyword: string) {
+  return (await http.request<ApiResponse<LoginAccount[]>>("get", `${base}/login-accounts`, {
+    params: { org_id, keyword },
+  })).data;
+}
 export async function resourceOrganizations(
   keyword = "",
 ): Promise<MesOption[]> {

@@ -1,7 +1,18 @@
 """业务单据的人员显示契约；联系方式只允许读取当前登录人本人。"""
 from app.auth.scope_filters import ensure_org_access
 
-from .repository import repository
+from .repository import repository, same_department_condition as same_department_condition
+
+
+async def same_department_ids(session, subject_id, candidates):
+    """仅校验调用方已授权的候选账号，不返回其他人员资料。"""
+    return await repository.same_department_ids(session, subject_id, candidates)
+
+
+async def require_same_department(session, submitter_id, reviewer_id):
+    from app.core.exceptions import AppException
+    if not await same_department_ids(session, submitter_id, [reviewer_id]):
+        raise AppException("仅限提交人所在部门审批，请核对双方账号及所属部门", 403)
 
 
 async def _business_assignee(session, account, department_name, current_user, org_id, required_permissions, require_department):
@@ -86,6 +97,25 @@ async def business_account_choices(session, current_user, org_id, permission, *,
     )
     return [{"user_id": account.id, "display_name": account.display_name,
              "department_name": department} for account, department in rows]
+
+
+async def login_account_options(session, current_user, org_id, permission, *, keyword="", user_ids=None, lock=False):
+    """业务身份关联专用。限制在授权的主组织，联系方式只按完整账号搜索，结果仅含脱敏标识。"""
+    from app.core.exceptions import AppException
+    from .service import scope_condition
+    if permission not in current_user.permissions:
+        raise AppException("无权选择登录账号", 403)
+    ensure_org_access(current_user, org_id, permission)
+    if user_ids is not None and not user_ids:
+        return []
+    rows = await repository.business_assignees(
+        session, tenant_id=current_user.tenant_id, org_id=org_id, search_login=True,
+        condition=scope_condition(current_user, permission), keyword=keyword, user_ids=user_ids,
+        for_update=lock, limit=len(user_ids) if user_ids is not None else 50,
+    )
+    hints = await repository.account_hints(session, [account.id for account, _ in rows], org_id)
+    return [dict(user_id=account.id, display_name=account.display_name, department_name=dept,
+                 **hints[account.id]) for account, dept in rows if account.id in hints]
 
 
 async def list_assignee_options(session, user, org_id, permission: str, keyword: str = "", limit: int = 50):

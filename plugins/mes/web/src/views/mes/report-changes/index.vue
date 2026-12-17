@@ -202,7 +202,7 @@ onMounted(load);
             ><el-button
               v-if="
                 row.status_code === 'submitted' &&
-                hasPerms('mes:production_report:approve') &&
+                row.can_approve && hasPerms('mes:production_report:approve') &&
                 hasPerms('workflow_task:list')
               "
               link

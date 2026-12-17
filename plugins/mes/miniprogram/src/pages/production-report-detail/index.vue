@@ -18,8 +18,15 @@ import { uid } from "@plugins/mes/miniprogram/src/pages/production-report/shared
 const id = ref("");
 const loading = ref(true);
 const acting = ref(false);
-const actionMode = ref<"" | "report" | "hold">("");
+const actionMode = ref<"" | "report" | "hold" | "end">("");
 const row = ref<ProductionTaskDetail | null>(null);
+const remaining = computed(() => {
+  const task = row.value;
+  if (!task) return 0;
+  const value = Number(task.planned_quantity) - Number(task.good_quantity)
+    - Number(task.scrap_quantity) - Number(task.rework_quantity);
+  return Math.max(0, Number(value.toFixed(3)));
+});
 
 const reportForm = reactive({
   good_quantity: "",
@@ -31,6 +38,10 @@ const reportForm = reactive({
   note: "",
 });
 const holdNote = ref("");
+const endNote = ref("");
+let lastAttempt = "";
+let reportKey = "";
+const roundQty = (value: number) => Number(value.toFixed(3));
 
 const statusText = computed(() =>
   productionTaskStatusLabel(row.value?.status_code, row.value?.status_label),
@@ -84,11 +95,6 @@ function resetForms() {
 function openReport() {
   if (!row.value) return;
   resetForms();
-  const remain = Math.max(
-    0,
-    Number(row.value.planned_quantity) - Number(row.value.good_quantity),
-  );
-  reportForm.good_quantity = remain ? String(remain) : "";
   actionMode.value = "report";
 }
 
@@ -163,7 +169,9 @@ async function release() {
 }
 
 async function submitReport() {
-  if (!row.value) return;
+  if (!row.value || acting.value) return;
+  const task = row.value;
+  const execution = task.current_execution;
   const good = numberValue(reportForm.good_quantity);
   const scrap = numberValue(reportForm.scrap_quantity);
   const rework = numberValue(reportForm.rework_quantity);
@@ -171,33 +179,67 @@ async function submitReport() {
     uni.showToast({ title: "请至少填写一项产出数量", icon: "none" });
     return;
   }
+  const amount = roundQty(good + scrap + rework);
+  if (amount > remaining.value) {
+    uni.showToast({ title: "超过剩余可报数量", icon: "none" });
+    return;
+  }
+  const payload = {
+    version_no: task.version_no,
+    execution_id: execution?.id,
+    good_quantity: good,
+    scrap_quantity: scrap,
+    rework_quantity: rework,
+    labor_minutes: reportForm.labor_minutes ? numberValue(reportForm.labor_minutes) : undefined,
+    machine_minutes: reportForm.machine_minutes ? numberValue(reportForm.machine_minutes) : undefined,
+    exception_type_code: reportForm.exception_type_code || undefined,
+    note: reportForm.note.trim() || undefined,
+  };
+  const duplicate = execution?.recent_output?.every((n, i) => n === [good, scrap, rework][i]);
+  const large = execution && amount >= task.planned_quantity / 2 &&
+    Date.now() - Date.parse(execution.tracked_in_at) < 300000;
+  const after = roundQty(remaining.value - amount);
+  const summary = [
+    duplicate ? "与最近一笔数量相同，请确认这批尚未报过。" : "",
+    large ? "开工未满5分钟，本笔达到计划的一半或以上，请核实。" : "",
+    "本笔合格 " + good + "，报废 " + scrap + "，返工 " + rework,
+    "提交后累计 " + roundQty(task.planned_quantity - after) + "/" + task.planned_quantity + "，剩余 " + after,
+  ].filter(Boolean).join("\n");
+  if (!(await confirmAction(duplicate ? "确认新增产量？" : "核对报工数量", summary))) return;
+  if (row.value !== task || acting.value) return;
+  const fingerprint = JSON.stringify(payload);
+  if (fingerprint !== lastAttempt) {
+    lastAttempt = fingerprint;
+    reportKey = uid("MES-REPORT");
+  }
   await execute(
-    (current) =>
-      submitProductionReport(current.id, {
-        version_no: current.version_no,
-        execution_id: current.current_execution?.id,
-        good_quantity: good,
-        scrap_quantity: scrap,
-        rework_quantity: rework,
-        labor_minutes: reportForm.labor_minutes
-          ? numberValue(reportForm.labor_minutes)
-          : undefined,
-        machine_minutes: reportForm.machine_minutes
-          ? numberValue(reportForm.machine_minutes)
-          : undefined,
-        exception_type_code: reportForm.exception_type_code || undefined,
-        note: reportForm.note.trim() || undefined,
-        idempotency_key: uid("MES-REPORT"),
-      }),
+    () => submitProductionReport(task.id, {
+      ...payload, confirm_repeat: duplicate, idempotency_key: reportKey,
+    }),
     "报工已提交",
   );
 }
 
 async function trackOut() {
-  if (!row.value || !(await confirmAction("结束本次执行", "确认完工？提交后将结束当前执行区间。"))) return;
+  if (!row.value) return;
+  const needsReason = row.value.current_execution?.requires_end_reason;
+  if (needsReason && actionMode.value !== "end") {
+    endNote.value = "";
+    actionMode.value = "end";
+    return;
+  }
+  if (needsReason && !endNote.value.trim()) {
+    uni.showToast({ title: "请填写结束原因", icon: "none" });
+    return;
+  }
+  const prompt = remaining.value
+    ? `还有 ${remaining.value} ${row.value.unit_name} 未报工。请确认本班产量已提交，结束后本次加工将关闭。`
+    : "本工序数量已报足，确认结束本次加工？";
+  if (!(await confirmAction("结束本次加工", prompt))) return;
   await execute(
     (current) =>
       trackOutProductionTask(current.id, {
+        note: needsReason ? endNote.value.trim() : undefined,
         version_no: current.version_no,
         execution_id: current.current_execution?.id,
       }),
@@ -242,6 +284,11 @@ function quantity(value: number, unit: string) {
 
       <view class="card">
         <text class="section-title">任务信息</text>
+        <view class="info"><text>累计已报</text><text>{{ quantity(roundQty(row.planned_quantity - remaining), row.unit_name) }}</text></view>
+        <view v-if="row.current_execution" class="info"><text>本次开工已报</text><text>{{ quantity(row.current_execution.reported_quantity, row.unit_name) }}</text></view>
+        <view v-if="row.current_execution?.frequent_starts" class="notice">本工序 10 分钟内已开工至少 3 次，请核对交接记录。</view>
+        <view class="info"><text>剩余可报</text><text>{{ quantity(remaining, row.unit_name) }}</text></view>
+        <view v-if="row.current_execution" class="info"><text>本次开工人</text><text>{{ row.current_execution.worker_name || "—" }}</text></view>
         <view class="info"><text>产品物料</text><text>{{ row.product_item_no }} · {{ row.product_item_name }}</text></view>
         <view class="info"><text>工作中心</text><text>{{ row.work_center_name || "未分配" }}</text></view>
         <view class="info"><text>工作站</text><text>{{ row.workstation_name || "按现场分配" }}</text></view>
@@ -268,13 +315,19 @@ function quantity(value: number, unit: string) {
 
       <view v-if="actionMode === 'report'" class="card action-card">
         <text class="section-title">提交现场报工</text>
-        <view class="field"><text>合格数量 *</text><input v-model="reportForm.good_quantity" type="digit" placeholder="请输入合格数量" /></view>
+        <view class="field"><text>合格数量</text><input v-model="reportForm.good_quantity" type="digit" placeholder="请输入合格数量" /></view>
         <view class="field"><text>报废数量</text><input v-model="reportForm.scrap_quantity" type="digit" placeholder="0" /></view>
         <view class="field"><text>返工数量</text><input v-model="reportForm.rework_quantity" type="digit" placeholder="0" /></view>
         <view class="field"><text>人工工时（分钟）</text><input v-model="reportForm.labor_minutes" type="digit" placeholder="选填" /></view>
         <view class="field"><text>机器工时（分钟）</text><input v-model="reportForm.machine_minutes" type="digit" placeholder="选填" /></view>
         <view class="field"><text>异常说明</text><textarea v-model="reportForm.note" maxlength="1000" placeholder="数量异常、缺料、设备停机等请说明" /></view>
         <view class="form-actions"><button class="ghost" @tap="closeAction">取消</button><button class="primary" :loading="acting" @tap="submitReport">提交报工</button></view>
+      </view>
+
+      <view v-if="actionMode === 'end'" class="card action-card">
+        <text class="section-title">本次开工尚未报产量</text>
+        <view class="field"><text>结束原因 *</text><textarea v-model="endNote" maxlength="500" placeholder="如缺料、设备故障或误开工" /></view>
+        <view class="form-actions"><button class="ghost" @tap="closeAction">取消</button><button class="warning" :loading="acting" @tap="trackOut">确认结束</button></view>
       </view>
 
       <view v-if="actionMode === 'hold'" class="card action-card">
@@ -288,7 +341,7 @@ function quantity(value: number, unit: string) {
         <button v-if="canReport" class="success" :loading="acting" @tap="openReport">报工</button>
         <button v-if="canHold" class="warning" :loading="acting" @tap="openHold">暂停</button>
         <button v-if="canRelease" class="primary" :loading="acting" @tap="release">恢复</button>
-        <button v-if="canTrackOut" class="ghost" :loading="acting" @tap="trackOut">完工</button>
+        <button v-if="canTrackOut" class="ghost" :loading="acting" @tap="trackOut">结束本次加工</button>
       </view>
 
       <view class="card timeline-card" v-if="row.events.length">
@@ -304,6 +357,7 @@ function quantity(value: number, unit: string) {
 </template>
 
 <style scoped lang="scss">
+.notice { color: #934a03; background: #fff6e5; padding: 18rpx; font-size: 24rpx; }
 .page { min-height: 100vh; padding: 22rpx 22rpx 150rpx; box-sizing: border-box; color: #263c53; background: #f3f6fa; }
 .hero { display: flex; align-items: center; gap: 16rpx; margin-bottom: 18rpx; padding: 28rpx; color: #fff; border-radius: 22rpx; background: linear-gradient(145deg, #094e9f, #2084dd); }
 .grow { flex: 1; min-width: 0; }
@@ -339,6 +393,7 @@ function quantity(value: number, unit: string) {
 .field textarea { width: 100%; min-height: 140rpx; padding: 15rpx; box-sizing: border-box; border-radius: 14rpx; background: #f6f8fb; font-size: 23rpx; }
 .form-actions { display: flex; gap: 14rpx; margin-top: 22rpx; }
 .form-actions button, .bottom-actions button { flex: 1; font-size: 22rpx; }
+.bottom-actions .ghost { flex: 1.6; white-space: nowrap; }
 .primary, .success, .warning, .ghost { border: 0; border-radius: 16rpx; }
 .primary { color: #fff; background: #1769d2; }
 .success { color: #fff; background: #159869; }

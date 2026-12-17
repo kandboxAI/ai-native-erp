@@ -185,13 +185,13 @@ const review = computed(
   () =>
     mode.value === "review" &&
     draft.value?.status_code === "review" &&
-    hasPerms("mes:quotation:approve"),
+    draft.value?.can_approve && hasPerms("mes:quotation:approve"),
 );
 const finalReview = computed(
   () =>
     mode.value === "final_review" &&
     draft.value?.status_code === "final_review" &&
-    hasPerms("mes:quotation:approve"),
+    draft.value?.can_approve && hasPerms("mes:quotation:approve"),
 );
 const canCnc = computed(
   () =>
@@ -620,7 +620,7 @@ async function exportQuote(zip = false) {
         <el-button
           v-if="
             draft?.status_code === 'review' &&
-            !review &&
+            !review && draft.can_approve &&
             hasPerms('mes:quotation:approve')
           "
           type="primary"
@@ -628,7 +628,7 @@ async function exportQuote(zip = false) {
           >初审报价</el-button
         >
         <el-button
-          v-if="draft?.status_code === 'final_review' && !finalReview && hasPerms('mes:quotation:approve')"
+          v-if="draft?.status_code === 'final_review' && !finalReview && draft.can_approve && hasPerms('mes:quotation:approve')"
           type="primary"
           @click="draft && show(draft, 'final_review')"
           >复审报价</el-button
@@ -743,7 +743,7 @@ async function exportQuote(zip = false) {
                 >工程报价</el-button
               ><el-button
                 v-if="
-                  row.status_code === 'review' &&
+                  row.status_code === 'review' && row.can_approve &&
                   hasPerms('mes:quotation:approve')
                 "
                 link
@@ -751,7 +751,7 @@ async function exportQuote(zip = false) {
                 @click="show(row as Quote, 'review')"
                 >初审报价</el-button
               ><el-button
-                v-if="row.status_code === 'final_review' && hasPerms('mes:quotation:approve')"
+                v-if="row.status_code === 'final_review' && row.can_approve && hasPerms('mes:quotation:approve')"
                 link
                 type="primary"
                 @click="show(row as Quote, 'final_review')"

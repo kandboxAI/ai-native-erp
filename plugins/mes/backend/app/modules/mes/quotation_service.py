@@ -11,6 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.auth.scope_filters import resolve_write_org_id, ensure_org_access
 from app.core.exceptions import AppException
+from app.modules.user_profile.public import require_same_department, same_department_ids
 from app.framework.db.models import utc_now, uuid7
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files, register_file_scene, register_file_access
@@ -172,8 +173,21 @@ class QuotationService:
         repo.add(session, MesQuotationEvent(org_id=quote.org_id, quotation_id=quote.id,
             action_key=action, version_no_snapshot=quote.version_no, note=note, created_by=user.user_id))
 
-    async def data(self, session, quote, user, *, detail=True):
+    @staticmethod
+    def review_submitter(quote):
+        if quote.status_code == "final_review":
+            return quote.updated_by
+        if quote.status_code == "review":
+            return quote.engineer_user_id
+        return None
+
+    async def data(self, session, quote, user, *, detail=True, local=None):
         result = quote.model_dump(mode="json", exclude={"flex_form", "deleted_at", "deleted_by"})
+        submitter = self.review_submitter(quote)
+        if local is None:
+            local = await same_department_ids(session, user.user_id, [submitter] if submitter else [])
+        result["can_approve"] = (submitter in local and "mes:quotation:approve" in user.permissions
+                                 and (quote.engineer_user_id != user.user_id or "mes:quotation:approve_self" in user.permissions))
         if "mes:sales_order:list" in user.permissions:
             result["customer_order_count"] = await repo.customer_order_count(session, quote.id, user)
         if not detail:
@@ -218,7 +232,8 @@ class QuotationService:
     async def page(self, user, keyword="", status="", page=1, size=50):
         async with get_session_context() as session:
             rows, total = await repo.page(session, user, keyword, status, page, size)
-            return dict(items=[await self.data(session, row, user, detail=False) for row in rows], total=total, page=page, page_size=size)
+            local = await same_department_ids(session, user.user_id, {self.review_submitter(row) for row in rows} - {None})
+            return dict(items=[await self.data(session, row, user, detail=False, local=local) for row in rows], total=total, page=page, page_size=size)
 
     async def detail(self, identifier, user):
         async with get_session_context() as session:
@@ -362,6 +377,7 @@ class QuotationService:
             return result
 
     async def check_quotation_reviewer(self, session, quote, user):
+        await require_same_department(session, self.review_submitter(quote), user.user_id)
         if quote.engineer_user_id != user.user_id:
             return False
         if "mes:quotation:approve_self" not in user.permissions:
@@ -497,6 +513,8 @@ class QuotationService:
                 quote.return_reason = ""
             elif action in {"return", "reject"}:
                 check_status(quote, {"review"} if action == "reject" else {"pending", "pricing"})
+                if action == "reject":
+                    await self.check_quotation_reviewer(session, quote, user)
                 if not body.note:
                     raise AppException("请填写退回原因", 422)
                 quote.status_code = "pricing" if action == "reject" else "draft"

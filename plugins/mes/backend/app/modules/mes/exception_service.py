@@ -6,7 +6,7 @@ import json
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now, uuid7
 from app.framework.db.session import get_session_context
-from app.modules.user_profile.public import list_assignee_options, user_display_names
+from app.modules.user_profile.public import list_assignee_options, user_display_names, same_department_ids, require_same_department
 from app.modules.notification_center.service import notify
 from .exception_models import MesExceptionCase, MesExceptionEvent
 from .exception_repository import exception_repository as repo
@@ -25,13 +25,13 @@ def require(user, suffix):
     if f"mes:exception:{suffix}" not in user.permissions: raise AppException("缺少当前异常处理操作权限", 403)
 
 
-def allowed_actions(row, user):
+def allowed_actions(row, user, *, can_review=False):
     result=[]
     if "mes:exception:manage" in user.permissions and row.status_code in {"pending", "in_progress"}: result.append("assign")
     if "mes:exception:handle" in user.permissions and row.assigned_user_id == user.user_id:
         if row.status_code == "pending": result.append("start")
         if row.status_code == "in_progress": result.extend(["progress", "resolve"])
-    if "mes:exception:review" in user.permissions:
+    if can_review and "mes:exception:review" in user.permissions:
         if row.status_code == "waiting_confirmation":
             result.append("reject")
             if row.resolved_by != user.user_id: result.append("approve")
@@ -56,10 +56,13 @@ class ExceptionService:
     async def items(self, session, pairs, user):
         names = await user_display_names(session, {identifier for row, _ in pairs for identifier in (row.assigned_user_id, row.created_by) if identifier})
         operations = await repo.operation_names(session, {row.operation_id for row,_ in pairs if row.operation_id})
+        submitters = {row.resolved_by for row, _ in pairs if row.resolved_by}
+        local = await same_department_ids(session, user.user_id, submitters) if "mes:exception:review" in user.permissions else set()
         now=utc_now()
         return [dict(**{name:getattr(row,name) for name in FIELDS}, work_order_no=number,
             assigned_user_name=names.get(row.assigned_user_id), reporter_name=names.get(row.created_by), operation_name=operations.get(row.operation_id),
-            is_overdue=row.status_code != "closed" and aware(row.due_at) < now, allowed_actions=allowed_actions(row,user)) for row,number in pairs]
+            is_overdue=row.status_code != "closed" and aware(row.due_at) < now,
+            allowed_actions=allowed_actions(row, user, can_review=row.resolved_by in local)) for row,number in pairs]
 
     async def page(self, query, user):
         require(user,"list")
@@ -151,7 +154,10 @@ class ExceptionService:
         async with get_session_context() as session:
             row,number=await self.get(session,identifier,user,permission,lock=True)
             if row.version_no != body.version_no: raise AppException("异常单已更新，请刷新后重试",409)
-            if action not in allowed_actions(row,user): raise AppException("当前状态、责任人或复核身份不允许该操作",409)
+            if permission == "review":
+                await require_same_department(session, row.resolved_by, user.user_id)
+            if action not in allowed_actions(row, user, can_review=permission == "review"):
+                raise AppException("当前状态、责任人或复核身份不允许该操作",409)
             if action != "assign" and (body.assigned_user_id or body.due_at): raise AppException("此动作不能改派或修改期限",422)
             if action not in {"start","approve"} and not body.note: raise AppException("请填写处理说明或结果",422)
             before=row.status_code; now=utc_now(); scene=None

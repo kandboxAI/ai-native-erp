@@ -308,4 +308,4 @@ register_business_hooks(BUSINESS_TYPE, {event: hook(event) for event in (
     "started", "task_completed", "completed", "rejected", "cancelled",
 )})
 register_business_adapter(WorkflowBusinessAdapter(business_type_code=BUSINESS_TYPE, label="MES 工艺变更",
-    start_permission=MANAGE, record_model=Change, detail=detail))
+    start_permission=MANAGE, record_model=Change, detail=detail, same_department_approval=True))

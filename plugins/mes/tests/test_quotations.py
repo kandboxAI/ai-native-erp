@@ -58,9 +58,12 @@ def store(monkeypatch):
             where = index.dialect_options["postgresql"].get("where")
             if where is not None:
                 index.dialect_options["sqlite"]["where"] = where
+    from approval_fixture import approval_department
+    department = approval_department(metadata)
     metadata.create_all(engine)
     foreign_org, foreign_user, attachment_id = uuid4(), uuid4(), uuid4()
     with engine.begin() as connection:
+        connection.execute(department)
         for identifier in (user.org_id, foreign_org):
             connection.execute(metadata.tables["sys_org"].insert().values(id=identifier))
         for identifier in (user.user_id, reviewer.user_id, foreign_user):

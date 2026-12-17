@@ -231,6 +231,13 @@ class WorkflowRuntimeService:
                 candidate_ids.extend(source_ids)
             candidate_ids = list(dict.fromkeys(candidate_ids))
             actionable_ids = await validate_workflow_approver_user_ids(session, user_ids=candidate_ids)
+            adapter = get_business_adapter(instance.business_type_code)
+            if adapter and adapter.same_department_approval:
+                from app.modules.user_profile.public import same_department_ids
+                allowed = await same_department_ids(session, instance.started_by, actionable_ids)
+                actionable_ids = [uid for uid in actionable_ids if uid in allowed]
+                if not actionable_ids:
+                    raise AppException(f"审批节点「{task_name}」在提交人部门内没有可用审批人，请核对部门和审批权限", 400)
             if not actionable_ids:
                 raise AppException(f"审批节点「{task_name}」没有拥有办理权限（workflow_task:complete）的审批人", status_code=400)
             task = WfTask(
@@ -573,6 +580,11 @@ class WorkflowRuntimeService:
         if spec is None or spec.approval_mode != "single" or spec.cc:
             return None
         source_type, source_value = spec.assignees[0]
+        adapter = get_business_adapter(instance.business_type_code)
+        if adapter and adapter.same_department_approval:
+            from app.modules.user_profile.public import same_department_ids
+            if not await same_department_ids(session, instance.started_by, [current_user.user_id]):
+                return None
         candidates = await self._resolve_user_ids(
             session, instance=instance, assignee_type=source_type, assignee_value=source_value, runtime_data=ready.data,
         )

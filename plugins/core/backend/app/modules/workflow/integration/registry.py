@@ -114,6 +114,7 @@ class WorkflowBusinessAdapter:
     analysis_run: Callable[[dict], Awaitable[tuple[str, str]]] | None = None
     analysis_access: Callable[[AsyncSession, UUID, AuthenticatedUser], Awaitable[bool]] | None = None
     allow_quick_approve: bool = False
+    same_department_approval: bool = False
 
     start_permissions: tuple[str, ...] = ()
     # 待办卡片的关键事实，由业务提供，避免底座识别行业字段。

@@ -7,6 +7,7 @@ from app.framework.db.session import get_session_context
 from app.modules.file.service import register_file_access, service as files
 from app.modules.workflow.integration.registry import WorkflowBusinessAdapter, register_business_adapter, register_business_hooks
 from app.modules.workflow.runtime.service import workflow_runtime_service
+from app.modules.user_profile.public import same_department_ids
 
 from .models import MesProductionReport, MesProductionReportChange, MesWorkOrderEvent
 from .production_repository import production_repository
@@ -108,7 +109,10 @@ class ReportService:
     async def changes(self, query, user):
         async with get_session_context() as session:
             rows, total = await repo.changes(session, query, user)
-            return dict(items=[self.change_item(row, number) for row, number in rows], total=total, page=query.page, page_size=query.page_size)
+            local = await same_department_ids(session, user.user_id, {row.created_by for row, _ in rows if row.status_code == "submitted"})
+            return dict(items=[dict(self.change_item(row, number), can_approve=row.created_by in local
+                and "mes:production_report:approve" in user.permissions) for row, number in rows],
+                total=total, page=query.page, page_size=query.page_size)
 
     async def withdraw(self, change_id, user):
         async with get_session_context() as session:
@@ -213,5 +217,5 @@ async def business_detail(session, business_id):
 
 register_business_hooks(BUSINESS_TYPE, {event: hook(event) for event in ("started", "task_completed", "completed", "rejected", "cancelled")})
 register_business_adapter(WorkflowBusinessAdapter(business_type_code=BUSINESS_TYPE, label="MES 报工变更", start_permission="mes:production_report:change",
-    record_model=MesProductionReportChange, detail=business_detail))
+    record_model=MesProductionReportChange, detail=business_detail, same_department_approval=True))
 register_file_access(REPORT_FILES, report_service.file_access)

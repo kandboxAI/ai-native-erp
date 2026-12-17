@@ -2,6 +2,7 @@ from sqlalchemy import select, func, or_, and_, delete, case, tuple_
 from sqlalchemy.orm import aliased
 from uuid import UUID
 from app.auth.scope_filters import scoped_conditions
+from app.modules.user_profile.public import same_department_condition
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from .quotation_models import MesQuotation as Quote, MesQuotationLine as Line, MesQuotationFile as File, MesQuotationCnc as Cnc, MesQuotationEvent as Event
@@ -142,6 +143,8 @@ class QuotationRepository:
                 reviewers.append(and_(Quote.engineer_user_id == user.user_id,
                     *scoped_conditions(Quote, user, "mes:quotation:approve_self")))
             stages.append(and_(Quote.status_code.in_(("review", "final_review")),
+                same_department_condition(case((Quote.status_code == "final_review", Quote.updated_by),
+                                               else_=Quote.engineer_user_id), user.user_id),
                 or_(*reviewers),
                 *scoped_conditions(Quote, user, "mes:quotation:approve")))
         if "mes:quotation:manage" in user.permissions:

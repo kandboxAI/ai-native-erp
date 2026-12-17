@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.auth.scope_filters import resolve_write_org_id
 from app.core.exceptions import AppException
+from app.modules.user_profile.public import require_same_department, same_department_ids
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from app.framework.files.storage import get_storage
@@ -119,7 +120,7 @@ class CncService:
             processes = await matching_catalog(session, part.org_id, user, LIST)
             return [dict(row, process_type_code=archive_category(row["process_name"])) for row in processes]
 
-    async def part_data(self, session, part, *, detail=True):
+    async def part_data(self, session, part, user=None, *, detail=True):
         job = await repo.jobs(session, part.id)
         data = {
             "id": str(part.id),
@@ -163,7 +164,8 @@ class CncService:
                     for row in bindings
                     if row.attachment_id in originals
                 ],
-                quote=quote_data(current) if current else None,
+                quote=dict(quote_data(current), can_approve=user is not None and not current.approved_by and APPROVE in user.permissions
+                           and bool(await same_department_ids(session, user.user_id, [current.created_by]))) if current else None,
                 quote_history=[quote_data(row) for row in history],
             )
         return data
@@ -171,14 +173,14 @@ class CncService:
     async def listing(self, user, deleted=False, search="", page=1, page_size=200):
         async with get_session_context() as session:
             return [
-                await self.part_data(session, row, detail=False)
+                await self.part_data(session, row, user, detail=False)
                 for row in await repo.parts(session, user, deleted, search, page, page_size)
             ]
 
     async def detail(self, identifier, user, *, status_only=False):
         async with get_session_context() as session:
             part = await repo.part(session, identifier, user)
-            return await self.part_data(session, part, detail=not status_only)
+            return await self.part_data(session, part, user, detail=not status_only)
 
     async def prepare_uploads(self, uploads):
         if not 1 <= len(uploads) <= 3:
@@ -307,7 +309,7 @@ class CncService:
                 part.analysis = {}
                 part.version_no += 1
                 await session.flush()
-                data = await self.part_data(session, part)
+                data = await self.part_data(session, part, user)
                 await session.commit()
         except Exception:
             for ticket in tickets:
@@ -357,7 +359,7 @@ class CncService:
                 repo.add(session, part)
                 await session.flush()
                 await self.bind_uploads(session, part, prepared, tickets, user)
-                data = await self.part_data(session, part)
+                data = await self.part_data(session, part, user)
                 await session.commit()
                 return data
         except Exception:
@@ -371,7 +373,7 @@ class CncService:
             check_version(part, body.version_no)
             await self._save_part_inputs(session, part, body, user)
             await session.commit()
-            return await self.part_data(session, part)
+            return await self.part_data(session, part, user)
 
     async def _save_part_inputs(self, session, part, body, user):
         old = specs_data(part)
@@ -516,7 +518,7 @@ class CncService:
             if links:
                 part.analysis = {**part.analysis, "process_review_bindings": links}
             await session.commit()
-            return {"part": await self.part_data(session, part), "operation_id": operation_id}
+            return {"part": await self.part_data(session, part, user), "operation_id": operation_id}
 
     async def delete_or_restore(self, identifier, user, *, version=None, restore=False):
         async with get_session_context() as session:
@@ -534,7 +536,7 @@ class CncService:
             part.version_no += 1
             part.updated_by = user.user_id
             await session.commit()
-            return await self.part_data(session, part, detail=False)
+            return await self.part_data(session, part, user, detail=False)
 
     async def rules(self, user, body=None, org_id=None):
         async with get_session_context() as session:
@@ -621,7 +623,7 @@ class CncService:
                     }
                 part.analysis = {**part.analysis, "pricing": pricing}
             await session.commit()
-            data = await self.part_data(session, part)
+            data = await self.part_data(session, part, user)
             return data if adopt else {"part": data, "summary": summary}
 
     async def select_material(self, identifier, body, user):
@@ -668,7 +670,7 @@ class CncService:
             part.version_no += 1
             part.updated_by = user.user_id
             await session.commit()
-            return {"part": await self.part_data(session, part), "selection": selection, "summary": summary}
+            return {"part": await self.part_data(session, part, user), "selection": selection, "summary": summary}
 
     async def make_quote(self, session, part, user):
         specs = Specs.model_validate(specs_data(part))
@@ -761,6 +763,7 @@ class CncService:
                 raise AppException("请先确认制造要求、工艺和核价参数，再保存并核算", 422)
             if quote.approved_by:
                 raise AppException("该报价已经审核", 409)
+            await require_same_department(session, quote.created_by, user.user_id)
             quote.approved_by, quote.approved_at, quote.updated_by = user.user_id, utc_now(), user.user_id
             quote.approved_name_snapshot = user.display_name or str(user.user_id)
             await session.commit()

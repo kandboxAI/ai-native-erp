@@ -72,6 +72,7 @@ export type OrderLine = {
   remaining_quantity: string;
 };
 export type CustomerOrder = {
+  can_approve?: boolean;
   created_at?: string;
   updated_at?: string;
   id: string;

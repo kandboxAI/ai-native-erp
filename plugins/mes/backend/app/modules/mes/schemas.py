@@ -11,6 +11,7 @@ from app.db.pagination import PageParams
 
 
 class ProductionTaskListQuery(PageParams):
+    include_occupied: bool = False
     status_code: str | None = Field(default=None, max_length=64)
     keyword: str | None = Field(default=None, max_length=128)
 
@@ -229,6 +230,7 @@ class ProductionOrderUpdate(ProductionOrderCreate):
 
 
 class ProductionReportBody(ProductionActionBody):
+    confirm_repeat: bool = False
     good_quantity: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=3)
     scrap_quantity: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=3)
     rework_quantity: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=3)
@@ -259,6 +261,10 @@ class ProductionMaterialRequirementItem(BaseModel):
 
 
 class ProductionExecutionItem(BaseModel):
+    reported_quantity: float = 0
+    requires_end_reason: bool = False
+    recent_output: tuple[float, float, float] | None = None
+    frequent_starts: bool = False
     id: UUID
     tracked_in_at: datetime
     tracked_out_at: datetime | None = None
@@ -283,6 +289,8 @@ class ProductionExecutionEventItem(BaseModel):
 
 
 class ProductionTaskItem(BaseModel):
+    is_occupied_by_other: bool = False
+    current_worker_name: str | None = None
     id: UUID
     created_at: datetime | None = None
     work_order_id: UUID | None = None

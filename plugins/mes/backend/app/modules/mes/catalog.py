@@ -46,6 +46,7 @@ PERMISSIONS = [
     PermissionDef("mes:sales_order:approve", "审核客户订单", "mes"),
     PermissionDef("mes:sales_order:release", "按客户订单下达生产需求", "mes"),
     PermissionDef("mes:production_report:create", "提交现场报工", "mes"),
+    PermissionDef("mes:production_report:delegate", "代他人执行工序和报工", "mes"),
     PermissionDef("mes:production_report:change", "申请报工更正或冲销", "mes"),
     PermissionDef("mes:production_report:change:list", "查询报工变更申请", "mes"),
     PermissionDef("mes:production_report:approve", "复核报工变更", "mes"),
