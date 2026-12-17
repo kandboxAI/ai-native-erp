@@ -59,7 +59,11 @@ def fixture(monkeypatch, change_type="replace"):
     async def no(*args, **kwargs): return False
     async def zero(*args): return Decimal(0)
     async def none(*args): return None
+    async def qualified(session, operation, worker):
+        return operation.id == task.id and worker.user_id == current_user.user_id
+    monkeypatch.setattr(repository, "can_work_on_task", qualified)
     from app.modules.mes import schedule_execution
+    monkeypatch.setattr(schedule_execution, "before_start", none)
     # 本组为旧整批报工的审批编排替身；正式首件/批次报工使用test_schedule_execution真实内存事务。
     monkeypatch.setattr(schedule_execution,"before_report_change",none)
     monkeypatch.setattr(schedule_execution,"after_report_change",none)

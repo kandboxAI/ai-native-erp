@@ -62,6 +62,16 @@ def test_person_identity_uses_master_data_and_does_not_create_login(state):
     assert state.session.scalar(select(func.count()).select_from(MesProductionPerson)) == 1
 
 
+def test_confirmed_namesakes_have_distinct_identity_and_number(state):
+    body = PersonBody(org_id=state.org, person_no="P2", full_name="内存测试员工",
+                      job_title_snapshot="另一岗位", is_namesake_confirmed=True)
+    second = asyncio.run(service.save_person(body, state.actor))
+    assert second["party_id"] != state.person["party_id"]
+    assert state.session.scalar(select(func.count()).select_from(MesProductionPerson)) == 2
+    with pytest.raises(AppException, match="人员编号"):
+        asyncio.run(service.save_person(body, state.actor))
+
+
 def test_skill_cannot_overlap_and_stale_version_is_rejected(state):
     body = QualificationBody(org_id=state.org, process_id=state.process.id, valid_from=START)
     row = asyncio.run(service.save_qualification(state.person["id"], body, state.actor))
@@ -193,3 +203,103 @@ def test_absence_overrides_overtime_and_does_not_become_lunch(state):
     assert result["work"][0] == (START,START+timedelta(hours=1))
     assert result["work"][1][0] == START+timedelta(hours=2)
     assert not any(a <= START+timedelta(hours=1,minutes=30) < b for a,b in result["auto"])
+
+
+def test_login_binding_is_scoped_and_preserves_person_and_skills(state, monkeypatch):
+    uid, other = uuid4(), uuid4()
+    identifier = state.person["id"]
+    actor = state.actor
+    async def choices(session, user, org, permission, *, user_ids=None, **options):
+        assert permission == module.MANAGE and org == state.org
+        return [dict(user_id=uid, display_name="内存测试员工", department_name="生产部",
+                     account_label="***123", positions=["操作员"])] if not user_ids or uid in user_ids else []
+    monkeypatch.setattr(module, "login_account_options", choices)
+
+    def update(version, **changes):
+        body = PersonBody(org_id=state.org, version_no=version, person_no="P1", full_name="内存测试员工", **changes)
+        return asyncio.run(service.save_person(body, actor, identifier))
+
+    asyncio.run(service.save_qualification(identifier, QualificationBody(
+        org_id=state.org, process_id=state.process.id, valid_from=START), actor))
+    version = state.session.get(MesProductionPerson, identifier).version_no
+    with pytest.raises(AppException, match="可选范围"):
+        update(version, login_user_id=other)
+    linked = update(version, login_user_id=uid)
+    unchanged = update(linked["version_no"], job_title_snapshot="操作员")
+    info = asyncio.run(service.detail("people", identifier, actor))
+    assert info["login_account"]["user_id"] == uid and info["is_login_bound"]
+    assert asyncio.run(service.login_accounts(state.org, "", actor))[0]["is_bound"]
+    with pytest.raises(AppException, match="已关联其他"):
+        asyncio.run(service.save_person(PersonBody(org_id=state.org, person_no="P2",
+            full_name="内存测试员工", login_user_id=uid), actor))
+    with pytest.raises(AppException, match="已被修改"):
+        update(version, login_user_id=None)
+    update(unchanged["version_no"], login_user_id=None)
+    info = asyncio.run(service.detail("people", identifier, actor))
+    assert not info["is_login_bound"] and info["party_id"] == state.person["party_id"]
+    assert len(info["qualifications"]) == 1
+    assert state.session.scalar(select(MdPerson)).user_id is None
+    actor.permissions.remove(module.MANAGE)
+    with pytest.raises(AppException, match="缺少"):
+        asyncio.run(service.login_accounts(state.org, "", actor))
+
+
+def test_login_explicit_unlink_keeps_shared_identity(state):
+    master = state.session.scalar(select(MdPerson))
+    master.user_id = uuid4()
+    uid = master.user_id
+    state.session.commit()
+    body = PersonBody(org_id=state.org, person_no="P1", version_no=state.person["version_no"], login_user_id=None)
+    asyncio.run(service.save_person(body, state.actor, state.person["id"]))
+    info = asyncio.run(service.detail("people", state.person["id"], state.actor))
+    assert not info["is_login_bound"] and master.user_id == uid
+
+
+def test_account_search_scopes_and_masks_namesakes():
+    from sqlalchemy import Column, JSON, MetaData, Table, create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import Session
+    from app.modules.user_profile.repository import (
+        AuthMembership, AuthUser, SysDepartment, SysOrg, SysUser, SysUserPosition,
+    )
+    from app.modules.position.models import SysPosition
+    from app.modules.user_profile.public import login_account_options
+
+    engine = create_engine("sqlite://")
+    meta = MetaData()
+    org, tenant, department, position = uuid4(), uuid4(), uuid4(), uuid4()
+    actor = NS(org_id=org, org_ids=[org], user_id=uuid4(), tenant_id=tenant, department_id=department,
+               permissions=[module.MANAGE], permission_scopes={module.MANAGE: "organization"},
+               org_access_mode_code="selected", data_scope_code="organization")
+    with Session(engine) as db:
+        db.connection().exec_driver_sql("ATTACH DATABASE ':memory:' AS public")
+        tables = {}
+        for model in (SysOrg, SysDepartment, SysUser, AuthUser, AuthMembership, SysUserPosition, SysPosition, MdPerson):
+            tables[model] = Table(model.__tablename__, meta, *(
+                Column(c.name, JSON() if isinstance(c.type, JSONB) else c.type, primary_key=c.primary_key)
+                for c in model.__table__.columns
+            ), schema=model.__table__.schema)
+        meta.create_all(db.connection())
+        def add(model, **data):
+            db.execute(tables[model].insert().values(**data))
+        add(SysOrg, id=org, is_active=True)
+        add(SysDepartment, id=department, org_id=org, is_active=True, department_name="测试部门")
+        add(SysPosition, id=position, org_id=org, is_active=True, position_name="操作员")
+        for i in range(4):
+            uid, auth = uuid4(), uuid4()
+            add(AuthUser, id=auth, email=f"test{i}@example.com", is_active=True)
+            add(AuthMembership, id=uuid4(), auth_user_id=auth, tenant_id=tenant, is_active=i != 2)
+            add(SysUser, id=uid, org_id=org if i != 3 else uuid4(), department_id=department, is_active=True,
+                auth_user_id=auth, display_name="同名")
+            add(SysUserPosition, id=uuid4(), user_id=uid, org_id=org, position_id=position,
+                valid_from=datetime(2020, 1, 1, tzinfo=TZ))
+        async def execute(stmt):
+            return db.execute(stmt)
+        def search(term):
+            return asyncio.run(login_account_options(NS(execute=execute), actor, org, module.MANAGE, keyword=term))
+        results = search("同名")
+        assert len(results) == 2 and results[0]["account_label"] != results[1]["account_label"]
+        assert len(search("测试部门")) == 2
+        item, = search("test0@example.com")
+        assert item["positions"] == ["操作员"] and "test0@" not in str(item)
+    engine.dispose()

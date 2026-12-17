@@ -7,6 +7,7 @@ from app.framework.db.models import utc_now
 from .archive_repository import archive_repository
 from .calendar_windows import effective_windows
 from .schedule_execution_repository import repository as repo
+from .repository import repository as task_repository
 
 
 def touch(row,user):
@@ -66,8 +67,12 @@ async def validate_resource(session,task,person_id,user,stage,setting,equipment_
     person,linked_user=pair
     from .schedule_plan_repository import repository as plan_repo
     await plan_repo.lock_resources(session,[person.party_id],[equipment_id] if equipment_id else [])
-    if linked_user!=user.user_id and "mes:operation_task:manage" not in user.permissions:
-        raise AppException("该批次安排给其他生产人员；代录须具有生产执行管理权限",403)
+    if linked_user != user.user_id:
+        # 独立检验传入检验工艺，现场代报工权限不授予代检能力。
+        allowed = ("mes:operation_task:manage" in user.permissions if process_id is not None
+                   else await task_repository.can_delegate(session, task, user))
+        if not allowed:
+            raise AppException("该批次安排给其他生产人员，当前账号无权代操作", 403)
     now=utc_now();process_id=process_id or task.process_id
     definition=await repo.process(session,process_id,task.org_id)
     if not definition or (setting and definition.execution_kind_code!=setting.execution_kind_code) or definition.is_equipment_required is not bool(equipment_id):

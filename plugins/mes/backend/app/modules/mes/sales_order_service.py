@@ -7,6 +7,7 @@ from uuid import UUID
 
 from app.auth.scope_filters import resolve_write_org_id
 from app.core.exceptions import AppException
+from app.modules.user_profile.public import require_same_department, same_department_ids
 from app.framework.db.models import utc_now, uuid7
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
@@ -130,8 +131,12 @@ class SalesOrderService:
             row["unit_name"] = names.get(row["unit_code"], row["unit_code"])
         return dict(lines=results, unit_names=names)
 
-    async def data(self, session, order, *, detail=True):
+    async def data(self, session, order, user, *, detail=True, local=None):
         result = order.model_dump(mode="json", exclude={"request_hash", "idempotency_key", "flex_form", "deleted_at", "deleted_by"})
+        submitter = order.updated_by or order.created_by
+        if local is None:
+            local = await same_department_ids(session, user.user_id, [submitter] if submitter else [])
+        result["can_approve"] = order.status_code == "confirmed" and submitter in local and "mes:sales_order:approve" in user.permissions
         lines = await repo.lines(session, order)
         allocation_rows = await repo.allocations(session, order)
         assigned = allocated(allocation_rows)
@@ -156,12 +161,13 @@ class SalesOrderService:
         require(user, "mes:sales_order:list")
         async with get_session_context() as session:
             rows, total = await repo.page(session, user, query)
-            return dict(items=[await self.data(session, row, detail=False) for row in rows], total=total, page=query.page, page_size=query.page_size)
+            local = await same_department_ids(session, user.user_id, {row.updated_by or row.created_by for row in rows} - {None})
+            return dict(items=[await self.data(session, row, user, detail=False, local=local) for row in rows], total=total, page=query.page, page_size=query.page_size)
 
     async def detail(self, identifier, user):
         require(user, "mes:sales_order:list")
         async with get_session_context() as session:
-            return await self.data(session, await repo.get(session, identifier, user))
+            return await self.data(session, await repo.get(session, identifier, user), user)
 
     async def source_customers(self, user, keyword=""):
         require(user, "mes:sales_order:list", "mes:sales_order:manage", "mes:quotation:list")
@@ -192,7 +198,7 @@ class SalesOrderService:
             if existing:
                 if existing.request_hash != digest:
                     raise AppException("请勿使用同一提交标识确认不同订单", 409)
-                return await self.data(session, existing)
+                return await self.data(session, existing, user)
             by_id = {}
             for value in sorted(body.lines, key=lambda row: str(row.quotation_line_id)):
                 by_id[value.quotation_line_id] = await repo.quote_line(session, value.quotation_line_id, user)
@@ -243,7 +249,7 @@ class SalesOrderService:
                     due_date=value.due_date, adjustment_reason=value.adjustment_reason, created_by=user.user_id, updated_by=user.user_id))
             repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="confirm", note="确认客户订单\n"+"\n".join(changes), created_by=user.user_id))
             await session.flush()
-            result = await self.data(session, order)
+            result = await self.data(session, order, user)
             await session.commit()
             return result
 
@@ -254,6 +260,8 @@ class SalesOrderService:
             order = await repo.get(session, identifier, user, permission, lock=True)
             if order.status_code != "confirmed" or order.version_no != body.version_no:
                 raise AppException("客户订单状态或版本已变化，请刷新后审核", 409)
+            # 确认和修改均提交当前版本待审，修改者可能与最初建单人不同。
+            await require_same_department(session, order.updated_by or order.created_by, user.user_id)
             resolve_write_org_id(user, order.org_id, permission)
             lines = await repo.lines(session, order)
             if not lines:
@@ -280,7 +288,7 @@ class SalesOrderService:
                 await self._create_production_batch(session, order, automatic, user,
                     {line.id: line for line in pending}, assigned, automatic=True)
             await session.flush()
-            result = await self.data(session, order)
+            result = await self.data(session, order, user)
             await session.commit()
             return result
 
@@ -314,7 +322,7 @@ class SalesOrderService:
             if previous:
                 if previous.request_hash != request_hash(body):
                     raise AppException("本次生产安排的提交内容已变化", 409)
-                return await self.data(session, order)
+                return await self.data(session, order, user)
             require_production_approval(order)
             if order.version_no != body.version_no:
                 raise AppException("客户订单状态或版本已变化，请重新核对", 409)
@@ -325,7 +333,7 @@ class SalesOrderService:
             order.version_no += 1
             order.updated_at, order.updated_by = utc_now(), user.user_id
             await session.flush()
-            result = await self.data(session, order)
+            result = await self.data(session, order, user)
             await session.commit()
             return result
 
@@ -415,7 +423,7 @@ class SalesOrderService:
             order.updated_at, order.updated_by = utc_now(), user.user_id
             repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="cancel", note=body.note, created_by=user.user_id))
             await session.flush()
-            result = await self.data(session, order)
+            result = await self.data(session, order, user)
             await session.commit()
             return result
 
@@ -456,7 +464,7 @@ class SalesOrderService:
             order.updated_at, order.updated_by = utc_now(), user.user_id
             repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="update", note="修改成交信息\n"+"\n".join(changes), created_by=user.user_id))
             await session.flush()
-            result = await self.data(session, order)
+            result = await self.data(session, order, user)
             await session.commit()
             return result
 

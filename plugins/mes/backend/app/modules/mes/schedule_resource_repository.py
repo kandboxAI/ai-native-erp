@@ -4,10 +4,44 @@ from app.auth.scope_filters import scoped_conditions
 from app.modules.masterdata.models import MdParty, MdPerson
 from .archive_models import MesEquipment, MesProcess
 from .calendar_models import MesResourceCalendar, MesResourceCalendarPeriod, MesResourceCalendarException
+from .workforce_query import worker_user_id
 from .workforce_models import MesProductionPerson, MesPersonProcess
 
 
 class ResourceRepository:
+    async def login_links(self, session, *, person_ids=None, user_ids=None, org_id=None):
+        """列表只传入已授权人员；查重只返回同组织账号占用关系。"""
+        person = MesProductionPerson
+        stmt = (select(person.id, worker_user_id()).join(MdPerson, MdPerson.party_id == person.party_id)
+                .where(person.deleted_at.is_(None), MdPerson.deleted_at.is_(None)))
+        if person_ids is not None:
+            stmt = stmt.where(person.id.in_(person_ids))
+        else:
+            stmt = stmt.where(person.org_id == org_id, worker_user_id().in_(user_ids))
+        return dict((await session.execute(stmt)).all())
+
+    async def account_person(self, session, user_id):
+        return (await session.execute(select(MdPerson).join(MdParty, MdParty.id == MdPerson.party_id)
+            .where(MdPerson.user_id == user_id, MdPerson.deleted_at.is_(None),
+                   MdParty.deleted_at.is_(None), MdParty.is_active.is_(True)))).scalar_one_or_none()
+
+    async def has_open_execution(self, session, person, user_id):
+        from .models import MesOperationExecution as Execution
+        return (await session.execute(select(Execution.id).where(
+            Execution.org_id == person.org_id, Execution.status_code.in_(["in_progress", "paused"]),
+            or_(Execution.production_person_id == person.id,
+                Execution.worker_user_id == user_id if user_id else False),
+        ).limit(1))).first() is not None
+
+    async def person_no_taken(self, session, org_id, person_no, exclude):
+        model = MesProductionPerson
+        statement = select(model.id).where(
+            model.org_id == org_id, model.person_no == person_no, model.deleted_at.is_(None),
+        )
+        if exclude:
+            statement = statement.where(model.id != exclude)
+        return (await session.execute(statement)).first() is not None
+
     async def get(self, session, model, identifier, user, permission, lock=False):
         statement = select(model).where(model.id == identifier, *scoped_conditions(model, user, permission))
         if lock: statement = statement.with_for_update()

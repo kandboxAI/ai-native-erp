@@ -4,6 +4,7 @@ from app.auth.scope_filters import resolve_write_org_id
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
+from app.modules.user_profile.public import login_account_options
 from app.modules.masterdata import service as masterdata
 from .archive_models import MesEquipment, MesProcess
 from .archive_repository import archive_repository
@@ -22,7 +23,7 @@ def require(user, write=False):
 
 
 def data(row):
-    return row.model_dump(exclude={"flex_form", "deleted_at", "deleted_by", "description"})
+    return row.model_dump(exclude={"flex_form", "deleted_at", "deleted_by", "description", "login_user_id", "has_login_override"})
 
 
 def touch(row, user, version=None):
@@ -45,12 +46,67 @@ class ResourceService:
         if row is None: raise AppException("资源不存在或无权访问", 404)
         return row
 
+    async def login_accounts(self, org_id, keyword, user):
+        permission = require(user, True)
+        async with get_session_context() as session:
+            choices = await login_account_options(session, user, org_id, permission, keyword=keyword)
+            links = await repository.login_links(session, org_id=org_id, user_ids=[a["user_id"] for a in choices])
+            return [dict(a, is_bound=a["user_id"] in links.values()) for a in choices]
+
+    async def attach_accounts(self, session, items, user):
+        if not items:
+            return
+        links = await repository.login_links(session, person_ids=[item["id"] for item in items])
+        groups = {}
+        for item in items:
+            uid = links.get(item["id"])
+            item["is_login_bound"] = uid is not None
+            if uid and MANAGE in user.permissions:
+                groups.setdefault(item["org_id"], set()).add(uid)
+        for org_id, ids in groups.items():
+            try:
+                accounts = await login_account_options(session, user, org_id, MANAGE, user_ids=ids)
+            except AppException as exc:
+                if exc.status_code != 403:
+                    raise
+                continue
+            by_id = {a["user_id"]: a for a in accounts}
+            for item in items:
+                if item["org_id"] == org_id:
+                    item["login_account"] = by_id.get(links.get(item["id"]))
+
+    async def check_login(self, session, body, user, person):
+        uid = body.login_user_id
+        if person:
+            links = await repository.login_links(session, person_ids=[person.id])
+            if person.id not in links:
+                raise AppException("人员资料已变化，请刷新后重试", 409)
+            old = links[person.id]
+            if old == uid:
+                return None
+            if await repository.has_open_execution(session, person, old):
+                raise AppException("该人员还有进行中或暂停的加工，请结束后再调整账号", 409)
+        if uid is None:
+            return None
+        accounts = await login_account_options(session, user, body.org_id, MANAGE, user_ids=[uid], lock=True)
+        if not accounts:
+            raise AppException("账号已停用或不在当前组织的可选范围内", 403)
+        if await repository.login_links(session, org_id=body.org_id, user_ids=[uid]):
+            raise AppException("该账号已关联其他生产人员，请核对后再操作", 409)
+        master = await repository.account_person(session, uid)
+        name = await repository.name(session, person) if person else body.full_name
+        if name not in {accounts[0]["display_name"], master.full_name if master else None}:
+            raise AppException("登录账号与生产人员姓名不一致，请核对人员档案", 409)
+        return master
+
     async def page(self, kind, query, user):
         permission = require(user)
         model = MesProductionPerson if kind == "people" else MesResourceCalendar
         async with get_session_context() as session:
             rows, total = await repository.page(session, model, query, user, permission)
             items = [dict(**data(row), full_name=name) for row, name in rows] if kind == "people" else [data(row) for row in rows]
+            if kind == "people":
+                await self.attach_accounts(session, items, user)
             return dict(items=items, total=total, page=query.page, page_size=query.page_size)
 
     async def calendar_page(self, query, user):
@@ -73,8 +129,10 @@ class ResourceService:
             if kind == "people":
                 person = await self.record(session, MesProductionPerson, identifier, user)
                 skills = await repository.qualifications(session, person, user, permission)
-                return dict(**data(person), full_name=await repository.name(session, person),
+                item = dict(**data(person), full_name=await repository.name(session, person),
                     qualifications=[dict(**data(q), process_name=name) for q, name in skills])
+                await self.attach_accounts(session, [item], user)
+                return item
             calendar = await self.record(session, MesResourceCalendar, identifier, user)
             periods, exceptions = await repository.calendar_children(session, calendar, user, permission)
             return dict(**data(calendar), periods=[data(p) for p in periods], exceptions=[data(e) for e in exceptions])
@@ -84,6 +142,8 @@ class ResourceService:
         resolve_write_org_id(user, body.org_id, permission)
         async with get_session_context() as session:
             await archive_repository.lock_organization(session, body.org_id)
+            if await repository.person_no_taken(session, body.org_id, body.person_no, identifier):
+                raise AppException("该组织已使用此人员编号，请核对工号", 409)
             if identifier:
                 person = await self.record(session, MesProductionPerson, identifier, user, True)
                 if person.org_id != body.org_id or body.version_no is None:
@@ -91,14 +151,20 @@ class ResourceService:
                 if body.full_name and body.full_name != await repository.name(session, person):
                     raise AppException("姓名由公共人员主数据维护，此处仅维护生产身份和技能", 409)
                 touch(person, user, body.version_no)
+                if "login_user_id" in body.model_fields_set:
+                    await self.check_login(session, body, user, person)
             else:
                 if not body.full_name: raise AppException("请输入人员姓名", 422)
-                if await masterdata.existing_person_names(session, names=[body.full_name]):
-                    raise AppException("租户内存在同名自然人，请由管理员核对并关联现有身份，不能自动重复建档", 409)
-                master = await masterdata.create_person(session, full_name=body.full_name, mobile=None, actor_id=user.user_id)
+                master = await self.check_login(session, body, user, None) if body.login_user_id else None
+                if not body.login_user_id and not body.is_namesake_confirmed and await masterdata.existing_person_names(session, names=[body.full_name]):
+                    raise AppException("已有同名人员，请核对工号和职务，确认是不同员工后勾选同名确认再保存", 409)
+                master = master or await masterdata.create_person(session, full_name=body.full_name, mobile=None, actor_id=user.user_id)
                 person = MesProductionPerson(org_id=body.org_id, party_id=master.party_id, person_no=body.person_no,
                     created_by=user.user_id, updated_by=user.user_id)
                 repository.add(session, person)
+            if "login_user_id" in body.model_fields_set:
+                person.has_login_override = True
+                person.login_user_id = body.login_user_id
             person.person_no, person.job_title_snapshot, person.is_active = body.person_no, body.job_title_snapshot, body.is_active
             await session.flush()
             result = data(person)

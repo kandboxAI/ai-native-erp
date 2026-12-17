@@ -31,6 +31,27 @@ def body(quote):
         id=row["id"], lead_days=18, unit_price="15.00", quantity_tiers=[dict(id=t["id"], unit_price="13.00") for t in row["quantity_tiers"]])])
 
 
+@pytest.mark.parametrize("missing", [False, True])
+def test_review_blocked_after_department_transfer(store, missing):
+    from sqlalchemy import MetaData, Table
+    quote = ready(store)
+    assert run(service.detail(quote["id"], store.reviewer))["can_approve"]
+    department = None if missing else uuid4()
+    with store.engine.begin() as conn:
+        metadata = MetaData()
+        account = Table("sys_user", metadata, autoload_with=conn)
+        if department:
+            table = Table("sys_department", metadata, autoload_with=conn)
+            conn.execute(table.insert().values(id=department.hex, is_active=True))
+        conn.execute(account.update().where(account.c.id == store.reviewer.user_id.hex)
+                     .values(department_id=department.hex if department else None))
+    assert not run(service.detail(quote["id"], store.reviewer))["can_approve"]
+    with pytest.raises(AppException, match="部门"):
+        run(service.approve(quote["id"], body(quote), store.reviewer))
+    with pytest.raises(AppException, match="部门"):
+        run(service.command(quote["id"], "reject", QuotationCommand(version_no=quote["version_no"], note="退回"), store.reviewer))
+
+
 def test_reviewer_changes_primary_and_tier_prices_without_engineering_permission(store):
     quote = ready(store)
     reviewer = NS(**{**vars(store.reviewer), "permissions": ["mes:quotation:list", "mes:quotation:approve"]})

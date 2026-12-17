@@ -47,8 +47,11 @@ def store(monkeypatch):
         for column in table.columns:
             column.server_default=None
             if isinstance(column.type,JSONB): column.type=JSON()
+    from approval_fixture import approval_department
+    department = approval_department(metadata)
     metadata.create_all(engine)
     with engine.begin() as connection:
+        connection.execute(department)
         for name,ids in (("sys_org",[user.org_id,other_org]),("sys_user",[user.user_id,owner]),("md_item",[product])):
             for identifier in ids: connection.execute(metadata.tables[name].insert().values(id=identifier))
     order=MesWorkOrder(org_id=user.org_id,created_by=user.user_id,work_order_no="MO1",product_item_id=product,

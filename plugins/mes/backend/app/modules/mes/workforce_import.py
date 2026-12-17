@@ -30,7 +30,8 @@ def read_roster(path, photo):
         raise ValueError("每份人员清单须为1—100人")
     if [r.get("source_row_no") for r in rows] != list(range(1, len(rows) + 1)):
         raise ValueError("来源序号缺失或重复")
-    names = []
+    names = {}
+    numbers = set()
     result = []
     for row in rows:
         name, title, axes = row.get("full_name"), row.get("job_title"), row.get("axis_capabilities")
@@ -43,14 +44,21 @@ def read_roster(path, photo):
         values = {**row, "confirmed_process_names": [mapping[str(axis)] for axis in axes]}
         result.append(SourceRow("person_roster", f"{digest}:{row['source_row_no']}", photo.name, digest,
             "image.table", row["source_row_no"] + 1, values))
-        names.append(name)
-    if len(set(names)) != len(names):
-        raise ValueError("照片中有同名人员，须先确认人员标识")
+        number = row.get("person_no")
+        if number is not None:
+            if not isinstance(number, str) or not number.strip() or number != number.strip() or len(number) > 64 or number in numbers:
+                raise ValueError("人员编号无效或重复")
+            numbers.add(number)
+        names.setdefault(name, []).append(number)
+    if any(len(ids) > 1 and not all(ids) for ids in names.values()):
+        raise ValueError("照片中有同名人员，请为每位同名员工填写独立人员编号")
+    if len({person_number(row) for row in result}) != len(result):
+        raise ValueError("人员编号重复")
     return result
 
 
 def person_number(row):
-    return f"ROSTER-{row.file_hash[:16].upper()}-{row.values['source_row_no']:03d}"
+    return row.values.get("person_no") or f"ROSTER-{row.file_hash[:16].upper()}-{row.values['source_row_no']:03d}"
 
 
 class WorkforceImportService:

@@ -57,7 +57,7 @@ onMounted(load);
   <div class="mes-page">
     <h2>手动报工</h2>
     <p>
-      应用排程方案后，系统按方案安排报工任务。也可选择手动派给本人或开放的任务。具备生产执行管理权限的人员可为无可用账号的人员代录。
+    仅可操作具备有效工艺资格且符合派工要求的任务。已开工的任务由开工人继续执行，有代操作权限的人员可协助处理。
     </p>
     <el-card shadow="never"
       ><el-form inline class="erp-query-form" @submit.prevent="search"

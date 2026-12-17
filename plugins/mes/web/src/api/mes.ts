@@ -195,6 +195,10 @@ export type MesTaskDetail = MesTask & {
     is_serial_controlled: boolean;
   }>;
   current_execution?: {
+    reported_quantity: number;
+    requires_end_reason: boolean;
+    recent_output?: [number, number, number] | null;
+    frequent_starts: boolean;
     production_phase_id?: string | null;
     production_person_id?: string | null;
     production_person_name?: string | null;
@@ -253,6 +257,7 @@ export type MesReport = {
 };
 
 export type MesReportBody = {
+  confirm_repeat?: boolean;
   version_no: number;
   execution_id?: string;
   good_quantity: number;
@@ -876,11 +881,12 @@ export async function getMesDispatchPeople(
   keyword = "",
 ): Promise<MesOption[]> {
   const res = await http.request<
-    ApiResponse<{ id: string; person_no: string; full_name: string; has_account: boolean }[]>
+    ApiResponse<{ id: string; person_no: string; full_name: string; job_title_snapshot?: string | null; has_account: boolean }[]>
   >("get", `/api/mes/operation-tasks/${taskId}/assignees`, { params: { keyword } });
   return res.data.map((person) => ({
     value: person.id,
-    label: `${person.full_name} · ${person.person_no} · ${person.has_account ? "已关联账号" : "需代报工"}`,
+    label: [person.full_name, person.person_no, person.job_title_snapshot,
+      person.has_account ? "已关联账号" : "需代报工"].filter(Boolean).join(" · "),
   }));
 }
 

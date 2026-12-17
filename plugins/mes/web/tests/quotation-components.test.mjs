@@ -1170,6 +1170,7 @@ test("approval validation displays a temporary viewport toast without setting th
     state.principal.permissions = ["mes:quotation:list", "mes:quotation:approve"];
     state.route.query.mode = "review";
     state.server.status_code = "review";
+    state.server.can_approve = true;
     state.server.lines.forEach(line => Object.assign(line, {
       unit_price: 20, quoted_material: "AL6082", lead_days: 14,
     }));
@@ -1197,6 +1198,7 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
     ];
     state.route.query.mode = "review";
     state.server.status_code = "review";
+    state.server.can_approve = true;
     state.server.lines.forEach((line) =>
       Object.assign(line, {
         unit_price: 20,

@@ -28,6 +28,8 @@ class ResourceBody(BaseModel):
 
 
 class PersonBody(ResourceBody):
+    login_user_id: UUID | None = None
+    is_namesake_confirmed: bool = False
     person_no: str = Field(min_length=1, max_length=64)
     full_name: str | None = Field(default=None, min_length=1, max_length=128)
     job_title_snapshot: str | None = Field(default=None, max_length=128)

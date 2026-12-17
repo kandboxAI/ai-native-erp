@@ -10,6 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.auth.user_org_access import user_can_access_org_condition
 from app.modules.user_profile.models import SysUser
+from app.modules.user_profile.public import same_department_condition
 from app.framework.db.models import utc_now
 from app.modules.permission.models import SysPermission
 from app.modules.role.models import SysRole
@@ -63,6 +64,17 @@ class WorkflowRuntimeRepository:
         return list((await session.exec(select(WfTask).join(WfInstance, WfInstance.id == WfTask.instance_id)
             .where(WfTask.status_code == TASK_PENDING, WfInstance.status_code == INSTANCE_RUNNING))).scalars().all())
 
+    @staticmethod
+    def department_condition(user_id):
+        from app.modules.workflow.integration.registry import BUSINESS_ADAPTERS
+        restricted = [code for code, adapter in BUSINESS_ADAPTERS.items() if adapter.same_department_approval]
+        if not restricted:
+            return True
+        return or_(
+            WfInstance.business_type_code.not_in(restricted),
+            same_department_condition(WfInstance.started_by, user_id),
+        )
+
     def current_approver_condition(self, user_id: UUID):
         """候选快照不代替当前授权；撤权后待办列表和数量立即排除该用户。"""
         def holds(permission_key):
@@ -78,7 +90,7 @@ class WorkflowRuntimeRepository:
                 SysPermission.deleted_at.is_(None),
             ).correlate(WfTask)
 
-        return holds("workflow_task:complete") & or_(
+        return holds("workflow_task:complete") & self.department_condition(user_id) & or_(
             WfTask.assignee_type_code != "permission",
             holds(WfTask.assignee_value),
         )
@@ -175,7 +187,10 @@ class WorkflowRuntimeRepository:
             return {}
         stmt = (
             select(WfTaskCandidate.task_id, WfTaskCandidate.user_id)
+            .join(WfTask, WfTask.id == WfTaskCandidate.task_id)
+            .join(WfInstance, WfInstance.id == WfTask.instance_id)
             .where(WfTaskCandidate.task_id.in_(task_ids))
+            .where(or_(WfTask.status_code != TASK_PENDING, self.department_condition(WfTaskCandidate.user_id)))
             .order_by(WfTaskCandidate.created_at)
         )
         result: dict[UUID, list[UUID]] = {task_id: [] for task_id in task_ids}
@@ -246,6 +261,7 @@ class WorkflowRuntimeRepository:
         )
         return (
             select(WfTask.instance_id)
+            .join(WfInstance, WfInstance.id == WfTask.instance_id)
             .join(WfTaskCandidate, WfTaskCandidate.task_id == WfTask.id)
             .where(WfTask.status_code == TASK_PENDING, WfTaskCandidate.user_id == user_id, ~acted,
                    self.current_approver_condition(user_id))

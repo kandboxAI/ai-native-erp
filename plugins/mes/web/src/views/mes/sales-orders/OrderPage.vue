@@ -1124,7 +1124,7 @@ async function back() {
             >取消订单</el-button
           >
           <el-button
-            v-if="order.status_code === 'confirmed' && canApprove"
+            v-if="order.status_code === 'confirmed' && order.can_approve && canApprove"
             type="primary"
             @click="openApproval"
             >审核</el-button
@@ -1222,7 +1222,7 @@ async function back() {
           <el-table-column v-if="canApprove" label="操作" width="88" fixed="right">
             <template #default="{ row }">
               <el-button
-                v-if="row.status_code === 'confirmed'"
+                v-if="row.status_code === 'confirmed' && row.can_approve"
                 link
                 type="primary"
                 @click="openOrder(row.id)"

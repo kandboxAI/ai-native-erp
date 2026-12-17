@@ -10,6 +10,8 @@ export type ProductionTaskStatus =
   | "cancelled";
 
 export interface ProductionTaskRow {
+  is_occupied_by_other?: boolean;
+  current_worker_name?: string | null;
   id: string;
   process_id?: string | null;
   equipment_id?: string | null;
@@ -46,6 +48,10 @@ export interface ProductionMaterialRequirement {
 }
 
 export interface ProductionExecution {
+  reported_quantity: number;
+  requires_end_reason: boolean;
+  recent_output?: [number, number, number] | null;
+  frequent_starts: boolean;
   id: string;
   tracked_in_at: string;
   worker_name?: string | null;
@@ -152,6 +158,7 @@ export interface WorkOrderDrawing {
 }
 
 export interface ProductionReportPayload {
+  confirm_repeat?: boolean;
   version_no: number;
   execution_id?: string;
   good_quantity: number;

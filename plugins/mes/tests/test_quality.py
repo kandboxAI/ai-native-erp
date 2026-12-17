@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppException
 from app.modules.mes import quality_service as module, service as execution_module
-from app.modules.mes.models import MesWorkOrder, MesWorkOrderOperation, MesOperationExecution, MesExecutionEvent, MesWorkOrderEvent
+from app.modules.mes.models import MesProductionReport, MesWorkOrder, MesWorkOrderOperation, MesOperationExecution, MesExecutionEvent, MesWorkOrderEvent
 from app.modules.mes.quality_models import MesQualityInspection
 from app.modules.mes import schedule_models
 from app.modules.mes.workforce_models import MesProductionPerson
@@ -40,7 +40,7 @@ def store(monkeypatch):
         connection.execute("PRAGMA foreign_keys=ON")
     metadata = MetaData()
     # 挂接正式排程后，旧人工计划依然查询空的批次关系；夹具保留真实关系表而非模拟业务结果。
-    models = (MesWorkOrder, MesWorkOrderOperation, MesOperationExecution, MesExecutionEvent, MesWorkOrderEvent, MesQualityInspection,
+    models = (MesProductionReport, MesWorkOrder, MesWorkOrderOperation, MesOperationExecution, MesExecutionEvent, MesWorkOrderEvent, MesQualityInspection,
         MdParty,MdPerson,MesProductionPerson,*[value for value in vars(schedule_models).values() if isinstance(value,type) and value.__module__==schedule_models.__name__ and hasattr(value,"__table__")])
     names = {model.__tablename__ for model in models}
     external = {fk.target_fullname.rsplit(".", 1)[0] for model in models for fk in model.__table__.foreign_keys} - names

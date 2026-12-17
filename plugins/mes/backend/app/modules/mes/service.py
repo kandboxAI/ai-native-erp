@@ -1,7 +1,7 @@
 from __future__ import annotations
 from .archive_binding import customer_snapshot, prepare_operations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from http import HTTPStatus
 from typing import Any
@@ -103,17 +103,10 @@ class MesService:
 
     @staticmethod
     async def _ensure_task_access(session, task, user: AuthenticatedUser) -> None:
-        if MES_MANAGE_PERMISSION in user.permissions:
+        if await repository.can_delegate(session, task, user):
             return
-        person_id = getattr(task, "assigned_production_person_id", None)
-        if not person_id:
-            assignment = (await repository.applied_assignments(session, [task.id])).get(task.id)
-            person_id = assignment.person_id if assignment else None
-        if person_id:
-            if not await repository.can_report_as_person(session, task.org_id, person_id, user.user_id):
-                raise _forbidden("该工序已指定生产人员，请由本人登录报工或由有权限的班组长代录")
-        elif task.assigned_user_id is not None and task.assigned_user_id != user.user_id:
-            raise _forbidden("该生产任务未派工给当前人员")
+        if not await repository.can_work_on_task(session, task, user):
+            raise _forbidden("当前账号无权操作该工序，请核对工艺资格、派工和当前开工人")
 
     @staticmethod
     def _event(session, task, user: AuthenticatedUser, event_type: str, *, execution_id: UUID | None = None, note: str | None = None, from_status: str | None = None, to_status: str | None = None) -> None:
@@ -207,6 +200,13 @@ class MesService:
                     item.actual_finished_at = summary.finished_at
         return items
 
+    @staticmethod
+    def _needs_output_check(task, execution):
+        # 排程有独立的首件、返工工时和委外规则，已足量的复检无需再次报产。
+        return not execution.production_phase_id and (
+            task.good_quantity + task.scrap_quantity + task.rework_quantity < task.planned_quantity
+        )
+
     async def _detail(self, session, task, work_order, user: AuthenticatedUser) -> ProductionTaskDetail:
         current = await repository.current_execution(session, task.id)
         materials = await repository.materials(session, task.id)
@@ -223,7 +223,16 @@ class MesService:
 
         current_item = None
         if current is not None:
+            output = await repository.execution_output(session, current.id)
+            cutoff = utc_now() - timedelta(minutes=10)
             current_item = {
+                "reported_quantity": output,
+                "requires_end_reason": self._needs_output_check(task, current) and not output,
+                "recent_output": await repository.recent_output(session, current),
+                "frequent_starts": sum(
+                    row.tracked_in_at.replace(tzinfo=row.tracked_in_at.tzinfo or cutoff.tzinfo) >= cutoff
+                    for row in executions
+                ) >= 3,
                 "id": current.id,
                 "tracked_in_at": current.tracked_in_at,
                 "worker_name": current.worker_name_snapshot or (user.display_name if current.worker_user_id == user.user_id else None),
@@ -281,8 +290,15 @@ class MesService:
     async def list_my_tasks(self, query: ProductionTaskListQuery, user: AuthenticatedUser) -> dict[str, Any]:
         async with get_session_context() as session:
             rows, total = await repository.list_tasks(session, query, user)
+            items = await self._task_items(session, rows)
+            if query.include_occupied:
+                occupied = await repository.occupied_tasks(session, [item.id for item in items], user)
+                for item in items:
+                    if item.id in occupied:
+                        item.is_occupied_by_other = True
+                        item.current_worker_name = occupied[item.id]
             return {
-                "items": [item.model_dump(mode="json") for item in await self._task_items(session, rows)],
+                "items": [item.model_dump(mode="json") for item in items],
                 "total": total,
                 "page": query.page,
                 "page_size": query.page_size,
@@ -853,6 +869,11 @@ class MesService:
             already_reported = task.good_quantity + task.scrap_quantity + task.rework_quantity
             if already_reported + body.good_quantity + body.scrap_quantity + body.rework_quantity > task.planned_quantity:
                 raise _conflict("本次报工数量超过工序剩余数量")
+            quantities = (body.good_quantity, body.scrap_quantity, body.rework_quantity)
+            if already_reported and sum(quantities) and not body.confirm_repeat:
+                recent = await repository.recent_output(session, current)
+                if recent and tuple(recent) == quantities:
+                    raise _conflict("与5分钟内上一笔报工数量相同，请刷新后确认是新增产量再提交")
             report = MesProductionReport(
                 org_id=task.org_id,
                 report_no=f"MES-RP-{uuid7().hex[:20].upper()}",
@@ -912,6 +933,9 @@ class MesService:
                 raise _conflict("没有未结束的执行区间")
             if body.execution_id and body.execution_id != current.id:
                 raise _conflict("执行区间已变化，请刷新任务")
+            if self._needs_output_check(task, current) and not (body.note or "").strip():
+                if not await repository.execution_output(session, current.id):
+                    raise _conflict("本次加工没有报工数量，请填写结束原因")
             previous = task.status_code
             current.status_code = "completed"
             from .schedule_execution import validate_finish

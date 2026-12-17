@@ -139,6 +139,25 @@ def approve_order(order, sales):
     return run(service.approve(order["id"], SalesOrderApproval(version_no=order["version_no"]), sales.order_reviewer))
 
 
+def test_customer_order_approval_follows_last_submitter(sales):
+    order = run(service.create(body(approved(sales)), sales.actor))
+    assert run(service.detail(order["id"], sales.order_reviewer))["can_approve"]
+    dept, uid = uuid4(), uuid4()
+    with sales.engine.begin() as conn:
+        accounts = Table("sys_user", MetaData(), autoload_with=conn)
+        departments = Table("sys_department", MetaData(), autoload_with=conn)
+        conn.execute(departments.insert().values(id=dept.hex, is_active=True))
+        conn.execute(accounts.insert().values(id=uid.hex, department_id=dept.hex, is_active=True))
+    editor = NS(**{**vars(sales.actor), "user_id": uid})
+    edit = SalesOrderEdit(version_no=order["version_no"], note="调整交期", lines=[
+        dict(id=line["id"], quantity=line["quantity"], unit_price=line["unit_price"], due_date="2026-12-03")
+        for line in order["lines"]])
+    updated = run(service.update(order["id"], edit, editor))
+    assert not run(service.detail(order["id"], sales.order_reviewer))["can_approve"]
+    with pytest.raises(AppException, match="部门"):
+        approve_order(updated, sales)
+
+
 def test_customer_order_requires_scoped_review_before_any_production(sales):
     order = run(service.create(body(approved(sales)), sales.actor))
     assert order["status_code"] == "confirmed"

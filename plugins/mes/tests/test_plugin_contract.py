@@ -240,7 +240,15 @@ def workflow(monkeypatch):
         planned_quantity=Decimal("10"), good_quantity=Decimal("10"), scrap_quantity=Decimal("0"), rework_quantity=Decimal("0"))
     order = SimpleNamespace(id=uuid4(), version_no=1, status_code="in_progress",
         good_quantity=Decimal("0"), scrap_quantity=Decimal("0"), rework_quantity=Decimal("0"))
-    execution = SimpleNamespace(id=uuid4())
+    execution = SimpleNamespace(id=uuid4(), production_phase_id=None)
+    task.process_id = uuid4()
+    from app.modules.mes import schedule_execution
+    async def unscheduled(*args): return None
+    async def qualified(session, operation, worker):
+        return operation.assigned_user_id == worker.user_id
+    monkeypatch.setattr(repository, "can_work_on_task", qualified)
+    monkeypatch.setattr(schedule_execution, "before_start", unscheduled)
+    monkeypatch.setattr(service_module.report_repository, "pending_for_order", unscheduled)
     commits = []
     @asynccontextmanager
     async def sessions():
@@ -299,9 +307,11 @@ def test_report_idempotency_cannot_reuse_another_operation(monkeypatch):
 def test_dispatch_rejects_inactive_or_out_of_org_user(monkeypatch):
     actor, task, order, commits = workflow(monkeypatch)
     task.status_code = "pending"
-    async def invalid(*args):
+    async def invalid(*args, **kwargs):
         return False
-    monkeypatch.setattr(repository, "is_active_assignee", invalid)
-    with pytest.raises(AppException, match="派工人员"):
-        asyncio.run(service.dispatch(task.id, ProductionDispatchBody(version_no=1, assigned_user_id=uuid4()), actor))
+    from app.modules.mes.archive_repository import archive_repository
+    monkeypatch.setattr(archive_repository, "lock_organization", invalid)
+    monkeypatch.setattr(repository, "production_dispatch_options", invalid)
+    with pytest.raises(AppException, match="有效资格的生产人员"):
+        asyncio.run(service.dispatch(task.id, ProductionDispatchBody(version_no=1, production_person_id=uuid4()), actor))
     assert not commits

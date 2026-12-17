@@ -32,6 +32,7 @@ async function load() {
     const result = await listMyProductionTasks({
       page: 1,
       page_size: 100,
+      include_occupied: true,
       status_code: status.value || undefined,
       keyword: keyword.value.trim() || undefined,
     });
@@ -91,7 +92,12 @@ function scanTask() {
   });
 }
 
-function openTask(id: string) {
+function openTask(item: ProductionTaskRow) {
+  if (item.is_occupied_by_other) {
+    uni.showToast({ title: "请等当前操作人结束本次加工后再接班", icon: "none" });
+    return;
+  }
+  const id = item.id;
   uni.navigateTo({ url: `/pages/production-report-detail/index?id=${id}` });
 }
 
@@ -176,7 +182,7 @@ onPullDownRefresh(() => {
           v-for="item in rows"
           :key="item.id"
           class="task-card"
-          @tap="openTask(item.id)"
+          @tap="openTask(item)"
         >
           <view class="task-head">
             <view class="task-icon">工</view>
@@ -211,7 +217,11 @@ onPullDownRefresh(() => {
               <text class="value">{{ formatDueAt(item.due_at) }}</text>
             </view>
           </view>
-          <view class="task-foot">
+          <view v-if="item.is_occupied_by_other" class="occupied">
+            <text>当前操作人：{{ item.current_worker_name || "其他员工" }}</text>
+            <text>{{ item.status_code === "paused" ? "已暂停，尚未交班" : "加工中" }} · 暂不可操作</text>
+          </view>
+          <view v-else class="task-foot">
             <text v-if="item.priority_label" class="priority">{{ item.priority_label }}</text>
             <text v-else class="muted">现场任务</text>
             <text class="open-link">查看并报工 ›</text>
@@ -221,7 +231,7 @@ onPullDownRefresh(() => {
       <view v-else class="empty">
         <text class="empty-icon">✓</text>
         <text>暂无可报工任务</text>
-        <text class="empty-hint">请确认 MES 服务已开通，或尝试扫码查询</text>
+        <text class="empty-hint">请核对工单号、工艺资格及派工情况，其他人正在加工的任务不会显示</text>
       </view>
     </view>
     <AppTabBar current="secondary" />
@@ -271,6 +281,18 @@ onPullDownRefresh(() => {
 .progress-num { flex-shrink: 0; color: #334f6d; font-size: 20rpx; }
 .task-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 16rpx; font-size: 19rpx; }
 .priority { padding: 6rpx 12rpx; color: #a76500; border-radius: 99rpx; background: #fff5df; }
+.occupied {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8rpx;
+  margin-top: 18rpx;
+  padding: 14rpx 18rpx;
+  border-radius: 12rpx;
+  background: #fff6e5;
+  color: #88520b;
+  font-size: 23rpx;
+}
 .open-link { color: #1769d2; }
 .empty { display: flex; min-height: 420rpx; align-items: center; justify-content: center; color: #8793a2; flex-direction: column; }
 .empty-icon { margin-bottom: 12rpx; color: #20a472; font-size: 48rpx; }

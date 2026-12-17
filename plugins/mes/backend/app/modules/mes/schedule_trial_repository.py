@@ -12,6 +12,7 @@ from .archive_models import MesEquipment, MesEquipmentProcess, MesProcess, MesPr
 from .calendar_models import MesResourceCalendar, MesResourceCalendarPeriod, MesResourceCalendarException
 from .models import (MesOperationExecution, MesProductionReport, MesWorkOrder,
                      MesWorkOrderOperation)
+from .workforce_query import worker_user_id
 from .workforce_models import MesProductionPerson, MesPersonProcess
 from .schedule_models import (MesOperationScheduleSetting, MesWorkOrderReadiness, MesWorkOrderInspectionSetting,
     MesSchedulePlan, MesSchedulePlanOperation, MesSchedulePlanSegment, MesOperationProductionPhase, MesWorkOrderFirstArticle)
@@ -74,7 +75,7 @@ class TrialRepository:
             MesEquipmentProcess.org_id == scope.org_id, MesEquipmentProcess.equipment_id.in_([e.id for e in equipment]),
             MesEquipmentProcess.is_active.is_(True), *scoped_conditions(MesEquipmentProcess, user, PERMISSION)))).scalars().all()
         # 只取身份有效性和生产资源编号，不读取自然人姓名、联系方式或原始导入JSON。
-        people = (await session.execute(select(MesProductionPerson, MdPerson.user_id)
+        people = (await session.execute(select(MesProductionPerson, worker_user_id())
             .join(MdPerson, and_(MdPerson.party_id == MesProductionPerson.party_id, MdPerson.deleted_at.is_(None)))
             .join(MdParty, and_(MdParty.id == MdPerson.party_id, MdParty.deleted_at.is_(None), MdParty.is_active.is_(True)))
             .where(MesProductionPerson.org_id == scope.org_id, MesProductionPerson.is_active.is_(True),

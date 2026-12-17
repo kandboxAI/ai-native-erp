@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 from uuid import UUID
 
-from sqlalchemy import and_, case, exists, func, or_, select
+from sqlalchemy import and_, case, exists, false, func, or_, select, true
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.auth.schemas import AuthenticatedUser
@@ -28,11 +28,13 @@ from .schemas import MesWorkOrderListQuery, ProductionReportListQuery, Productio
 from .order_status import ORDER_STATUS_LABELS
 from .external_import_models import MesExternalImportRow
 from .schedule_models import MesOperationProductionPhase, MesSchedulePlan, MesSchedulePlanOperation, MesSchedulePlanSegment, MesWorkOrderFirstArticle
+from .workforce_query import worker_user_id
 from .workforce_models import MesPersonProcess, MesProductionPerson
 
 
 MES_TASK_PERMISSION = "mes:production_report:create"
 MES_MANAGE_PERMISSION = "mes:operation_task:manage"
+MES_DELEGATE_PERMISSION = "mes:production_report:delegate"
 
 
 def _org_conditions(model, user: AuthenticatedUser, permission: str = MES_TASK_PERMISSION) -> list:
@@ -40,6 +42,23 @@ def _org_conditions(model, user: AuthenticatedUser, permission: str = MES_TASK_P
 
 
 class MesRepository:
+    @staticmethod
+    def _delegate_scope(user):
+        return or_(false(), *(
+            and_(true(), *_org_conditions(MesWorkOrderOperation, user, key))
+            for key in (MES_MANAGE_PERMISSION, MES_DELEGATE_PERMISSION)
+            if key in user.permissions
+        ))
+
+    async def can_delegate(self, session, task, user):
+        if not {MES_MANAGE_PERMISSION, MES_DELEGATE_PERMISSION}.intersection(user.permissions):
+            return False
+        return (await session.execute(select(exists().where(
+            MesWorkOrderOperation.id == task.id,
+            MesWorkOrderOperation.org_id == task.org_id,
+            self._delegate_scope(user),
+        )))).scalar_one()
+
     @staticmethod
     def _production_people():
         return (
@@ -56,10 +75,10 @@ class MesRepository:
             SysUserOrg.user_id == SysUser.id, SysUserOrg.org_id == org_id,
         ).correlate(SysUser, MesWorkOrderOperation).exists()
         return exists(select(SysUser.id).where(
-            SysUser.id == MdPerson.user_id, SysUser.id == user_id if user_id is not None else True,
+            SysUser.id == worker_user_id(), SysUser.id == user_id if user_id is not None else True,
             SysUser.deleted_at.is_(None), SysUser.is_active.is_(True),
             or_(SysUser.org_id == org_id, SysUser.org_access_mode_code == "all", membership),
-        ).correlate(MdPerson, MesWorkOrderOperation))
+        ).correlate(MdPerson, MesProductionPerson, MesWorkOrderOperation))
 
     @staticmethod
     def _applied_assignment(task, field):
@@ -97,16 +116,43 @@ class MesRepository:
         ).where(task.id.in_(task_ids)))).all()
         return {row.id: row for row in rows if row.plan_id}
 
-    def _person_with_account(self, org_id, person_id, user_id=None):
-        return self._production_people().where(
-            MesProductionPerson.id == person_id,
-            MesProductionPerson.org_id == org_id,
+    def _worker_access(self, user, *, include_occupied=False):
+        """仅扫码列表可展示他人占用的任务，详情和写操作仍校验开工人。"""
+        task = MesWorkOrderOperation
+        scheduled = self._applied_assignment(task, MesSchedulePlanSegment.production_person_id)
+        assigned = func.coalesce(task.assigned_production_person_id, scheduled)
+        now = utc_now()
+        qualified = self._production_people().join(
+            MesPersonProcess, MesPersonProcess.production_person_id == MesProductionPerson.id,
+        ).where(
+            MesProductionPerson.org_id == task.org_id,
             MesProductionPerson.is_active.is_(True), MdParty.is_active.is_(True),
-            self._has_account(org_id, user_id),
-        ).correlate(MesWorkOrderOperation)
+            self._has_account(task.org_id, user.user_id),
+            MesPersonProcess.org_id == task.org_id, MesPersonProcess.process_id == task.process_id,
+            MesPersonProcess.deleted_at.is_(None), MesPersonProcess.is_active.is_(True),
+            MesPersonProcess.valid_from <= now,
+            or_(MesPersonProcess.valid_to.is_(None), MesPersonProcess.valid_to > now),
+            or_(MesProductionPerson.id == assigned, and_(
+                assigned.is_(None),
+                or_(task.assigned_user_id.is_(None), task.assigned_user_id == user.user_id),
+            )),
+        ).correlate(task).exists()
+        if include_occupied:
+            return qualified
+        occupied = select(MesOperationExecution.id).where(
+            MesOperationExecution.operation_id == task.id,
+            MesOperationExecution.status_code.in_(["in_progress", "paused"]),
+            MesOperationExecution.worker_user_id != user.user_id,
+        ).correlate(task).exists()
+        return and_(qualified, ~occupied)
 
-    async def can_report_as_person(self, session, org_id, person_id, user_id):
-        return bool((await session.execute(select(self._person_with_account(org_id, person_id, user_id).exists()))).scalar_one())
+    async def can_work_on_task(self, session, task, user):
+        model = MesWorkOrderOperation
+        statement = select(model.id).where(
+            model.id == task.id, model.org_id == task.org_id,
+            *_org_conditions(model, user, MES_TASK_PERMISSION), self._worker_access(user),
+        )
+        return (await session.execute(statement)).first() is not None
 
     async def production_person_names(self, session, identifiers):
         if not identifiers:
@@ -123,7 +169,9 @@ class MesRepository:
             MesPersonProcess.deleted_at.is_(None), MesPersonProcess.is_active.is_(True),
             or_(MesPersonProcess.valid_to.is_(None), MesPersonProcess.valid_to > utc_now()),
         ))
-        statement = self._production_people().add_columns(self._has_account(task.org_id).label("has_account")).where(
+        statement = self._production_people().add_columns(
+            self._has_account(task.org_id).label("has_account"), MesProductionPerson.job_title_snapshot,
+        ).where(
             MesProductionPerson.org_id == task.org_id, MesProductionPerson.is_active.is_(True),
             MdParty.is_active.is_(True), qualification,
         )
@@ -133,7 +181,8 @@ class MesRepository:
             pattern = f"%{keyword.strip()}%"
             statement = statement.where(or_(MdPerson.full_name.ilike(pattern), MesProductionPerson.person_no.ilike(pattern)))
         rows = (await session.execute(statement.order_by(MesProductionPerson.person_no, MesProductionPerson.id).limit(limit))).all()
-        return [dict(id=row.id, full_name=row.full_name, person_no=row.person_no, has_account=row.has_account) for row in rows]
+        return [dict(id=row.id, full_name=row.full_name, person_no=row.person_no,
+                     job_title_snapshot=row.job_title_snapshot, has_account=row.has_account) for row in rows]
 
     def work_order_conditions(self, query, user):
         conditions = [*_org_conditions(MesWorkOrder, user, "mes:work_order:list")]
@@ -202,21 +251,10 @@ class MesRepository:
                 if manager else MES_TASK_PERMISSION),
         ]
         if not manager:
-            task = MesWorkOrderOperation
             conditions.append(MesWorkOrder.status_code != "draft")
-            scheduled_person = self._applied_assignment(task, MesSchedulePlanSegment.production_person_id)
-            effective_person = func.coalesce(task.assigned_production_person_id, scheduled_person)
-            conditions.append(
-                or_(
-                    and_(effective_person.is_(None), or_(
-                        task.assigned_user_id == user.user_id,
-                        task.assigned_user_id.is_(None),
-                    )),
-                    self._person_with_account(task.org_id, effective_person, user.user_id).exists(),
-                    and_(effective_person.is_not(None), ~self._person_with_account(task.org_id, effective_person).exists())
-                    if MES_MANAGE_PERMISSION in user.permissions else False,
-                )
-            )
+            conditions.append(or_(self._delegate_scope(user), self._worker_access(
+                user, include_occupied=query.include_occupied,
+            )))
         if query.status_code:
             conditions.append(MesWorkOrderOperation.status_code == query.status_code)
         if query.keyword:
@@ -396,6 +434,22 @@ class MesRepository:
           .group_by(MesOperationExecution.operation_id))).all()
         return {row.operation_id: row for row in rows}
 
+    async def execution_output(self, session, execution_id):
+        report = MesProductionReport
+        return (await session.execute(select(func.coalesce(func.sum(
+            report.good_quantity + report.scrap_quantity + report.rework_quantity
+        ), 0)).where(report.execution_id == execution_id, report.status_code == "posted"))).scalar_one()
+
+    async def recent_output(self, session, execution):
+        report = MesProductionReport
+        return (await session.execute(select(
+            report.good_quantity, report.scrap_quantity, report.rework_quantity,
+        ).where(
+            report.operation_id == execution.operation_id, report.status_code == "posted",
+            report.execution_id == execution.id if execution.production_phase_id else true(),
+            report.reported_at >= utc_now() - timedelta(minutes=5),
+        ).order_by(report.reported_at.desc(), report.id.desc()).limit(1))).first()
+
     async def executions(self, session, operation_id):
         return (await session.exec(select(MesOperationExecution).where(
             MesOperationExecution.operation_id == operation_id,
@@ -477,6 +531,25 @@ class MesRepository:
             statement = statement.with_for_update(of=MesWorkOrderOperation).execution_options(populate_existing=True)
         row = (await session.exec(statement)).first()
         return None if row is None else (row[0], row[1])
+
+    async def occupied_tasks(self, session, operation_ids, user):
+        """只查询已授权列表当前页中，当前账号不能代操作的占用信息。"""
+        if not operation_ids:
+            return {}
+        execution = MesOperationExecution
+        task = MesWorkOrderOperation
+        rows = await session.execute(
+            select(task.id, execution.worker_name_snapshot)
+            .join(execution, execution.operation_id == task.id)
+            .where(
+                task.id.in_(operation_ids), task.deleted_at.is_(None),
+                *_org_conditions(task, user, MES_TASK_PERMISSION),
+                ~self._delegate_scope(user),
+                execution.status_code.in_(["in_progress", "paused"]),
+                execution.worker_user_id != user.user_id,
+            )
+        )
+        return dict(rows.all())
 
     async def current_execution(self, session: AsyncSession, operation_id: UUID, *, for_update: bool = False):
         statement = select(MesOperationExecution).where(

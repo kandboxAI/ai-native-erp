@@ -3,6 +3,7 @@ from sqlalchemy import and_, func, or_, select
 from .models import MesOperationExecution,MesProductionReport,MesWorkOrderOperation
 from .schedule_models import (MesOperationProductionPhase,MesWorkOrderFirstArticle,MesSchedulePlanOperation,
     MesSchedulePlan,MesSchedulePlanSegment,MesWorkOrderReadiness,MesOperationScheduleSetting)
+from .workforce_query import worker_user_id
 from .workforce_models import MesProductionPerson,MesPersonProcess
 from .calendar_models import MesResourceCalendar,MesResourceCalendarPeriod,MesResourceCalendarException
 from .archive_models import MesEquipment,MesEquipmentProcess,MesProcess
@@ -75,7 +76,7 @@ class ExecutionRepository:
             MesSchedulePlanSegment.deleted_at.is_(None)).order_by(MesSchedulePlanSegment.sequence_no))).scalars().all()
 
     async def person(self,session,identifier,org_id):
-        return (await session.execute(select(MesProductionPerson,MdPerson.user_id)
+        return (await session.execute(select(MesProductionPerson,worker_user_id())
             .join(MdPerson,MdPerson.party_id==MesProductionPerson.party_id).join(MdParty,MdParty.id==MdPerson.party_id)
             .where(MesProductionPerson.id==identifier,MesProductionPerson.org_id==org_id,MesProductionPerson.deleted_at.is_(None),
                 MesProductionPerson.is_active.is_(True),MdPerson.deleted_at.is_(None),MdParty.deleted_at.is_(None),MdParty.is_active.is_(True)))).first()
@@ -117,7 +118,10 @@ class ExecutionRepository:
             .where(MesOperationExecution.tracked_out_at.is_(None),MesOperationExecution.id!=exclude_execution if exclude_execution else True,
                 or_(MesOperationExecution.segment_type_code.is_(None),MesOperationExecution.segment_type_code.notin_(["external_wait","external_return"])),
                 or_(p.party_id==person.party_id,and_(MesOperationExecution.production_person_id.is_(None),MesOperationExecution.worker_user_id.in_(
-                    select(MdPerson.user_id).where(MdPerson.party_id==person.party_id,MdPerson.user_id.is_not(None)))),
+                    select(worker_user_id()).select_from(MesProductionPerson)
+                    .join(MdPerson, MdPerson.party_id == MesProductionPerson.party_id)
+                    .where(MesProductionPerson.party_id == person.party_id, MesProductionPerson.deleted_at.is_(None),
+                           MdPerson.deleted_at.is_(None)).correlate(None))),
                     MesOperationExecution.equipment_id==equipment_id if equipment_id else False,
                     MesWorkOrderOperation.equipment_id==equipment_id if equipment_id else False)))).all()
 
@@ -149,8 +153,9 @@ class ExecutionRepository:
     def manual_person_parties(task):
         if assigned := getattr(task, "assigned_production_person_id", None):
             return select(MesProductionPerson.party_id).where(MesProductionPerson.id == assigned)
-        return select(MdPerson.party_id).where(
-            MdPerson.user_id == task.assigned_user_id if task.assigned_user_id else False,
+        return select(MesProductionPerson.party_id).join(MdPerson, MdPerson.party_id == MesProductionPerson.party_id).where(
+            MesProductionPerson.org_id == task.org_id, MesProductionPerson.deleted_at.is_(None),
+            worker_user_id() == task.assigned_user_id if task.assigned_user_id else False,
             MdPerson.deleted_at.is_(None),
         )
 

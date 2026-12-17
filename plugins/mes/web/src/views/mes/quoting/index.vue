@@ -1934,7 +1934,7 @@ onBeforeUnmount(() => {
               >
               <el-button
                 v-if="
-                  quote && !quote.approved_by && hasPerms('mes:quote:approve')
+                  quote?.can_approve && !quote.approved_by && hasPerms('mes:quote:approve')
                 "
                 :disabled="
                   dirty || !form.specs.is_requirements_confirmed || running

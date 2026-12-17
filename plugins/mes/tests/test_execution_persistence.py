@@ -29,9 +29,12 @@ def test_track_in_persists_execution_before_event_in_one_transaction(monkeypatch
 
     metadata = MetaData()
     # 外部拥有者仅保留主键桩；执行/事件保留真实列与即时外键约束。
-    for name in ("sys_org", "sys_user", "mes_work_order_operation"):
+    models = (MesOperationExecution, MesExecutionEvent)
+    external = {fk.target_fullname.rsplit(".", 1)[0] for model in models
+                for fk in model.__table__.foreign_keys} - {model.__tablename__ for model in models}
+    for name in external:
         Table(name, metadata, Column("id", Uuid, primary_key=True))
-    for model in (MesOperationExecution, MesExecutionEvent):
+    for model in models:
         table = model.__table__.to_metadata(metadata)
         for column in table.columns:
             column.server_default = None
