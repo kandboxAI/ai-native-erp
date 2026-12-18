@@ -117,7 +117,7 @@ def test_failed_full_plan_does_not_fall_back_to_free_text_candidates(monkeypatch
             raise ai.ProcessArchiveSelectionError("CNC4", "与报价规则绑定的工艺不一致", "钻攻M5螺纹孔")
         raise ValueError("工序没有可用证据")
     monkeypatch.setattr(ai, "plan_operations", fail)
-    cfg = NS(ai_base_url="https://model.invalid/v1", ai_model="offline", ai_api_key=SecretStr("offline"), ai_request_timeout=10, ai_total_timeout=30)
+    cfg = NS(ai_base_url="https://model.invalid/v1", ai_model="offline", ai_api_key=SecretStr("offline"), ai_request_timeout=10, ai_total_timeout=30, ai_image_max_mb=32, ai_request_max_mb=47)
     monkeypatch.setattr(ai, "settings", lambda: cfg)
     result = ai.extract_requirements(dict(documents=[], geometry={"bounds": [10, 20, 30]}), tmp_path, quantity=1, process_rules=[])
     assert result["planning_status"] == "failed"
@@ -184,7 +184,7 @@ def test_uncovered_work_preserves_valid_operations_through_extraction_and_draft(
     assert any("内孔珩磨" in warning for warning in result["warnings"])
     prompt = requests[0]["messages"][0]["content"]
     assert "不要求档案名称与图纸加工内容逐字相同" in prompt and "不因一项缺失放弃其余路线" in prompt
-    cfg = NS(ai_base_url="https://model.invalid/v1", ai_model="offline", ai_api_key=SecretStr("offline"), ai_request_timeout=10, ai_total_timeout=30)
+    cfg = NS(ai_base_url="https://model.invalid/v1", ai_model="offline", ai_api_key=SecretStr("offline"), ai_request_timeout=10, ai_total_timeout=30, ai_image_max_mb=32, ai_request_max_mb=47)
     monkeypatch.setattr(ai, "settings", lambda: cfg)
     extracted = ai.extract_requirements(dict(documents=[], geometry={"bounds": [10,20,30]}), tmp_path,
         process_rules=[dict(id="PRICE-CNC", name="CNC4", process_id=str(records[1]["id"]), pricing_mode_code="hourly")], manufacturing_processes=records)

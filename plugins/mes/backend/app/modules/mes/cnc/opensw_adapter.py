@@ -58,11 +58,11 @@ def nx_transmit(data: bytes) -> bytes:
     return result
 
 
-def convert(source: Path, target: Path) -> None:
+def convert(source: Path, target: Path, max_bytes: int) -> None:
     from sldprt.load import load_model
     from sldprt.step import write_step
 
-    if source.stat().st_size > 20 * 1024**2:
+    if source.stat().st_size > max_bytes:
         raise ValueError("input too large")
     with TemporaryDirectory(dir=target.parent) as tmp:
         if source.suffix.lower() == ".prt":
@@ -85,6 +85,6 @@ if __name__ == "__main__":
         resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
         resource.setrlimit(resource.RLIMIT_FSIZE, (200 * 1024**2, 200 * 1024**2))
     try:
-        convert(Path(sys.argv[1]), Path(sys.argv[2]))
+        convert(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]))
     except Exception:
         sys.exit(2)

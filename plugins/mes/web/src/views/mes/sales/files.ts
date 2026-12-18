@@ -51,8 +51,8 @@ export class LocalDrawings {
     const seen = new Set<string>();
     for (const file of incoming) {
       const kind = drawingKind(file.name);
-      if (!file.size || file.size > 20 * 1024 * 1024)
-        throw Error("单个文件不能为空且不能超过 20MB");
+      if (!file.size || file.size > 100 * 1024 * 1024)
+        throw Error("单个文件不能为空且不能超过 100MB");
       const stem = file.name.replace(/\.[^.]+$/, "").trim();
       if (!stem) throw Error("文件名缺少图号，请重新命名或在货品行内选择文件");
       if (

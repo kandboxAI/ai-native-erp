@@ -60,3 +60,60 @@ export function replacedDrawingIds(
     return true;
   }).map(file => file.id);
 }
+
+export type DrawingLimits = Record<"pdf" | "model" | "dxf" | "other", number>;
+
+export function drawingLimitLabel(limits: DrawingLimits) {
+  return `PDF ≤ ${limits.pdf} MB，模型 ≤ ${limits.model} MB，DXF ≤ ${limits.dxf} MB，其他 ≤ ${limits.other} MB`;
+}
+
+export function drawingLimit(name: string, limits: DrawingLimits) {
+  if (/\.pdf$/i.test(name)) return limits.pdf;
+  if (/\.dxf$/i.test(name)) return limits.dxf;
+  if (/\.(png|jpe?g|dwg|ai|psd)$/i.test(name)) return limits.other;
+  return limits.model;
+}
+
+type DrawingMatch = {
+  target?: number;
+  method?: "精确匹配" | "模糊匹配";
+  reason: string;
+};
+
+const normalize = (text: string) => text.trim().toLowerCase();
+
+export function drawingMatcher(items: {name: string; codes: string[]}[]) {
+  const exact = new Map<string, Set<number>>();
+  const names = items.map(({ name, codes }, index) => {
+    for (const value of [name, ...codes]) {
+      if (!value?.trim()) continue;
+      const key = normalize(value);
+      if (!exact.has(key)) exact.set(key, new Set());
+      exact.get(key)!.add(index);
+    }
+    return normalize(name);
+  });
+  return (value: string): DrawingMatch => {
+    const stem = normalize(value);
+    const hits = exact.get(stem);
+    if (hits) {
+      return hits.size === 1
+        ? { target: Array.from(hits)[0], method: "精确匹配", reason: "" }
+        : { reason: "匹配到多个货品" };
+    }
+    // 只匹配完整图号，避免把 A001 配到 A0012 或 A001-02。
+    if (!stem) return { reason: "未匹配货品" };
+    const escaped = stem.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp("(^|[^a-z0-9-])" + escaped + "(?![a-z0-9-])");
+    let target: number | undefined;
+    for (let index = 0; index < names.length; index++) {
+      const name = names[index];
+      if (!pattern.test(name)) continue;
+      if (target != null) return { reason: "匹配到多个货品" };
+      target = index;
+    }
+    return target == null
+      ? { reason: "未匹配货品" }
+      : { target, method: "模糊匹配", reason: "" };
+  };
+}

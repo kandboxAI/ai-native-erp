@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { drawingAccept } from "../drawingFormats";
+import { drawingAccept, drawingLimitLabel, type DrawingLimits } from "../drawingFormats";
 import { actionMessage } from "@/utils/message";
 import ActionButton from "@/components/ActionButton/index.vue";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from "vue";
@@ -84,7 +84,38 @@ async function task(action: () => Promise<void>) {
     }
   }
 }
-function pick(line?: QuoteLine) {
+const limits = ref<DrawingLimits>();
+const assignments = new Map<File, number>();
+const editing = shallowRef<File>();
+const options = computed(() => props.lines.flatMap((line, index) =>
+  line.drawing_no.trim() ? [{
+    value: index,
+    label: `第${index + 1}行 · ${line.drawing_no} · ${line.drawing_revision || ""} · ${line.description || ""}`,
+  }] : [],
+));
+const pending = computed(() => drawings.value.filter(row => row.is_skipped || row.error));
+const onlyPending = ref(false);
+function assign(file: File, index: number) {
+  if (loading.value || hasUploaded.value) return;
+  assignments.set(file, index);
+  replanDrawings();
+}
+function removeFiles(rows: DrawingImport[]) {
+  if (loading.value || hasUploaded.value) return;
+  const removed = new Set(rows.map(row => row.file));
+  removed.forEach(file => assignments.delete(file));
+  sourceFiles.value = sourceFiles.value.filter(file => !removed.has(file));
+  replanDrawings();
+}
+async function pick(line?: QuoteLine) {
+  if (loading.value) return;
+  limits.value = undefined;
+  await task(async () => {
+    limits.value = await request<DrawingLimits>("/drawing-limits");
+  });
+  if (!alive || !limits.value) return;
+  assignments.clear();
+  onlyPending.value = false;
   targetIndex = line ? props.lines.indexOf(line) : -1;
   sourceFiles.value = [];
   drawings.value = [];
@@ -140,11 +171,15 @@ function readDrawings(event: Event) {
     files = [...(input.files || [])];
   input.value = "";
   if (!files.length) return;
+  assignments.clear();
+  onlyPending.value = false;
   sourceFiles.value = files;
   base = props.lines;
   replanDrawings();
 }
 function replanDrawings() {
+  editing.value = undefined;
+  if (!limits.value) return;
   drawings.value = [];
   try {
     drawings.value = planDrawings(
@@ -152,13 +187,18 @@ function replanDrawings() {
       sourceFiles.value,
       targetIndex >= 0 ? props.lines[targetIndex] : undefined,
       drawingMode.value,
+      limits.value,
+      assignments,
     );
+    if (!pending.value.length) onlyPending.value = false;
   } catch (cause) {
     actionMessage((cause as Error).message);
   }
 }
 async function uploadDrawings() {
   if (invalid.value || !drawings.value.length || !remaining.value) return;
+  editing.value = undefined;
+  onlyPending.value = false;
   await task(async () => {
     if (base !== props.lines) throw Error("当前货品已变化，请重新选择文件");
     const working = props.lines.map((line) => ({
@@ -338,7 +378,7 @@ async function uploadDrawings() {
   <el-dialog
     v-model="drawingVisible"
     title="批量导入图纸与模型"
-    width="min(1050px, 94vw)"
+    width="min(1180px, 94vw)"
     :close-on-click-modal="false"
     :close-on-press-escape="!loading"
     :show-close="!loading"
@@ -369,12 +409,12 @@ async function uploadDrawings() {
     <p v-if="targetIndex < 0" class="drawing-import-help">
       {{
         drawingMode === "existing"
-          ? "只匹配清单内图号，其余跳过。"
+          ? "优先匹配图号或货品名称，再从名称中查找完整图号。未匹配可手动指定，否则跳过。"
           : "未匹配图号会新增货品，稍后补齐资料。"
       }}
     </p>
     <p class="drawing-import-help">
-      文件名与图号一致 · 一份 PDF 和一份其他原件（如 SLDPRT、PRT、STEP、IGES） · DXF ≤ 30MB，其他 ≤ 20MB
+      每款货品可传一份 PDF 和一份其他原件 · {{ limits && drawingLimitLabel(limits) }}
     </p>
     <el-alert
       v-if="drawings.length"
@@ -384,20 +424,41 @@ async function uploadDrawings() {
     />
     <el-alert
       v-if="invalid"
-      title="预检发现问题，本批尚未上传。请调整文件后重新选择。"
+      title="请处理标红的文件后再上传。"
       type="error"
       :closable="false"
     />
-    <el-table v-if="drawings.length" :data="drawings" max-height="420" border>
+    <div v-if="pending.length && !hasUploaded" class="drawing-import-controls">
+      <el-checkbox v-model="onlyPending" :disabled="loading">只看待处理（{{ pending.length }}）</el-checkbox>
+      <el-popconfirm :title="`移除全部 ${pending.length} 份待处理文件？`" @confirm="removeFiles(pending)">
+        <template #reference>
+          <el-button type="danger" link :disabled="loading">移除全部待处理</el-button>
+        </template>
+      </el-popconfirm>
+    </div>
+    <el-table v-if="drawings.length" :data="onlyPending ? pending : drawings" max-height="420" border>
       <el-table-column label="文件" min-width="220"
         ><template #default="{ row }">{{
           row.file.name
         }}</template></el-table-column
       ><el-table-column
-        prop="drawing_no"
-        label="匹配图号"
-        min-width="170"
-      /><el-table-column
+        label="匹配货品" min-width="240">
+        <template #default="{ row }">
+          <el-select-v2 v-if="editing === row.file" filterable automatic-dropdown
+            :options="options" :model-value="row.targetIndex" placeholder="搜索图号或名称"
+            :disabled="loading" @change="assign(row.file, $event)" @blur="editing = undefined" />
+          <template v-else>
+            <div v-if="row.targetIndex != null">
+              {{ row.drawing_no }} · {{ props.lines[row.targetIndex]?.drawing_revision }}
+              {{ props.lines[row.targetIndex]?.description }}
+            </div>
+            <span v-else-if="row.action === '新增货品'">{{ row.drawing_no }}</span>
+            <span v-if="row.method">{{ row.method }} </span>
+            <el-button v-if="targetIndex < 0 && options.length && !hasUploaded" link type="primary"
+              :disabled="loading" @click="editing = row.file">{{ row.targetIndex == null ? '指定货品' : '更改' }}</el-button>
+          </template>
+        </template>
+      </el-table-column><el-table-column
         prop="action"
         label="处理方式"
         width="135"
@@ -418,6 +479,11 @@ async function uploadDrawings() {
           }}</span></template
         ></el-table-column
       >
+      <el-table-column v-if="!hasUploaded" label="操作" width="74">
+        <template #default="{ row }">
+          <el-button type="danger" link :disabled="loading" @click="removeFiles([row as DrawingImport])">移除</el-button>
+        </template>
+      </el-table-column>
     </el-table>
     <template #footer
       ><el-button :disabled="loading" @click="drawingVisible = false">{{

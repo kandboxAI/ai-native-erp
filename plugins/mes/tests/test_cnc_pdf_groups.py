@@ -69,7 +69,8 @@ def test_ocr_failed_batch_retries_single_pages_with_original_numbers(monkeypatch
         calls.append([int(page.mediabox.width) for page in PdfReader(source["path"]).pages])
         return {"jobId": str(len(calls))}
     monkeypatch.setattr(ocr, "settings", lambda: NS(paddleocr_access_token=SecretStr("offline"),
-        paddleocr_base_url="https://invalid.example", paddleocr_model="offline", paddleocr_poll_timeout=30))
+        paddleocr_base_url="https://invalid.example", paddleocr_model="offline", paddleocr_poll_timeout=30,
+        ocr_resource_max_mb=20, ocr_document_max_mb=128))
     monkeypatch.setattr(ocr, "submit_document", submit)
     monkeypatch.setattr(ocr, "cloud_request", lambda *a, **k: None)
     monkeypatch.setattr(ocr, "api_data", lambda response: {"state": "failed"} if len(calls) == 1 else
@@ -96,7 +97,8 @@ def test_failed_batch_retries_only_affected_pages(tmp_path, monkeypatch):
             {"finish_reason": "stop", "message": {"content": "{}"}}]})
     monkeypatch.setattr(ai, "cloud_request", respond)
     monkeypatch.setattr(ai, "settings", lambda: NS(ai_base_url="https://invalid.example", ai_model="offline",
-        ai_api_key=SecretStr("offline"), ai_request_timeout=10, ai_total_timeout=30))
+        ai_api_key=SecretStr("offline"), ai_request_timeout=10, ai_total_timeout=30,
+        ai_image_max_mb=32, ai_request_max_mb=47))
     monkeypatch.setattr(ai, "build_content", lambda *a: [])
     monkeypatch.setattr(ai, "plan_operations", lambda *a, **k: dict(operations=[], process_assessments=[], warnings=[]))
     result = ai.extract_requirements({"documents": [{"pages": [{"number": i} for i in range(1, 5)]}]}, tmp_path)

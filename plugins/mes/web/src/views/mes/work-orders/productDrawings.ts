@@ -2,12 +2,39 @@ import { uploadFile, discardFile } from "@/api/systemFile";
 
 import type { MesProductDrawing } from "@plugins/mes/web/src/api/mes";
 export type ProductDrawing = MesProductDrawing;
-import { drawingKind, drawingContentType } from "../drawingFormats";
+import { drawingKind, drawingContentType, drawingLimit, drawingLimitLabel, type DrawingLimits } from "../drawingFormats";
+import { computed, ref, watch } from "vue";
+import { http } from "@/utils/http";
+
+export function useProductionDrawingLimits(active: () => boolean) {
+  const limits = ref<DrawingLimits>();
+  const failed = ref(false);
+  async function reload() {
+    failed.value = false;
+    limits.value = undefined;
+    try {
+      const response = await http.request<{ data: DrawingLimits }>(
+        "get", "/api/mes/production-drawing-limits",
+      );
+      limits.value = response.data;
+    } catch {
+      failed.value = true;
+    }
+  }
+  watch(active, enabled => {
+    if (enabled) void reload();
+  }, { immediate: true });
+  const limitLabel = computed(() => limits.value ? drawingLimitLabel(limits.value)
+    : failed.value ? "上传限制加载失败" : "正在加载上传限制");
+  return { limits, limitLabel, failed, reload };
+}
+
 export { drawingKind };
 export function selectProductDrawings(
   files: File[],
   kind: ProductDrawing["kind"],
   existingCount: number,
+  limits: DrawingLimits,
 ): ProductDrawing[] {
   if (files.length > 1)
     throw new Error("每个货品只允许一份 PDF 和一份其他原件");
@@ -18,14 +45,17 @@ export function selectProductDrawings(
       throw new Error(
         kind === "pdf" ? "二维图纸只支持PDF文件" : "请选择支持的非 PDF 原件",
       );
-    if (raw.size <= 0 || raw.size > 20 * 1024 * 1024)
-      throw new Error("每个文件须大于0且不超过20MB");
+    const limit = drawingLimit(raw.name, limits);
+    if (raw.size <= 0) throw new Error("文件为空，请重新选择");
+    if (raw.size > limit * 1024 ** 2)
+      throw new Error(`${raw.name} 超过上限 ${limit} MB`);
     return { name: raw.name, kind, size: raw.size, raw };
   });
 }
 /** One picker accepts both types; validate the whole batch before replacing either slot. */
 export function mergeProductDrawingSelection(
   incoming: File[],
+  limits: DrawingLimits,
   current: ProductDrawing[] = [],
 ): ProductDrawing[] {
   if (!incoming.length) return [...current];
@@ -34,7 +64,7 @@ export function mergeProductDrawingSelection(
   const selected = incoming.map((raw) => {
     const kind = drawingKind(raw.name);
     if (!kind) throw new Error("不支持该图纸或模型格式");
-    return selectProductDrawings([raw], kind, 0)[0];
+    return selectProductDrawings([raw], kind, 0, limits)[0];
   });
   const kinds = new Set(selected.map((file) => file.kind));
   if (kinds.size !== selected.length)

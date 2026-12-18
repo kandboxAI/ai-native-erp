@@ -3,11 +3,24 @@ from pathlib import Path
 
 from app.core.exceptions import AppException
 
-MAX_DRAWING_BYTES = 30 * 1024**2
+from .cnc.config import settings
+
+
+def drawing_limits_mb() -> dict[str, int]:
+    config = settings()
+    return {"pdf": config.pdf_max_mb, "model": config.model_max_mb,
+            "dxf": config.dxf_max_mb, "other": config.other_max_mb}
+
+
+MAX_DRAWING_BYTES = max(drawing_limits_mb().values()) * 1024**2
 
 
 def upload_limit(name: str) -> int:
-    return MAX_DRAWING_BYTES if Path(name).suffix.lower() == ".dxf" else 20 * 1024**2
+    ext = Path(name).suffix.lower().lstrip(".")
+    category = ext if ext in {"pdf", "dxf"} else (
+        "model" if ext in MODEL_EXTENSIONS - {"png", "jpg", "jpeg", "dwg", "ai", "psd"} else "other"
+    )
+    return drawing_limits_mb()[category] * 1024**2
 
 
 MODEL_EXTENSIONS = frozenset(
@@ -44,8 +57,10 @@ def content_type(name: str) -> str:
 def validate_content(name: str, content: bytes) -> None:
     kind = analysis_kind(name)
     limit = upload_limit(name)
-    if not content or len(content) > limit:
-        raise AppException(f"单份文件不能为空，且不得超过 {limit // 1024**2} MB", 422)
+    if not content:
+        raise AppException("上传文件为空", 422)
+    if len(content) > limit:
+        raise AppException(f"单份文件不得超过 {limit // 1024**2} MB", 422)
     if (
         (kind == "pdf" and not content.startswith(b"%PDF-"))
         or (kind == "step" and b"ISO-10303-21" not in content[:256])

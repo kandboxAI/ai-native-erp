@@ -148,6 +148,8 @@ async function fixture(component = Order, props = {}, options = {}) {
     },
   };
   f.request = async (method, url, options = {}) => {
+    if (url === "/api/mes/production-drawing-limits")
+      return {data: {pdf: 50, model: 100, dxf: 30, other: 20}};
     f.calls.push({ method, url, ...structuredClone(options) });
     if (url.includes("historical-prices"))
       return {
@@ -974,7 +976,7 @@ test("batch drawings pair with Excel goods and upload only on project save", asy
   })) };
   batch.state.addExcel();
   const products = project.state.products;
-  const drawings = await fixture(Drawings, {
+  const drawings = await fixture(Drawings, { modelValue: true,
     products, numbers: project.state.draftNumbers,
     onApply: (index, files) => { products[index].drawing_files = files; },
   });
@@ -999,7 +1001,7 @@ test("batch drawings pair with Excel goods and upload only on project save", asy
 });
 
 test("drawing pairs find embedded drawing numbers, preferring exact and rejecting partial or ambiguous matches", async () => {
-  const {state, stop} = await fixture(Drawings, {
+  const {state, stop} = await fixture(Drawings, { modelValue: true,
     products: [
       {product_label: "P1 · DW-028-00 · 轴 / 钢"},
       {drawing_match: {item_no: "P2", item_name: "DW-026-00 · 支架"}},
@@ -1028,7 +1030,7 @@ test("drawing pairs find embedded drawing numbers, preferring exact and rejectin
 
 test("remove pending across pages keeps matched files and removes both sides of a conflict", async () => {
   const applied = [];
-  const {state, stop} = await fixture(Drawings, {
+  const {state, stop} = await fixture(Drawings, { modelValue: true,
     products: [{product_label: "A · 件"}, {product_label: "B · 板"}],
     numbers: ["PO-001", "PO-002"], onApply: (...args) => applied.push(args),
   });
@@ -1052,16 +1054,16 @@ test("remove pending across pages keeps matched files and removes both sides of 
 
 test("batch drawings require explicit resolution of duplicates, ambiguous and invalid files", async () => {
   const applied = [];
-  const {state, stop} = await fixture(Drawings, {
+  const {state, stop} = await fixture(Drawings, { modelValue: true,
     products: [{new_product: {item_no: "A"}, drawing_files: [{kind:"pdf",name:"old.pdf"}]}, {product_label:"A · 件"}],
     numbers: ["PO-001", "PO-002"], onApply: (...args) => applied.push(args),
   });
   try {
     state.addFiles(["A.pdf", "PO-001.pdf", "PO-002.stp", "PO-002.step", "B.pdf", "C.exe", "D.pdf"]
-      .map(name => ({name, size: name === "D.pdf" ? 21 * 1024 * 1024 : 100})));
+      .map(name => ({name, size: name === "D.pdf" ? 51 * 1024 * 1024 : 100})));
     assert.deepEqual(state.review.issues.map(row => row.issue), [
       "匹配到多个货品", "已有同类附件", "同类文件重复", "同类文件重复",
-      "未匹配货品", "不支持该图纸或模型格式", "每个文件须大于0且不超过20MB",
+      "未匹配货品", "不支持该图纸或模型格式", "D.pdf 超过上限 50 MB",
     ]);
     state.entries[0].target = 1;
     state.apply();
@@ -1115,4 +1117,17 @@ test("production API serializes new and existing goods without conflicting ident
   await api.exports.updateMesProductionOrder("project", { ...payload, version_no: 1 });
   assert.equal("product_item_id" in globalThis.__productionRequest[2].data.products[0], false);
   delete globalThis.__productionRequest;
+});
+
+test("production drawing batch applies configured limits beyond the former 20 MB cap", async () => {
+  const {state, stop} = await fixture(Drawings, { modelValue: true,
+    products: [{product_label:"A · 件"}], numbers: ["PO-001"],
+  });
+  try {
+    state.addFiles([{name:"A.pdf", size:50 * 1024 ** 2}, {name:"A.step", size:100 * 1024 ** 2}]);
+    assert.equal(state.review.issues.length, 0);
+    assert.equal(state.review.ready.get(0).length, 2);
+    state.addFiles([{name:"B.dxf", size:30 * 1024 ** 2 + 1}]);
+    assert.match(state.review.issues[0].issue, /30 MB/);
+  } finally { stop(); }
 });

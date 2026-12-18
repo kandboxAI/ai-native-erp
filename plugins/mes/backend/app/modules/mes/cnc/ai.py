@@ -39,7 +39,7 @@ def evidence_index(pages: list[dict], start: int = 0) -> dict[str, tuple[int, di
     return index
 
 
-def build_content(analysis: dict, output: Path, pages: list[dict], start: int) -> list[dict]:
+def build_content(analysis: dict, output: Path, pages: list[dict], start: int, config) -> list[dict]:
     content = [
         {
             "type": "text",
@@ -100,7 +100,7 @@ def build_content(analysis: dict, output: Path, pages: list[dict], start: int) -
             )
     for number, page in enumerate(pages, start=start + 1):
         image_bytes = (output / page["image"]).read_bytes()
-        if len(image_bytes) > 32 * 1024 * 1024:
+        if len(image_bytes) > config.ai_image_max_mb * 1024**2:
             raise ValueError(f"第 {number} 页原图超过视觉接口的单图大小限制")
         markdown = page.get("ocr_markdown", "")
         blocks = [
@@ -456,14 +456,14 @@ def extract_requirements(
                     raise ValueError("AI 总处理时间已超过配置")
                 payload = {
                     "model": config.ai_model,
-                    "messages": [{"role": "user", "content": build_content(analysis, output, batch, start)}],
+                    "messages": [{"role": "user", "content": build_content(analysis, output, batch, start, config)}],
                     "response_format": {"type": "json_object"},
                     "thinking": {"type": "disabled"},
                     "temperature": 0.1,
                     "max_tokens": 6000,
                 }
                 request_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-                if request_bytes > 47 * 1024 * 1024:
+                if request_bytes > config.ai_request_max_mb * 1024**2:
                     raise ValueError("图纸批次超过视觉接口请求大小限制，请拆分文件")
                 response = cloud_request(
                     client,

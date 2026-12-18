@@ -1,4 +1,4 @@
-import { drawingKind } from "../drawingFormats";
+import { drawingKind, drawingLimit, drawingMatcher, type DrawingLimits } from "../drawingFormats";
 import {
   newLine,
   DEFAULT_DRAWING_REVISION,
@@ -21,6 +21,8 @@ export type ExcelPreview = {
   total_rows: number;
 };
 export type DrawingImport = {
+  targetIndex?: number;
+  method?: string;
   file: File;
   drawing_no: string;
   kind: QuoteFile["kind"];
@@ -90,56 +92,54 @@ export function mergeExcel(lines: QuoteLine[], items: ImportItem[]) {
 export function planDrawings(
   lines: QuoteLine[],
   files: File[],
-  target?: QuoteLine,
-  mode: DrawingImportMode = "add",
+  target: QuoteLine | undefined,
+  mode: DrawingImportMode,
+  limits: DrawingLimits,
+  assignments = new Map<File, number>(),
 ): DrawingImport[] {
-  const targetNumber = target
-    ? target.drawing_no.trim() || files[0]?.name.replace(/\.[^.]+$/, "").trim()
-    : "";
-  const result = files.map((file) => {
+  const match = drawingMatcher(lines.map(line => ({
+    name: line.drawing_no.trim() ? line.description || "" : "",
+    codes: [line.drawing_no],
+  })));
+  const result = files.map((file): DrawingImport => {
+    const stem = file.name.replace(/\.[^.]+$/, "").trim();
+    const manual = target ? lines.indexOf(target) : assignments.get(file);
+    const hit = manual == null ? match(stem) : { target: manual, method: "手动指定", reason: "" };
+    const line = hit.target == null ? undefined : lines[hit.target];
+    const number = line?.drawing_no.trim() || (target ? files[0].name.replace(/\.[^.]+$/, "").trim() : stem);
     const detected = drawingKind(file.name);
-    const kind: QuoteFile["kind"] = detected ?? "model";
-    const number = targetNumber || file.name.replace(/\.[^.]+$/, "").trim();
-    let error = "",
-      is_skipped = false,
-      action = "新增货品";
-    try {
-      const line = target || (number ? matching(lines, number) : undefined);
-      is_skipped = !target && mode === "existing" && !line;
-      if (is_skipped) action = "跳过未匹配";
-      else {
-        if (!detected) throw Error("不支持该图纸或模型格式");
-        const limit = /\.dxf$/i.test(file.name) ? 30 : 20;
-        if (!file.size || file.size > limit * 1024 * 1024)
-          throw Error('文件须非空且不超过 ' + limit + 'MB');
-        if (!number || number.length > 64)
-          throw Error("图号为空或超过 64 字，请调整文件名");
-        if (line)
-          action = line.files.some((value) => value.kind === kind)
-            ? "替换现有文件"
-            : "匹配现有货品";
-      }
-    } catch (cause) {
-      error = (cause as Error).message;
+    const kind = detected ?? "model";
+    const ambiguous = hit.reason === "匹配到多个货品";
+    const is_skipped = mode === "existing" && !line && !ambiguous;
+    const action = ambiguous ? "待指定货品" : is_skipped ? "跳过未匹配" : !line ? "新增货品"
+      : line.files.some(value => value.kind === kind) ? "替换现有文件" : "匹配现有货品";
+    let error = "";
+    if (!is_skipped) {
+      const limit = drawingLimit(file.name, limits);
+      if (ambiguous) error = "匹配到多个货品或多个版本，请指定货品";
+      else if (!detected) error = "不支持该图纸或模型格式";
+      else if (!file.size) error = "文件为空，请重新选择";
+      else if (file.size > limit * 1024 ** 2)
+        error = `文件 ${(file.size / 1024 ** 2).toFixed(2)} MB，超过上限 ${limit}MB`;
+      else if (!number || number.length > 64) error = "图号为空或超过 64 字，请指定货品或调整文件名";
     }
     return {
-      file,
-      drawing_no: number,
-      kind,
-      action,
-      error,
-      is_skipped,
-      status: is_skipped ? ("已跳过" as const) : ("待上传" as const),
+      file, drawing_no: number, kind, action, error, is_skipped,
+      targetIndex: hit.target, method: hit.method,
+      status: is_skipped ? "已跳过" : "待上传",
     };
   });
+  const slot = (row: DrawingImport) => row.targetIndex == null
+    ? `new:${key(row.drawing_no)}:${row.kind}`
+    : `line:${row.targetIndex}:${row.kind}`;
   const counts = new Map<string, number>();
   const included = result.filter((row) => !row.is_skipped);
   included.forEach((row) => {
-    const value = `${key(row.drawing_no)}:${row.kind}`;
+    const value = slot(row);
     counts.set(value, (counts.get(value) || 0) + 1);
   });
   included.forEach((row) => {
-    if (counts.get(`${key(row.drawing_no)}:${row.kind}`)! > 1)
+    if (counts.get(slot(row))! > 1)
       row.error = "同图号重复上传同类文件，请仅保留一份（非 PDF 原件属于同类）";
   });
   const additions = new Set(
@@ -162,7 +162,7 @@ export function bindDrawing(
   target?: QuoteLine,
 ) {
   if (row.is_skipped) throw Error("未匹配文件已跳过，不能绑定到货品");
-  let line = target || matching(lines, row.drawing_no);
+  let line = target || (row.targetIndex == null ? matching(lines, row.drawing_no) : lines[row.targetIndex]);
   if (!line) {
     line = lines.find(isBlank);
     if (!line) {

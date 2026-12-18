@@ -107,3 +107,22 @@ def test_same_kind_files_cannot_be_created_and_label_is_optional(monkeypatch):
     with pytest.raises(AppException, match="最多一份"):
         asyncio.run(service.create_work_order(WorkOrderCreate(**body(drawing_attachment_ids=[r.id for r in rows])), user))
     assert not commits
+
+
+@pytest.mark.parametrize("name,mime", [
+    ("A.pdf", "application/pdf"), ("A.STEP", "application/step"),
+    ("A.x_t", "application/octet-stream"), ("A.dxf", "application/dxf"),
+    ("A.jpg", "image/jpeg"),
+])
+def test_production_drawing_ticket_matches_quotation_limits(name, mime):
+    from app.modules.file.service import scene, service as files
+    from app.modules.mes.drawing_formats import upload_limit
+
+    limit = upload_limit(name)
+    assert scene(DRAWING_SCENE).upload_limit(name) == limit
+    with pytest.raises(AppException) as error:
+        asyncio.run(files.create_upload_ticket(
+            scene_code=DRAWING_SCENE, file_name=name, content_type=mime,
+            file_size=limit + 1, content_md5="", user=actor(),
+        ))
+    assert error.value.status_code == 413

@@ -13,6 +13,7 @@ from app.core.response import success_response, paginated_response
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
 from .quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationCncBody, QuotationAdoptBody, QuotationApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
+from .drawing_formats import drawing_limits_mb
 from .quotation_service import service
 from .quotation_repository import repository
 from .quotation_exports import workbook
@@ -21,6 +22,11 @@ from .xlsx_import import MAX_BYTES
 
 router = APIRouter(prefix="/quotations", dependencies=[Depends(require_plugin_enabled("mes"))])
 LIST = "mes:quotation:list"
+
+
+@router.get("/drawing-limits")
+async def drawing_limits(user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
+    return success_response(drawing_limits_mb())
 
 
 @router.get("/historical-prices")

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { drawingAccept, canAnalyze, isNativePart, isDrawing, isMesh, replacedDrawingIds } from "../drawingFormats";
+import { drawingLimitLabel, drawingAccept, canAnalyze, isNativePart, isDrawing, isMesh, replacedDrawingIds } from "../drawingFormats";
 import ActionButton from "@/components/ActionButton/index.vue";
 import {
   computed,
@@ -307,6 +307,9 @@ const conversionStatusUnknown = computed(() =>
   typeof health.value?.native_cad_configured !== "boolean" ||
   typeof health.value?.dwg_configured !== "boolean"
 );
+const limitLabel = computed(() => health.value?.drawing_limits_mb
+  ? drawingLimitLabel(health.value.drawing_limits_mb) + "。"
+  : "");
 const nativeConfigured = computed(() => health.value?.native_cad_configured === true);
 const dwgConfigured = computed(() => health.value?.dwg_configured === true);
 const hasMesh = computed(() =>
@@ -3023,7 +3026,7 @@ onBeforeUnmount(() => {
         <label class="upload-zone">
           <strong>选择新图纸或三维模型</strong>
           <span>只补传模型会保留原二维图纸。选择同类文件会替换原件。</span>
-          <span>DXF 最大 30 MB，其他文件最大 20 MB。多份文件请一次选中。</span>
+          <span>{{ limitLabel }}多份文件请一次选中。</span>
           <input
             type="file"
             :accept="drawingAccept"
@@ -3076,7 +3079,7 @@ onBeforeUnmount(() => {
           ><label class="upload-zone"
             ><strong>选择图纸或模型</strong
             ><span
-              >DXF 不超过 30 MB，其他文件不超过 20 MB。合并 PDF 可同时选择多份模型，按图号拆分后分别核价。</span
+              >{{ limitLabel }}合并 PDF 可同时选择多份模型，按图号拆分后分别核价。</span
             ><span v-if="checkingServices">正在检查 CAD 和 DWG 转换服务…</span
             ><span v-else-if="conversionStatusUnknown">{{
               servicesError

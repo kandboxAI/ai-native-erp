@@ -72,14 +72,6 @@ const visibleModuleCards = computed<ModuleCard[]>(() =>
   })
 );
 
-const commonModuleCards = computed(() =>
-  moduleCards
-    .flatMap(config =>
-      visibleModuleCards.value.filter(item => item.rootPath === config.rootPath)
-    )
-    .slice(0, 6)
-);
-
 function openModule(item: ModuleCard) {
   const current = visibleModuleCards.value.find(
     card => card.rootPath === item.rootPath
@@ -97,32 +89,10 @@ function openModule(item: ModuleCard) {
   <main class="application-home">
     <section class="application-shell">
       <PersonalWorkbench>
-        <template #common-business>
-          <header class="common-business-heading">
-            <h2><IconifyIconOnline icon="ri:box-3-line" />常用业务</h2>
-            <button type="button" @click="applicationsVisible = true">
-              全部应用<IconifyIconOnline icon="ri:arrow-right-s-line" />
-            </button>
-          </header>
-          <div class="common-business-grid" aria-label="常用业务">
-            <button
-              v-for="item in commonModuleCards"
-              :key="item.rootPath"
-              type="button"
-              @click="openModule(item)"
-            >
-              <IconifyIconOnline :icon="item.icon" />
-              <strong>{{ item.title }}</strong
-              ><small v-if="item.summary" :title="item.summary">{{
-                item.summary
-              }}</small>
-            </button>
-          </div>
-          <el-empty
-            v-if="!commonModuleCards.length"
-            :image-size="60"
-            description="暂无获权的业务应用"
-          />
+        <template #business-actions>
+          <button type="button" @click="applicationsVisible = true">
+            全部应用<IconifyIconOnline icon="ri:arrow-right-s-line" />
+          </button>
         </template>
       </PersonalWorkbench>
       <el-dialog
@@ -180,92 +150,6 @@ function openModule(item: ModuleCard) {
   width: min(1760px, calc(100% - 64px));
   padding: clamp(24px, 4vh, 42px) 0 36px;
   margin: 0 auto;
-}
-
-.common-business-heading {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 50px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid #edf1f8;
-}
-
-.common-business-heading h2 {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin: 0;
-  font-size: 21px;
-  color: #100a43;
-}
-
-.common-business-heading h2 > svg {
-  font-size: 27px;
-  color: var(--el-color-primary);
-}
-
-.common-business-heading button {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  padding: 0;
-  font-family: inherit;
-  font-size: 12px;
-  color: var(--app-button-primary-ink);
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-}
-
-.common-business-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.common-business-grid button {
-  display: grid;
-  gap: 6px;
-  justify-items: center;
-  min-width: 0;
-  min-height: 125px;
-  padding: 12px 8px;
-  font-family: inherit;
-  text-align: center;
-  cursor: pointer;
-  background: var(--app-button-primary-soft);
-  border: 1px solid transparent;
-  border-radius: 7px;
-}
-
-.common-business-grid button:hover {
-  background: var(--app-button-primary-hover-soft);
-  border-color: var(--app-button-primary-border);
-}
-
-.common-business-grid button > svg {
-  font-size: 32px;
-  color: var(--el-color-primary);
-}
-
-.common-business-grid strong {
-  font-size: 17px;
-  color: #100a43;
-}
-
-.common-business-grid small {
-  font-size: 12px;
-  line-height: 1.5;
-  color: #7c83a3;
-}
-
-.common-business-heading button:focus-visible,
-.common-business-grid button:focus-visible {
-  outline: 2px solid var(--el-color-primary);
-  outline-offset: 3px;
 }
 
 .module-grid {

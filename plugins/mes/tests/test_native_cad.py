@@ -93,7 +93,8 @@ def test_opensw_uses_isolated_interpreter(tmp_path, monkeypatch):
     def convert(args, **options):
         assert args[:2] == [sys.executable, "-I"]
         assert Path(args[2]).name == "opensw_adapter.py"
-        assert args[3:] == ["fixture.prt", "fixture.step"]
+        assert int(args[5]) == native_cad.upload_limit("fixture.prt")
+        assert args[3:5] == ["fixture.prt", "fixture.step"]
         assert options["cwd"] == tmp_path
         (tmp_path / args[4]).write_bytes(b"ISO-10303-21;")
 
