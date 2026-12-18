@@ -308,6 +308,26 @@ const favoriteManagerVisible = ref(false);
 const favoriteLoading = ref(false);
 const favoriteSaving = ref(false);
 const favoriteMaxCount = ref(6);
+const favoriteLoadFailed = ref(false);
+const commonBusiness = computed(() => {
+  if (favorites.value.length) return favorites.value;
+  const candidates = availableFavoriteItems.value.filter(
+    item => item.path !== route.path && item.path !== "/workbench" && item.path !== "/welcome"
+  );
+  // 未收藏时优先展示不同业务目录的入口，按授权菜单顺序补足。
+  const groups = new Set<string>();
+  const first: FavoriteItem[] = [];
+  const rest: FavoriteItem[] = [];
+  for (const item of candidates) {
+    const group = item.description.split(" / ")[0];
+    if (groups.has(group)) rest.push(item);
+    else {
+      groups.add(group);
+      first.push(item);
+    }
+  }
+  return [...first, ...rest].slice(0, favoriteMaxCount.value);
+});
 const favoriteSearch = ref("");
 const favoriteCandidateList = ref<HTMLElement>();
 const filteredFavoriteItems = computed(() => {
@@ -353,13 +373,15 @@ async function loadFavorites() {
   if (isHome.value) return;
   const sequence = ++favoriteSequence;
   favoriteLoading.value = true;
+  favoriteLoadFailed.value = false;
   try {
     const response = await getUserFavoriteConfig();
-    if (sequence === favoriteSequence && response.code === 0) {
-      applyFavoriteConfig(response.data);
-    }
+    if (sequence !== favoriteSequence) return;
+    if (response.code !== 0) throw new Error(response.message);
+    applyFavoriteConfig(response.data);
   } catch {
     if (sequence === favoriteSequence) {
+      favoriteLoadFailed.value = true;
       favorites.value = [];
       availableFavoriteItems.value = [];
     }
@@ -573,7 +595,10 @@ function scheduleAnalysisRefresh() {
   }, 5000);
 }
 onActivated(() => {
-  if (!inboxActive) void loadInbox();
+  if (!inboxActive) {
+    void loadInbox();
+    void loadFavorites();
+  }
   inboxActive = true;
   scheduleAnalysisRefresh();
 });
@@ -667,7 +692,15 @@ function openFavorite(item: FavoriteItem) {
   openPath(item.path);
 }
 
-function openFavoriteManager() {
+async function openFavoriteManager() {
+  if (favoriteLoading.value || favoriteSaving.value) return;
+  if (favoriteLoadFailed.value) {
+    await loadFavorites();
+    if (favoriteLoadFailed.value) {
+      ElMessage.error("收藏加载失败，请稍后重试");
+      return;
+    }
+  }
   favoriteDraft.value = favorites.value.map(item => ({ ...item }));
   favoriteSearch.value = "";
   favoriteManagerVisible.value = true;
@@ -680,6 +713,9 @@ async function saveFavorites() {
       favoriteDraft.value.map(item => item.menuId)
     );
     if (response.code === 0) {
+      favoriteSequence++;
+      favoriteLoading.value = false;
+      favoriteLoadFailed.value = false;
       applyFavoriteConfig(response.data);
       favoriteManagerVisible.value = false;
       ElMessage.success(response.message || "收藏已更新");
@@ -691,13 +727,6 @@ async function saveFavorites() {
 
 function openAllTodos() {
   router.push({ path: "/workbench", query: { tab: "todos" } });
-}
-
-function openFavoritesDetail() {
-  router.push({
-    path: "/workbench",
-    query: { tab: "favorites" }
-  });
 }
 
 function switchWorkbenchTab(tab: WorkbenchTab) {
@@ -1082,36 +1111,39 @@ useTodoRefresh(() => void loadInbox());
               v-loading="favoriteLoading"
               class="home-panel home-business-panel"
             >
-              <slot name="common-business">
-                <header class="home-panel-heading">
-                  <h2><IconifyIconOnline icon="ri:apps-2-line" />常用业务</h2>
-                  <button type="button" @click="openFavoritesDetail">
-                    管理收藏<IconifyIconOnline icon="ri:arrow-right-s-line" />
+              <header class="home-panel-heading">
+                <h2><IconifyIconOnline icon="ri:apps-2-line" />常用业务</h2>
+                <div class="business-actions">
+                  <button type="button" @click="switchWorkbenchTab('favorites')">
+                    我的收藏
                   </button>
-                </header>
-                <div class="home-business-grid">
+                  <button type="button" @click="openFavoriteManager">
+                    <IconifyIconOnline icon="ri:settings-3-line" />管理收藏
+                  </button>
+                  <slot name="business-actions" />
+                </div>
+              </header>
+              <p v-if="favoriteLoadFailed" class="overview-empty">
+                收藏加载失败
+                <el-button link type="primary" @click="loadFavorites">重试</el-button>
+              </p>
+              <template v-else-if="commonBusiness.length">
+                <small v-if="!favorites.length" class="business-recommendation">推荐入口</small>
+                <div class="home-business-grid" aria-label="常用业务">
                   <button
-                    v-for="item in favorites"
-                    :key="item.path"
+                    v-for="item in commonBusiness"
+                    :key="item.menuId"
                     type="button"
+                    :title="item.name + ' · ' + item.description"
                     @click="openFavorite(item)"
                   >
                     <IconifyIconOnline :icon="item.icon" />
-                    <strong>{{ item.name }}</strong
-                    ><small>{{ item.description }}</small>
+                    <strong>{{ item.name }}</strong>
+                    <small>{{ item.description }}</small>
                   </button>
                 </div>
-                <p v-if="!favorites.length" class="overview-empty">
-                  暂未收藏常用入口
-                </p>
-              </slot>
-              <button
-                class="home-favorites-link"
-                type="button"
-                @click="openFavoritesDetail"
-              >
-                我的收藏 / 管理
-              </button>
+              </template>
+              <p v-else-if="!favoriteLoading" class="overview-empty">暂无可用的业务入口</p>
             </section>
             <HomeWeekCalendar />
           </div>
@@ -1387,7 +1419,7 @@ useTodoRefresh(() => void loadInbox());
       @opened="resetFavoriteScroll"
     >
       <p class="manager-tip">
-        最多选择 {{ favoriteMaxCount }} 个入口；拖动已选菜单可调整首页顺序。
+        最多选择 {{ favoriteMaxCount }} 个入口，拖动已选菜单可调整常用业务的显示顺序。
       </p>
       <section class="manager-selected">
         <div class="manager-subheading">
@@ -1397,6 +1429,7 @@ useTodoRefresh(() => void loadInbox());
         <draggable
           v-if="favoriteDraft.length"
           v-model="favoriteDraft"
+          :disabled="favoriteSaving"
           item-key="menuId"
           handle=".manager-drag-handle"
           class="manager-sort-list"
@@ -1463,6 +1496,7 @@ useTodoRefresh(() => void loadInbox());
       >
         <el-checkbox-group
           v-model="favoriteDraftIds"
+          :disabled="favoriteSaving"
           :max="favoriteMaxCount"
           class="manager-grid"
         >
@@ -1901,7 +1935,7 @@ button {
 }
 
 .home-panel-heading button,
-.home-favorites-link {
+.business-actions :slotted(button) {
   display: inline-flex;
   gap: 4px;
   align-items: center;
@@ -2096,6 +2130,9 @@ button {
   display: grid;
   gap: 6px;
   justify-items: center;
+  min-width: 0;
+  min-height: 116px;
+  grid-template-columns: minmax(0, 1fr);
   padding: 12px 6px;
   color: #100a43;
   cursor: pointer;
@@ -2118,8 +2155,26 @@ button {
   color: #7c83a3;
 }
 
-.home-favorites-link {
+.home-business-panel .home-panel-heading,
+.business-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.business-recommendation {
+  display: block;
   margin-top: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.home-business-grid strong,
+.home-business-grid small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .home-panel button:focus-visible {

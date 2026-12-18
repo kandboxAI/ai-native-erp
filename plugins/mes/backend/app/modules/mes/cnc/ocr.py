@@ -17,10 +17,16 @@ from PIL import Image
 from .config import settings
 from .observability import cloud_request, error_metadata, event, safe_id, safe_text
 
-RESOURCE_LIMIT = 20 * 1024 * 1024
-DOCUMENT_RESOURCE_LIMIT = 128 * 1024 * 1024
 # 首次提交失败后，最多重试三次，总退避时间为 56 秒。
 SUBMIT_RETRY_DELAYS = (8, 16, 32)
+
+
+def resource_limit_bytes() -> int:
+    return settings().ocr_resource_max_mb * 1024**2
+
+
+def document_resource_limit_bytes() -> int:
+    return settings().ocr_document_max_mb * 1024**2
 
 
 class PaddleAPIError(ValueError):
@@ -231,10 +237,10 @@ def persist_layout_page(
             break
         asset = {"key": key, "role": role}
         try:
-            remaining = DOCUMENT_RESOURCE_LIMIT - budget[0]
+            remaining = document_resource_limit_bytes() - budget[0]
             if remaining <= 0:
                 raise ValueError("当前文档关联图片超过总大小限制")
-            content = download_resource(client, url, deadline, min(RESOURCE_LIMIT, remaining))
+            content = download_resource(client, url, deadline, min(resource_limit_bytes(), remaining))
             budget[0] += len(content)
             with Image.open(BytesIO(content)) as image:
                 extension = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "GIF": "gif"}.get(image.format)
@@ -382,7 +388,7 @@ def cloud_ocr(
             if status["state"] not in ("running", "pending"):
                 raise ValueError("PaddleOCR 返回未知任务状态")
             time.sleep(min(2, max(0, deadline - time.monotonic())))
-        raw = download_resource(client, status["resultUrl"]["jsonUrl"], deadline, RESOURCE_LIMIT)
+        raw = download_resource(client, status["resultUrl"]["jsonUrl"], deadline, resource_limit_bytes())
         raw_name = f"ocr-{document['file_id']}{suffix}-raw.jsonl"
         (output / raw_name).write_bytes(raw)
         summary["raw_files"].append(raw_name)

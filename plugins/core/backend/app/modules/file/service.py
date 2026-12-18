@@ -77,6 +77,11 @@ class FileScene:
     max_count: int = 1
     extra_content_types: dict[str, str] = field(default_factory=dict)
 
+    file_limit: Callable[[str], int] | None = None
+
+    def upload_limit(self, name: str) -> int:
+        return min(self.max_bytes, self.file_limit(name)) if self.file_limit else self.max_bytes
+
     def content_types(self) -> dict[str, str]:
         result: dict[str, str] = {}
         for kind in self.kinds:
@@ -91,12 +96,13 @@ _access: dict[str, AccessChecker] = {}
 
 
 def register_file_scene(code: str, *, kinds: set[str] | frozenset[str], max_bytes: int, max_count: int = 1,
-                        extra_content_types: dict[str, str] | None = None) -> FileScene:
+                        extra_content_types: dict[str, str] | None = None,
+                        file_limit: Callable[[str], int] | None = None) -> FileScene:
     unknown = set(kinds) - set(KIND_TYPES)
     if unknown:
         raise ValueError(f"未知的文件类别：{sorted(unknown)}")
     scene = FileScene(code=code, kinds=frozenset(kinds), max_bytes=max_bytes, max_count=max_count,
-                      extra_content_types=dict(extra_content_types or {}))
+                      extra_content_types=dict(extra_content_types or {}), file_limit=file_limit)
     _scenes[code] = scene
     return scene
 
@@ -212,8 +218,9 @@ class FileService:
         allowed = target_scene.content_types()
         if content_type not in allowed:
             raise AppException("不支持的文件类型", status_code=422)
-        if file_size <= 0 or file_size > target_scene.max_bytes:
-            raise AppException(f"文件不能超过 {target_scene.max_bytes // MB} MB", status_code=413)
+        limit = target_scene.upload_limit(file_name)
+        if file_size <= 0 or file_size > limit:
+            raise AppException(f"文件不能超过 {limit // MB} MB", status_code=413)
         try:
             if len(base64.b64decode(content_md5, validate=True)) != 16:
                 raise ValueError
@@ -265,7 +272,7 @@ class FileService:
             problem = None
             if info is None:
                 problem = "文件尚未上传完成"
-            elif info.size != row.file_size or info.size > scene(row.scene_code).max_bytes:
+            elif info.size != row.file_size or info.size > scene(row.scene_code).upload_limit(row.original_file_name):
                 problem = "文件大小与申请不符"
             elif info.content_type and info.content_type != row.content_type:
                 problem = "文件类型与申请不符"

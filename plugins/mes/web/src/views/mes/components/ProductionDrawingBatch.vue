@@ -3,8 +3,9 @@ import { computed, ref, watch } from "vue";
 import ActionButton from "@/components/ActionButton/index.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import type { MesOrderDefinition } from "@plugins/mes/web/src/api/mes";
-import { drawingAccept } from "../drawingFormats";
+import { drawingAccept, drawingMatcher } from "../drawingFormats";
 import {
+  useProductionDrawingLimits,
   mergeProductDrawingSelection,
   type ProductDrawing,
 } from "../work-orders/productDrawings";
@@ -22,16 +23,14 @@ type Entry = {
   method?: "精确匹配" | "模糊匹配" | "手动指定";
   reason: string;
 };
+const { limits, limitLabel, failed: limitFailed, reload: reloadLimits } = useProductionDrawingLimits(() => !!visible.value);
 const picker = ref<HTMLInputElement>();
 const entries = ref<Entry[]>([]);
 const page = ref(1);
 const issuesOnly = ref(false);
 const editing = ref<Entry>();
-const normalize = (text: string) => text.trim().toLowerCase();
-const targets = computed(() => {
-  const result = new Map<string, Set<number>>();
-  const names: string[] = [];
-  props.products.forEach((product, index) => {
+const matcher = computed(() =>
+  drawingMatcher(props.products.map((product, index) => {
     const item = product.new_product || product.drawing_match;
     const label = product.product_label || "";
     const separator = label.indexOf(" · ");
@@ -40,50 +39,18 @@ const targets = computed(() => {
     const name =
       item?.item_name ||
       (separator < 0 ? label : label.slice(separator + 3)).split(" / ")[0];
-    names.push(normalize(name));
-    for (const key of [code, name, props.numbers[index]]) {
-      if (!key?.trim()) continue;
-      const normalized = normalize(key);
-      if (!result.has(normalized)) result.set(normalized, new Set());
-      result.get(normalized)!.add(index);
-    }
-  });
-  return { exact: result, names };
-});
-
-function matchDrawing(
-  stem: string,
-): Pick<Entry, "target" | "reason" | "method"> {
-  const { exact, names } = targets.value;
-  const hits = exact.get(stem);
-  if (hits) {
-    return hits.size === 1
-      ? { target: [...hits][0], method: "精确匹配", reason: "" }
-      : { reason: "匹配到多个货品" };
-  }
-  // 只匹配完整图号，避免把 A001 配到 A0012 或 A001-02。
-  if (!stem) return { reason: "未匹配货品" };
-  const escaped = stem.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp("(^|[^a-z0-9-])" + escaped + "(?![a-z0-9-])");
-  let target: number | undefined;
-  for (const [index, name] of names.entries()) {
-    if (!pattern.test(name)) continue;
-    if (target != null) return { reason: "匹配到多个货品" };
-    target = index;
-  }
-  return target == null
-    ? { reason: "未匹配货品" }
-    : { target, method: "模糊匹配", reason: "" };
-}
+    return { name, codes: [code, props.numbers[index]] };
+  })),
+);
 
 function addFiles(files: FileList | null) {
-  if (!files?.length) return;
-  const matches = new Map<string, ReturnType<typeof matchDrawing>>();
+  if (!files?.length || !limits.value) return;
+  const matches = new Map<string, ReturnType<typeof matcher.value>>();
   for (const raw of Array.from(files)) {
     try {
-      const [file] = mergeProductDrawingSelection([raw]);
-      const stem = normalize(raw.name.replace(/\.[^.]+$/, ""));
-      if (!matches.has(stem)) matches.set(stem, matchDrawing(stem));
+      const [file] = mergeProductDrawingSelection([raw], limits.value);
+      const stem = raw.name.replace(/\.[^.]+$/, "").trim().toLowerCase();
+      if (!matches.has(stem)) matches.set(stem, matcher.value(stem));
       entries.value.push({
         name: raw.name,
         file,
@@ -189,12 +156,11 @@ function apply() {
         :accept="drawingAccept"
         @change="choose"
       />
-      <ActionButton intent="upload" @click="picker?.click()"
+      <ActionButton intent="upload" :disabled="!limits" @click="picker?.click()"
         >选择文件</ActionButton
       >
       <span
-        >或拖入多份文件，每款可选一份 PDF 和一份模型或其他原件，单文件不超过 20
-        MB。</span
+        >或拖入多份文件，每款可选一份 PDF 和一份模型或其他原件，{{ limitLabel }}。<el-button v-if="limitFailed" link type="primary" @click.stop="reloadLimits">重新加载</el-button></span
       >
       <p>
         优先按货品编码、名称或产品工单号精确匹配，再从货品名称中查找完整图号。

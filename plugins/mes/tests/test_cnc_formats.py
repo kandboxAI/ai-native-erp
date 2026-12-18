@@ -118,6 +118,27 @@ def test_parasolid_pair(ext):
     assert rows[1]["geometry_source"] == "paired_step"
 
 
-def test_dxf_upload_limit():
+def test_dxf_upload_limit(monkeypatch):
+    from app.modules.mes import drawing_formats
+    config = Settings(pdf_max_mb=50, model_max_mb=100, dxf_max_mb=30, other_max_mb=20)
+    monkeypatch.setattr(drawing_formats, "settings", lambda: config)
+    assert upload_limit("A.pdf") == 50 * 1024**2
+    assert upload_limit("A.step") == 100 * 1024**2
+    assert upload_limit("A.jpg") == 20 * 1024**2
+    config.model_max_mb = 73
     assert upload_limit("A.DXF") == 30 * 1024**2
-    assert upload_limit("A.step") == 20 * 1024**2
+    assert upload_limit("A.step") == 73 * 1024**2
+
+
+def test_ai_ocr_size_limits_read_config(tmp_path, monkeypatch):
+    from app.modules.mes.cnc import ai
+    config = Settings(
+        ai_image_max_mb=1, ai_request_max_mb=2,
+        ocr_resource_max_mb=3, ocr_document_max_mb=4,
+    )
+    monkeypatch.setattr(ocr, "settings", lambda: config)
+    assert ocr.resource_limit_bytes() == 3 * 1024**2
+    assert ocr.document_resource_limit_bytes() == 4 * 1024**2
+    (tmp_path / "big.png").write_bytes(b"x" * (1024**2 + 1))
+    with pytest.raises(ValueError, match="单图大小"):
+        ai.build_content({}, tmp_path, [{"image": "big.png", "text": ""}], 0, config)

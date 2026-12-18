@@ -10,6 +10,7 @@ from app.core.exceptions import AppException
 
 from app.auth.dependencies import require_any_permissions, require_permissions
 from app.auth.schemas import AuthenticatedUser
+from .drawing_formats import drawing_limits_mb
 from .repository import MES_EXTERNAL_PERMISSION, MES_TASK_PERMISSION
 from app.core.response import paginated_response, success_response
 
@@ -178,6 +179,13 @@ async def update_template(template_id: UUID, body: ProcessTemplateBody, user: Au
         return success_response(await production_service.save_template(body, user, template_id))
     except IntegrityError as error:
         raise AppException("模板编号重复或引用数据已变化，请检查后重试", 409) from error
+
+
+@router.get("/production-drawing-limits", summary="查询生产工单图纸与模型上传上限")
+async def production_drawing_limits(
+    user: AuthenticatedUser = Depends(require_any_permissions(["mes:work_order:create", "mes:work_order:manage"])),
+):
+    return success_response(drawing_limits_mb())
 
 
 @router.get("/work-orders/{work_order_id}/drawings", summary="查看工单图纸及版本")

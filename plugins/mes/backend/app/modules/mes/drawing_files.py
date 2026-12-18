@@ -1,15 +1,16 @@
 """产品新建时绑定图纸，复用 L1 文件生命周期及现有工单下载鉴权。"""
-from .drawing_formats import analysis_kind, drawing_kind
+from .drawing_formats import MAX_DRAWING_BYTES, analysis_kind, drawing_kind, upload_limit
 
 from app.core.exceptions import AppException
-from app.modules.file.service import DOCUMENT_MAX_BYTES, register_file_scene, service as files
+from app.modules.file.service import register_file_scene, service as files
 from .drawing_models import MesWorkOrderDrawingRevision, MesWorkOrderDrawingFile
 from .drawing_repository import drawing_repository
 
 DRAWING_TYPE = "mes_work_order_drawing"
 DRAWING_SCENE = "mes_work_order_drawing"
 register_file_scene(
-    DRAWING_SCENE, kinds={"image", "document", "other"}, max_bytes=DOCUMENT_MAX_BYTES, max_count=20,
+    DRAWING_SCENE, kinds={"image", "document", "other"}, max_bytes=MAX_DRAWING_BYTES, max_count=20,
+    file_limit=upload_limit,
     extra_content_types={
         "image/vnd.dwg": "dwg", "image/vnd.dxf": "dxf", "application/dxf": "dxf", "application/step": "step",
     },

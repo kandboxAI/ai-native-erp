@@ -16,6 +16,14 @@ ROOT = BASE_DIR
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MES_CNC_", extra="ignore")
     storage_dir: Path = ROOT / "storage/mes-cnc"
+    pdf_max_mb: int = Field(default=100, ge=1, le=512)
+    model_max_mb: int = Field(default=100, ge=1, le=512)
+    dxf_max_mb: int = Field(default=100, ge=1, le=512)
+    other_max_mb: int = Field(default=100, ge=1, le=512)
+    ai_image_max_mb: int = Field(default=32, ge=1, le=512)
+    ai_request_max_mb: int = Field(default=47, ge=1, le=512)
+    ocr_resource_max_mb: int = Field(default=20, ge=1, le=512)
+    ocr_document_max_mb: int = Field(default=128, ge=1, le=512)
     max_concurrent_jobs: int = Field(default=1, ge=1, le=16)
     analysis_timeout_seconds: int = Field(default=240, ge=10, le=3600)
     exchanger_path: str = ""

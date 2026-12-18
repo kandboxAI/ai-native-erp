@@ -16,6 +16,7 @@ import { getHttpErrorMessage } from "@/utils/http";
 import { formatMesDate } from "../shared";
 import {
   drawingKind,
+  useProductionDrawingLimits,
   selectProductDrawings,
   uploadProductDrawings,
   releaseProductDrawings,
@@ -52,6 +53,7 @@ let request = 0,
 const canEdit = computed(
   () => !!data.value?.editable && hasPerms("mes:work_order:manage"),
 );
+const { limits, limitLabel, failed: limitFailed, reload: reloadLimits } = useProductionDrawingLimits(() => canEdit.value);
 const recognized = computed(
   () => entries.value.filter((row) => !!row.kind) as ProductDrawing[],
 );
@@ -152,13 +154,14 @@ async function selectFiles(event: Event) {
   const input = event.target as HTMLInputElement;
   const files = Array.from(input.files || []);
   input.value = "";
-  if (!canEdit.value || saving.value || !files.length) return;
+  if (!canEdit.value || saving.value || !limits.value || !files.length) return;
   try {
     const kind = selectedKind.value;
     const selected = selectProductDrawings(
       files,
       kind,
       entries.value.filter((row) => row.kind && row.kind !== kind).length,
+      limits.value,
     );
     // Each upload replaces only its own slot. Do not implicitly retry another failed update.
     cleanup();
@@ -315,7 +318,7 @@ onBeforeUnmount(() => {
               v-if="canEdit"
               class="drawing-action"
               size="default"
-              :disabled="saving"
+              :disabled="saving || !limits"
               @click="pick(kind)"
               >{{ group(kind).length ? "上传更新" : "上传文件" }}</el-button
             >
@@ -357,7 +360,7 @@ onBeforeUnmount(() => {
       />
       <template v-if="canEdit">
         <p class="muted">
-          每类最多一份，单文件不超过20MB。选中文件即上传并更新，另一类文件保持不变；PDF可预览，模型下载后查看。
+          每类最多一份，{{ limitLabel }}。<el-button v-if="limitFailed" link type="primary" @click.stop="reloadLimits">重新加载</el-button>选中文件即上传并更新，另一类文件保持不变；PDF可预览，模型下载后查看。
         </p>
         <div v-if="saveFailed && dirty" class="retry-bar">
           <el-button

@@ -3,12 +3,14 @@ import { drawingAccept } from "../drawingFormats";
 import { actionMessage } from "@/utils/message";
 import { ref } from "vue";
 import {
+  useProductionDrawingLimits,
   mergeProductDrawingSelection,
   type ProductDrawing,
 } from "../work-orders/productDrawings";
 const props = defineProps<{ disabled?: boolean }>();
 const files = defineModel<ProductDrawing[]>({ default: () => [] });
 const emit = defineEmits<{ removed: [file: ProductDrawing] }>();
+const { limits, limitLabel, failed: limitFailed, reload: reloadLimits } = useProductionDrawingLimits(() => !props.disabled);
 const dragging = ref(false);
 function select(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -21,9 +23,9 @@ function drop(event: DragEvent) {
   applySelection(Array.from(event.dataTransfer?.files || []));
 }
 function applySelection(incoming: File[]) {
-  if (props.disabled || !incoming.length) return;
+  if (props.disabled || !limits.value || !incoming.length) return;
   try {
-    const selected = mergeProductDrawingSelection(incoming, files.value);
+    const selected = mergeProductDrawingSelection(incoming, limits.value, files.value);
     files.value
       .filter((row) => !selected.includes(row))
       .forEach((file) => emit("removed", file));
@@ -42,7 +44,7 @@ function remove(file: ProductDrawing) {
   <section class="product-drawings">
     <label
       class="drawing-picker"
-      :class="{ disabled, dragging }"
+      :class="{ disabled: disabled || !limits, dragging }"
       @dragover.prevent="dragging = !disabled"
       @dragleave.prevent="dragging = false"
       @drop.prevent="drop"
@@ -66,7 +68,7 @@ function remove(file: ProductDrawing) {
         type="file"
         multiple
         :accept="drawingAccept"
-        :disabled="disabled"
+        :disabled="disabled || !limits"
         aria-label="选择图纸与模型"
         @change="select"
       />
@@ -90,7 +92,7 @@ function remove(file: ProductDrawing) {
       </div>
     </div>
     <p class="drawing-note">
-      每类最多一份，可只选其一，单文件不超过20MB。重新选择会替换同类文件，随工单创建一并提交。
+      每类最多一份，可只选其一，{{ limitLabel }}。<el-button v-if="limitFailed" link type="primary" @click.stop="reloadLimits">重新加载</el-button>重新选择会替换同类文件，随工单创建一并提交。
     </p>
   </section>
 </template>

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 from .cancellation import run_process
+from ..drawing_formats import upload_limit
 import sys
 
 from app.core.exceptions import AppException
@@ -134,7 +135,7 @@ def prepare_geometry(records: list[dict], config) -> str | None:
     use_opensw = not config.exchanger_path
     if use_opensw:
         adapter = Path(__file__).resolve().with_name("opensw_adapter.py")
-        command = [str(exe), "-I", str(adapter), source.name, target.name]
+        command = [str(exe), "-I", str(adapter), source.name, target.name, str(upload_limit(source.name))]
     else:
         command = [str(exe), "-i", str(source), "-e", str(target)]
     try:

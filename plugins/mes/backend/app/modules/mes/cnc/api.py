@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from app.auth.dependencies import require_permissions, require_plugin_enabled
 from app.core.response import success_response
 from app.core.exceptions import AppException
+from ..drawing_formats import drawing_limits_mb
 from .config import settings
 from .native_cad import converter, dwg_converter
 from .pricing import IncompleteQuote
@@ -27,6 +28,7 @@ async def health(user=Depends(require_permissions([LIST]))):
     config = settings()
     return success_response(
         {
+            "drawing_limits_mb": drawing_limits_mb(),
             "ai_configured": bool(config.ai_api_key.get_secret_value()),
             "ai_model": config.ai_model,
             "ocr_configured": bool(config.paddleocr_access_token.get_secret_value()),

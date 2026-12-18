@@ -29,10 +29,13 @@ const api = load("../src/views/mes/quotations/api.ts", {
   "@/utils/http": {},
   "@/utils/auth": {},
 });
-const { planDrawings, bindDrawing, mergeExcel } = load(
+const { planDrawings: plan, bindDrawing, mergeExcel } = load(
   "../src/views/mes/quotations/imports.ts",
   { "./api": api, "../drawingFormats": load("../src/views/mes/drawingFormats.ts", {}) },
 );
+const limits = { pdf: 50, model: 100, dxf: 30, other: 20 };
+const planDrawings = (lines, files, target, mode = "add", custom = limits, assignments) =>
+  plan(lines, files, target, mode, custom, assignments);
 const line = (drawing_no = "") => ({ ...api.newLine(), drawing_no });
 const file = (name, size = 20) => ({ name, size });
 
@@ -134,11 +137,11 @@ test("more than 100 files and 200MB can be queued while the per-file limit is en
   assert.ok(plan.every((row) => !row.error && !row.is_skipped));
   const oversized = planDrawings(
     lines,
-    [file("P0.step", 20 * 1024 * 1024 + 1)],
+    [file("P0.step", 100 * 1024 * 1024 + 1)],
     undefined,
     "existing",
   );
-  assert.match(oversized[0].error, /20MB/);
+  assert.match(oversized[0].error, /100MB/);
 });
 
 test("matched duplicate model files require correction before upload", () => {
@@ -257,4 +260,47 @@ test("revise a failed quote without losing the other drawing or using stale geom
   assert.deepEqual(removed([pdf, native], "A.stp"), []);
   assert.deepEqual(removed([pdf, native, model], "A.prt"), ["prt", "step"]);
   assert.deepEqual(removed([pdf, native, model], "B.step", "B.pdf"), ["pdf", "prt", "step"]);
+});
+
+test("quotation matches exact names before embedded drawing numbers and respects boundaries", () => {
+  const lines = [
+    { ...line("X1"), description: "PM-001 · 零件" },
+    { ...line("X2"), description: "Mill Hammer handle" },
+    { ...line("X3"), description: "Mill Hammer handle 附件" },
+  ];
+  const rows = planDrawings(lines, [
+    file("pm-001.pdf"), file("PM-001.STEP"), file("Mill Hammer handle.step"),
+    file("PM-00.pdf"), file("PM.pdf"),
+  ], undefined, "existing");
+  assert.equal(rows[0].method, "模糊匹配");
+  assert.equal(rows[1].drawing_no, "X1");
+  assert.equal(rows[2].targetIndex, 1);
+  assert.equal(rows[2].method, "精确匹配");
+  assert.ok(rows[3].is_skipped && rows[4].is_skipped);
+});
+
+test("manual assignment binds the exact revision and recalculates conflicts", () => {
+  const lines = [line("X1"), { ...line("X1"), drawing_revision: "B" }];
+  const files = [file("different.step"), file("X1.step")];
+  const assignments = new Map([[files[0], 1], [files[1], 1]]);
+  const preview = () => planDrawings(lines, files, undefined, "existing", limits, assignments);
+  assert.ok(preview().every(row => row.error.includes("重复")));
+  assignments.set(files[1], 0);
+  const rows = preview();
+  assert.ok(rows.every(row => !row.error && row.method === "手动指定"));
+  bindDrawing(lines, rows[0], { kind: "model", attachment_id: "new" });
+  assert.equal(lines[0].files.length, 0);
+  assert.equal(lines[1].files[0].attachment_id, "new");
+});
+
+test("server limits apply per file including single-line replacements", () => {
+  const lines = [line("X")];
+  lines[0].files.push({ kind: "model" });
+  const mb = 1024 ** 2;
+  const rows = planDrawings(lines, [file("a.pdf", 5 * mb), file("b.step", 7 * mb)],
+    lines[0], "existing", { ...limits, pdf: 5, model: 6 });
+  assert.equal(rows[0].error, "");
+  assert.match(rows[1].error, /6MB/);
+  assert.equal(rows[1].action, "替换现有文件");
+  assert.match(planDrawings(lines, [file("X.pdf", 0)])[0].error, /为空/);
 });

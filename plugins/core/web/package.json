@@ -106,6 +106,7 @@
     "wavesurfer.js": "^7.12.11",
     "xgplayer": "^3.0.26",
     "xlsx": "^0.18.5",
+    "pdf-lib": "1.17.1",
     "pdfjs-dist": "5.7.284",
     "three": "^0.180.0"
   },
