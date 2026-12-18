@@ -41,4 +41,4 @@ DICTIONARIES = [
     },
 ]
 
-DICT_ITEMS = {"sys_module": [("ticket", "通用工单")]}
+DICT_ITEMS = {"sys_module": [("tkt", "通用工单")]}

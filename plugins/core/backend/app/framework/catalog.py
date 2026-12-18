@@ -46,6 +46,8 @@ class PermissionDef:
     module_code: str  # 字典 sys_module
     # 只兼容代码曾下发的旧默认名称；租户自定义名称保持不变。
     previous_names: tuple[str, ...] = ()
+    # 仅迁移该权限明确声明的旧模块编码，保留权限 ID 和既有授权。
+    previous_module_code: str | None = None
 
 
 @dataclass(frozen=True)

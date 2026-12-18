@@ -1,14 +1,14 @@
 from app.framework.catalog import PermissionDef, MenuDef, MiniappMenuDef
 
 PERMISSIONS = [
-    PermissionDef("ticket:list", "查看工单", "ticket"),
-    PermissionDef("ticket:create", "创建工单", "ticket"),
-    PermissionDef("ticket:assign", "分派工单", "ticket"),
-    PermissionDef("ticket:handle", "办理工单", "ticket"),
-    PermissionDef("ticket:review", "验收工单", "ticket"),
-    PermissionDef("ticket:comment", "评论工单", "ticket"),
-    PermissionDef("ticket:automation", "运行工单自动检查", "ticket"),
-    PermissionDef("ticket:type:manage", "管理工单类型", "ticket"),
+    PermissionDef("ticket:list", "查看工单", "tkt", previous_module_code="ticket"),
+    PermissionDef("ticket:create", "创建工单", "tkt", previous_module_code="ticket"),
+    PermissionDef("ticket:assign", "分派工单", "tkt", previous_module_code="ticket"),
+    PermissionDef("ticket:handle", "办理工单", "tkt", previous_module_code="ticket"),
+    PermissionDef("ticket:review", "验收工单", "tkt", previous_module_code="ticket"),
+    PermissionDef("ticket:comment", "评论工单", "tkt", previous_module_code="ticket"),
+    PermissionDef("ticket:automation", "运行工单自动检查", "tkt", previous_module_code="ticket"),
+    PermissionDef("ticket:type:manage", "管理工单类型", "tkt", previous_module_code="ticket"),
 ]
 
 MENUS = [

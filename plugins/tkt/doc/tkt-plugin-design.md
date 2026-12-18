@@ -42,7 +42,7 @@
     layer = "L2"
     version = "0.1.0"
     requires = []
-    module_codes = ["ticket"]
+    module_codes = ["tkt"]
     module_names = ["tkt"]
     table_prefixes = ["tkt_"]
     routers = ["app.modules.tkt.api:router"]

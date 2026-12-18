@@ -286,8 +286,12 @@ async def _sync_permissions_and_menus(session: AsyncSession, *, catalog=None) ->
             row = SysPermission(permission_key=item.key, permission_name=item.name, module_code=item.module_code)
             session.add(row)
             permissions[item.key] = row
-        elif item.previous_names and permissions[item.key].permission_name in item.previous_names:
-            permissions[item.key].permission_name = item.name
+        else:
+            row = permissions[item.key]
+            if row.permission_name in item.previous_names:
+                row.permission_name = item.name
+            if item.previous_module_code and row.module_code == item.previous_module_code:
+                row.module_code = item.module_code
     # 多个开发分支共享租户库，本地 catalog 不是完整目录。
     # 这里只补齐缺失项；权限停用由显式操作处理，不能将本地未知项自动停用。
     await session.flush()
