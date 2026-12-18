@@ -536,11 +536,23 @@ async def update_flex_field(user_id: UUID | None, field_id: UUID, payload: dict)
         return repository.flex_field_payload(row)
 
 
+def _attach_members(rows: list[dict], members: dict[str, dict]) -> list[dict]:
+    for row in rows:
+        info = members.get(row["id"]) or {}
+        row["member_employee_ids"] = list(info.get("member_employee_ids") or [])
+        row["member_names"] = list(info.get("member_names") or [])
+    return rows
+
+
 async def projects(org_id: UUID, *, include_financial: bool = True) -> list[dict]:
     async with get_session_context() as session:
         rows = await repository.list_projects(session, org_id)
+        members = await repository.project_member_map(session, [row.id for row in rows])
         if not include_financial:
-            return [{key: value for key, value in repository.dump_model(row).items() if key != "pipeline_amount"} for row in rows]
+            return _attach_members(
+                [{key: value for key, value in repository.dump_model(row).items() if key != "pipeline_amount"} for row in rows],
+                members,
+            )
         contracts = await repository.list_contracts(session, org_id)
         receipts = await repository.list_receipts_for(session, [row.id for row in contracts])
         costs = await repository.list_costs(session, org_id)
@@ -555,7 +567,10 @@ async def projects(org_id: UUID, *, include_financial: bool = True) -> list[dict
             grouped_receipts.setdefault(contract_project.get(row.contract_id), []).append(row)
         for row in costs:
             grouped_costs.setdefault(row.project_id, []).append(row)
-        return [_summary(row, grouped_contracts.get(row.id, []), grouped_receipts.get(row.id, []), grouped_costs.get(row.id, []), labor.get(row.id, Decimal("0"))) for row in rows]
+        return _attach_members([
+            _summary(row, grouped_contracts.get(row.id, []), grouped_receipts.get(row.id, []), grouped_costs.get(row.id, []), labor.get(row.id, Decimal("0")))
+            for row in rows
+        ], members)
 
 
 async def save_project(org_id: UUID, user_id: UUID | None, project_id: UUID | None, payload: dict, *, actor=None) -> dict:
@@ -591,8 +606,13 @@ async def save_project(org_id: UUID, user_id: UUID | None, project_id: UUID | No
                 base.knowledge_base_name = row.project_name
                 base.updated_by = user_id
                 session.add(base)
+        member_ids = payload.get("member_employee_ids")
+        if member_ids is not None and not await repository.replace_project_members(session, row, member_ids, user_id):
+            raise AppException(message="项目成员必须是本组织的人员名册成员", status_code=422)
+        data = repository.dump_model(row)
+        data.update((await repository.project_member_map(session, [row.id])).get(str(row.id), {"member_employee_ids": [], "member_names": []}))
         await session.commit()
-        return repository.dump_model(row)
+        return data
 
 
 async def project_detail(org_id: UUID, project_id: UUID) -> dict:

@@ -26,6 +26,7 @@ import {
   dailyReportApi,
   type DailyReportInput,
   type DailyReportOptions,
+  type DailyReportTaskLink,
 } from "@plugins/mini/web/src/api/miniDailyReport";
 import { reportHtml, reportText } from "./components/dailyReportContent";
 
@@ -33,11 +34,19 @@ const route = useRoute();
 const router = useRouter();
 const editingId =
   route.query.mode === "edit" ? String(route.query.id || "") : "";
+const reportId = ref(editingId);
 const options = ref<DailyReportOptions>();
 const loading = ref(true);
 const ready = ref(false);
 const failure = ref("");
 const saving = ref(false);
+const confirming = ref(false);
+const reviewText = ref("");
+const analysisError = ref("");
+const linkedTasks = ref<DailyReportTaskLink[]>([]);
+const unreportedTasks = ref<DailyReportTaskLink[]>([]);
+const analyzedSnapshot = ref("");
+const serverCanConfirm = ref(false);
 const fixedHeader = shallowRef<HTMLElement>();
 const toolbarOffset = ref(0);
 function updateToolbarOffset() {
@@ -50,8 +59,6 @@ useResizeObserver(fixedHeader, updateToolbarOffset);
 useEventListener(window, "resize", updateToolbarOffset);
 const form = reactive<DailyReportInput>({
   report_date: "",
-  project_id: null,
-  task_id: null,
   work_content: "",
   next_plan: "",
   blockers: "",
@@ -126,12 +133,6 @@ const toolbarConfig: Partial<IToolbarConfig> = {
     "blockquote",
   ],
 };
-const tasks = computed(
-  () =>
-    options.value?.tasks.filter(
-      (item) => item.project_id === form.project_id,
-    ) || [],
-);
 const initialSnapshot = ref("");
 let active = true;
 const dirty = computed(
@@ -140,12 +141,37 @@ const dirty = computed(
     initialSnapshot.value !== "" &&
     JSON.stringify(form) !== initialSnapshot.value,
 );
+const linksCurrent = computed(
+  () =>
+    analyzedSnapshot.value !== "" &&
+    analyzedSnapshot.value === JSON.stringify(form),
+);
+const taskStatusOptions = [
+  { value: "todo", label: "待开始" },
+  { value: "in_progress", label: "进行中" },
+  { value: "blocked", label: "已阻塞" },
+  { value: "done", label: "已完成" },
+  { value: "cancelled", label: "已取消" },
+];
+const statusSaving = ref("");
+function taskStatusText(code: string) {
+  return taskStatusOptions.find((item) => item.value === code)?.label || code;
+}
+const canConfirm = computed(
+  () =>
+    serverCanConfirm.value &&
+    analyzedSnapshot.value !== "" &&
+    analyzedSnapshot.value === JSON.stringify(form) &&
+    !confirming.value,
+);
 
 function created(key: ContentKey, editor: IDomEditor) {
   editors[key] = editor;
   form[key] = editor.getHtml();
-  if (Object.keys(editors).length === sections.length)
+  if (Object.keys(editors).length === sections.length) {
     initialSnapshot.value = JSON.stringify(form);
+    if (serverCanConfirm.value) analyzedSnapshot.value = initialSnapshot.value;
+  }
 }
 function paste(
   editor: IDomEditor,
@@ -164,7 +190,7 @@ function back() {
   void router.push({ path: route.path, query });
 }
 async function canLeave() {
-  if (saving.value) return false;
+  if (saving.value || confirming.value) return false;
   if (!dirty.value) return true;
   try {
     await ElMessageBox.confirm(
@@ -180,7 +206,7 @@ async function canLeave() {
 onBeforeRouteLeave(canLeave);
 onBeforeRouteUpdate(canLeave);
 function beforeUnload(event: BeforeUnloadEvent) {
-  if (dirty.value || saving.value) {
+  if (dirty.value || saving.value || confirming.value) {
     event.preventDefault();
     event.returnValue = "";
   }
@@ -209,10 +235,13 @@ onMounted(async () => {
       if (!detail.data.can_edit)
         throw new Error("只能修改本人当前任职组织的日报");
       const row = detail.data;
+      reviewText.value = row.review_text || "";
+      serverCanConfirm.value = row.can_confirm;
+      analysisError.value = "";
+      linkedTasks.value = row.linked_tasks || [];
+      unreportedTasks.value = row.unreported_tasks || [];
       Object.assign(form, {
         report_date: row.report_date,
-        project_id: row.project_id,
-        task_id: row.task_id,
         work_content: reportHtml(row.work_content),
         next_plan: reportHtml(row.next_plan),
         blockers: reportHtml(row.blockers),
@@ -227,9 +256,9 @@ onMounted(async () => {
     if (active) loading.value = false;
   }
 });
-watch(saving, (value) =>
+watch([saving, confirming], () =>
   Object.values(editors).forEach((editor) =>
-    value ? editor.disable() : editor.enable(),
+    saving.value || confirming.value ? editor.disable() : editor.enable(),
   ),
 );
 onBeforeUnmount(() => {
@@ -237,11 +266,10 @@ onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", beforeUnload);
   Object.values(editors).forEach((editor) => editor.destroy());
 });
-async function save() {
-  if (saving.value || !ready.value) return;
+function reportPayload() {
   if (!form.report_date || !reportText(form.work_content)) {
     ElMessage.warning("请填写日期和今日工作内容");
-    return;
+    return null;
   }
   const content = Object.fromEntries(
     sections.map((section) => [
@@ -256,28 +284,74 @@ async function save() {
       );
       activeSection.value = section.key;
       editors[section.key]?.focus();
-      return;
+      return null;
     }
   }
+  return { ...form, ...content };
+}
+async function save() {
+  if (saving.value || confirming.value || !ready.value) return;
+  const payload = reportPayload();
+  if (!payload) return;
   saving.value = true;
+  reviewText.value = "";
+  analysisError.value = "";
+  linkedTasks.value = [];
+  unreportedTasks.value = [];
+  analyzedSnapshot.value = "";
   try {
-    const response = await dailyReportApi.save(editingId, {
-      ...form,
-      ...content,
-      project_id: form.project_id || null,
-      task_id: form.task_id || null,
-    });
+    const response = await dailyReportApi.save(reportId.value, payload);
     if (response.code !== 0) throw new Error(response.message);
+    reportId.value = response.data.id;
+    reviewText.value = response.data.review_text || "";
+    serverCanConfirm.value = response.data.can_confirm;
+    analysisError.value = response.data.analysis_error || "";
+    linkedTasks.value = response.data.linked_tasks || [];
+    unreportedTasks.value = response.data.unreported_tasks || [];
     initialSnapshot.value = JSON.stringify(form);
-    ElMessage.success("日报已汇报");
-    saving.value = false;
-    back();
+    analyzedSnapshot.value = serverCanConfirm.value ? initialSnapshot.value : "";
+    ElMessage.success(
+      analysisError.value ? "日报已保存为草稿，分析未完成" : "分析完成，请阅读评审后确认提交",
+    );
   } catch (error) {
     ElMessage.error(
-      error instanceof Error ? error.message : "日报保存失败，请重试",
+      error instanceof Error ? error.message : "日报分析失败，请重试",
     );
   } finally {
     saving.value = false;
+  }
+}
+async function changeTaskStatus(item: DailyReportTaskLink, status: string) {
+  if (!status || status === item.status_code || statusSaving.value) return;
+  statusSaving.value = item.id;
+  try {
+    const response = await dailyReportApi.updateTaskStatus(item.id, status);
+    if (response.code !== 0) throw new Error(response.message);
+    item.status_code = response.data.status_code;
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : "任务状态修改失败，请重试",
+    );
+  } finally {
+    statusSaving.value = "";
+  }
+}
+async function confirmReport() {
+  if (!canConfirm.value || !reportId.value) return;
+  confirming.value = true;
+  try {
+    const response = await dailyReportApi.confirm(reportId.value);
+    if (response.code !== 0) throw new Error(response.message);
+    initialSnapshot.value = JSON.stringify(form);
+    ElMessage.success("日报已提交");
+    confirming.value = false;
+    back();
+  } catch (error) {
+    ElMessage.error(
+      error instanceof Error ? error.message : "日报提交失败，请重新分析后再试",
+    );
+  } finally {
+    confirming.value = false;
   }
 }
 </script>
@@ -312,56 +386,9 @@ async function save() {
             "
           />
         </el-form-item>
-        <el-form-item label="关联项目">
-          <el-select
-            v-model="form.project_id"
-            filterable
-            clearable
-            placeholder="可不关联"
-            @change="form.task_id = null"
-          >
-            <el-option
-              v-for="item in options?.projects"
-              :key="item.id"
-              :label="item.project_name"
-              :value="item.id"
-            />
-            <el-option
-              v-if="
-                form.project_id &&
-                !options?.projects.some((item) => item.id === form.project_id)
-              "
-              :value="form.project_id"
-              label="原项目已不可用，请重新选择或清空"
-              disabled
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="关联任务">
-          <el-select
-            v-model="form.task_id"
-            filterable
-            clearable
-            :disabled="!form.project_id"
-            placeholder="选择本人负责或参与的任务"
-          >
-            <el-option
-              v-for="item in tasks"
-              :key="item.id"
-              :label="item.task_name"
-              :value="item.id"
-            />
-            <el-option
-              v-if="
-                form.task_id && !tasks.some((item) => item.id === form.task_id)
-              "
-              :value="form.task_id"
-              label="原任务已不可用，请重新选择或清空"
-              disabled
-            />
-          </el-select>
-        </el-form-item>
       </el-form>
+      <div class="report-workspace">
+      <div class="report-main">
       <article class="report-paper">
         <h1>日报</h1>
         <section
@@ -423,14 +450,94 @@ async function save() {
           />
         </section>
       </article>
+      <section v-if="analysisError || reviewText" class="review-panel">
+        <h3>AI 评审</h3>
+        <el-alert
+          v-if="analysisError"
+          :title="analysisError"
+          type="error"
+          :closable="false"
+          show-icon
+        />
+        <p v-if="reviewText">{{ reviewText }}</p>
+      </section>
+      </div>
+      <aside class="report-assist">
+        <section>
+          <h3>关联任务</h3>
+          <p v-if="!linksCurrent" class="assist-hint">
+            分析日报后，这里显示今日工作、明日计划或问题阻碍里写到的任务，并可直接修改状态。
+          </p>
+          <p v-else-if="!linkedTasks.length" class="assist-hint">这次日报没有对应到任务。</p>
+          <ul v-else>
+            <li v-for="item in linkedTasks" :key="item.id">
+              <div class="task-line">
+                <div class="task-copy">
+                  <strong>{{ item.task_name }}</strong>
+                  <span>{{ item.project_name }}</span>
+                </div>
+                <el-dropdown
+                  trigger="click"
+                  :disabled="statusSaving !== ''"
+                  @command="changeTaskStatus(item, $event)"
+                >
+                  <button
+                    type="button"
+                    class="task-status"
+                    :class="`is-${item.status_code}`"
+                    :disabled="statusSaving !== ''"
+                    :aria-label="`${item.task_name}的状态`"
+                  >
+                    {{ taskStatusText(item.status_code) }}
+                  </button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item
+                        v-for="option in taskStatusOptions"
+                        :key="option.value"
+                        :command="option.value"
+                        :disabled="option.value === item.status_code"
+                      >
+                        {{ option.label }}
+                      </el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+              </div>
+            </li>
+          </ul>
+        </section>
+        <section>
+          <h3>未报告任务</h3>
+          <p v-if="!linksCurrent" class="assist-hint">
+            未开始或进行中、且今日工作和明日计划都没有写到的任务会出现在这里。明日计划里写了预计完成，也算已报告。
+          </p>
+          <p v-else-if="!unreportedTasks.length" class="assist-hint">未开始和进行中的任务都已写到日报里。</p>
+          <ul v-else>
+            <li v-for="item in unreportedTasks" :key="item.id">
+              <strong>{{ item.task_name }}</strong>
+              <span>{{ item.project_name }}</span>
+            </li>
+          </ul>
+        </section>
+      </aside>
+      </div>
     </template>
     <div class="erp-form-actions report-actions">
       <div class="erp-form-actions__primary">
-        <el-button :disabled="saving" @click="back">{{
+        <el-button :disabled="saving || confirming" @click="back">{{
           ready ? "取消" : "返回列表"
         }}</el-button>
-        <el-button v-if="ready" type="primary" :loading="saving" @click="save"
-          >保存汇报</el-button
+        <el-button v-if="ready" :loading="saving" :disabled="confirming" @click="save"
+          >分析日报</el-button
+        >
+        <el-button
+          v-if="ready"
+          type="primary"
+          :loading="confirming"
+          :disabled="!canConfirm"
+          @click="confirmReport"
+          >确认提交</el-button
         >
       </div>
     </div>
@@ -449,9 +556,93 @@ async function save() {
   margin: 0;
   font-size: 20px;
 }
+.report-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 20px;
+  align-items: start;
+}
+.report-assist {
+  position: sticky;
+  top: 16px;
+  display: grid;
+  gap: 16px;
+}
+.report-assist section {
+  padding: 16px;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+}
+.report-assist h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+.report-assist ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.report-assist li {
+  display: grid;
+  gap: 4px;
+  padding: 10px 0;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+.task-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.task-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.task-copy strong {
+  line-height: 1.4;
+}
+.task-line :deep(.el-dropdown) {
+  flex: none;
+}
+.task-status {
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 8px;
+  color: var(--el-color-white);
+  background: var(--el-color-primary);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.task-status.is-in_progress {
+  background: var(--el-color-success);
+}
+.task-status.is-blocked {
+  background: var(--el-color-danger);
+}
+.task-status.is-done,
+.task-status.is-cancelled {
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-dark);
+}
+.task-status:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.report-assist li span,
+.assist-hint {
+  color: var(--el-text-color-secondary);
+  line-height: 1.6;
+}
+.assist-hint {
+  margin: 0;
+}
 .report-meta {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(220px, 320px));
   gap: 20px;
   padding: 20px;
   background: var(--el-bg-color);
@@ -527,6 +718,21 @@ async function save() {
   margin: 0 0 4px;
   line-height: 1.5;
 }
+.review-panel {
+  margin-top: 20px;
+  padding: 20px;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+}
+.review-panel h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+.review-panel p {
+  margin: 12px 0 0;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
 .report-actions {
   justify-content: center;
 }
@@ -538,8 +744,12 @@ async function save() {
   box-shadow: 0 1px var(--el-color-primary-light-7);
 }
 @media (max-width: 900px) {
+  .report-workspace,
   .report-meta {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
+  }
+  .report-assist {
+    position: static;
   }
   .report-paper {
     padding: 28px;

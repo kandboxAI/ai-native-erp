@@ -1,11 +1,16 @@
 """日报编排；独立自助权限，复用员工账号绑定，不依赖报销权限。"""
+from types import SimpleNamespace
+from uuid import UUID
+
 from sqlalchemy.exc import IntegrityError
 
 from app.auth.scope_filters import ensure_org_access, resolve_effective_data_scope
 from app.core.exceptions import AppException
 from app.framework.datetime_local import local_now
+from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
-from . import daily_report_repository as repo, employee_mcp_repository as employees
+from . import daily_report_repository as repo, employee_mcp_repository as employees, project_task_repository as task_repo
+from .progress_ai import content_hash, match_tasks, review_daily_report
 
 SELF_PERMISSION = "mini:daily_report:self"
 
@@ -60,9 +65,28 @@ async def options(user):
                 "tasks": [{"id": str(identity), "project_id": str(project_id), "task_name": name} for identity, project_id, name in tasks]}
 
 
-def dump(row, labels, user, employee):
-    fields = {"id", "org_id", "employee_id", "report_date", "project_id", "task_id", "work_content", "next_plan", "blockers", "created_at", "updated_at"}
+class ReportAnalysis:
+    def __init__(self, review, linked, unreported):
+        self.review = review
+        self.linked = linked
+        self.unreported = unreported
+
+
+def _public_links(items):
+    return [{"id": str(item["id"]), "task_name": item.get("task_name") or "",
+             "project_name": item.get("project_name") or "", "status_code": item.get("status_code") or ""} for item in items]
+
+
+def dump(row, labels, user, employee, review=None, links=None):
+    fields = {"id", "org_id", "employee_id", "report_date", "status_code", "project_id", "task_id", "work_content", "next_plan", "blockers", "created_at", "updated_at"}
+    matched = review is not None and review.content_hash == content_hash(row.model_dump())
+    grouped = links or {"linked_tasks": [], "unreported_tasks": []}
     return {**row.model_dump(mode="json", include=fields), **labels,
+            "review_text": review.review_text if matched else "",
+            "can_confirm": bool(matched and row.status_code == "draft"),
+            "analysis_error": "",
+            "linked_tasks": grouped.get("linked_tasks") or [],
+            "unreported_tasks": grouped.get("unreported_tasks") or [],
             "can_edit": employee is not None and row.user_id == user.user_id and row.employee_id == employee.id and row.org_id == employee.org_id}
 
 
@@ -76,7 +100,8 @@ async def list_reports(user, *, mine=False, page=1, page_size=20, **filters):
         employee = await identity(session, user, required=not view_all)
         total, rows = await repo.page(session, user, employee, view_all, page=page, page_size=page_size, **filters)
         labels = await repo.labels(session, rows)
-        return {"items": [dump(row, labels.get(row.id, {}), user, employee) for row in rows],
+        link_map = await repo.links_for_reports(session, [row.id for row in rows])
+        return {"items": [dump(row, labels.get(row.id, {}), user, employee, links=link_map.get(row.id)) for row in rows],
                 "total": total, "page": page, "page_size": page_size}
 
 
@@ -89,7 +114,10 @@ async def get_report(user, report_id):
         if row is None:
             raise AppException("日报不存在或无权查看", status_code=404)
         labels = await repo.labels(session, [row])
-        return dump(row, labels.get(row.id, {}), user, employee)
+        review = await repo.latest_review(session, row.id)
+        matched = review is not None and review.content_hash == content_hash(row.model_dump())
+        link_map = await repo.links_for_reports(session, [row.id]) if matched else {}
+        return dump(row, labels.get(row.id, {}), user, employee, review, link_map.get(row.id))
 
 
 async def save_report(user, report_id, body):
@@ -104,12 +132,9 @@ async def save_report(user, report_id, body):
                 raise AppException("日报不存在或不属于本人当前任职组织", status_code=404)
             if await repo.same_day(session, employee.id, body.report_date, report_id):
                 raise AppException("该日期已有日报，请修改已有记录", status_code=409)
-            if body.project_id is not None and not any(identity == body.project_id for identity, _ in await repo.employee_projects(session, employee)):
-                raise AppException("关联项目不存在或不属于本人组织", status_code=422)
-            if body.task_id is not None and not any(identity == body.task_id and project_id == body.project_id
-                    for identity, project_id, _ in await repo.employee_tasks(session, employee)):
-                raise AppException("只能关联所选项目中本人负责或参与的有效任务", status_code=422)
-            row = await repo.save(session, row, employee, user.user_id, body.model_dump())
+            values = body.model_dump()
+            values["status_code"] = "draft"
+            row = await repo.save(session, row, employee, user.user_id, values)
             labels = await repo.labels(session, [row])
             result = dump(row, labels.get(row.id, {}), user, employee)
             await session.commit()
@@ -118,3 +143,74 @@ async def save_report(user, report_id, body):
         if "uk_mini_daily_report_employee_id_report_date" in str(error.orig):
             raise AppException("该日期已有日报，请刷新后修改已有记录", status_code=409) from error
         raise
+
+
+async def complete_review(user, report: dict) -> ReportAnalysis:
+    async with get_session_context() as session:
+        employee = await identity(session, user)
+        projects, tasks = await repo.review_context(session, employee)
+    visible = {**report, "project_name": "", "task_name": ""}
+    prepared = [{
+        "id": str(task_id),
+        "project_name": project_name,
+        "task_name": task_name,
+        "status_code": status,
+        "priority_code": priority,
+        "planned_end_at": planned.isoformat() if planned else None,
+        "actual_hours": str(hours),
+    } for task_id, project_name, task_name, status, priority, planned, hours in tasks]
+    review_text, mentioned = await review_daily_report(user, visible, list(projects), prepared)
+    linked, unreported = match_tasks(prepared, mentioned, report.get("work_content"), report.get("next_plan"), report.get("blockers"))
+    return ReportAnalysis(review_text, linked, unreported)
+
+
+async def analyze_report(user, report_id, body):
+    saved = await save_report(user, report_id, body)
+    holder = SimpleNamespace(id=UUID(str(saved["id"])), org_id=UUID(str(saved["org_id"])))
+    try:
+        outcome = await complete_review(user, saved)
+    except AppException as error:
+        async with get_session_context() as session:
+            await repo.clear_task_links(session, holder.id, user.user_id)
+            await session.commit()
+        return {**saved, "review_text": "", "can_confirm": False, "analysis_error": error.message,
+                "linked_tasks": [], "unreported_tasks": []}
+    async with get_session_context() as session:
+        await repo.replace_task_links(session, holder, outcome.linked, outcome.unreported, user.user_id)
+        await repo.add_review(session, holder, content_hash(saved), outcome.review, user.user_id)
+        await session.commit()
+    return {**saved, "review_text": outcome.review, "can_confirm": True, "analysis_error": "",
+            "linked_tasks": _public_links(outcome.linked), "unreported_tasks": _public_links(outcome.unreported)}
+
+
+async def update_task_status(user, task_id, status_code):
+    """从日报直接改本人负责或参与的任务状态；不改日报正文，也不自动根据正文改状态。"""
+    authorize(user)
+    async with get_session_context() as session:
+        employee = await identity(session, user)
+        row = await repo.assigned_task(session, employee, task_id)
+        if row is None:
+            raise AppException("任务不存在或不是本人负责、参与的任务", status_code=404)
+        await task_repo.set_status(session, row, status_code, user.user_id)
+        await session.commit()
+        return {"id": str(row.id), "status_code": row.status_code}
+
+
+async def confirm_report(user, report_id):
+    authorize(user)
+    async with get_session_context() as session:
+        employee = await identity(session, user)
+        row = await repo.own_report(session, user.user_id, employee.id, report_id)
+        if row is None or row.org_id != employee.org_id:
+            raise AppException("日报不存在或不属于本人当前任职组织", status_code=404)
+        review = await repo.latest_review(session, row.id)
+        if review is None or review.content_hash != content_hash(row.model_dump()):
+            raise AppException("请先完成 AI 分析；若修改了内容，请重新分析后再提交", status_code=409)
+        row.status_code = "submitted"
+        row.updated_at, row.updated_by = utc_now(), user.user_id
+        session.add(row)
+        labels = await repo.labels(session, [row])
+        link_map = await repo.links_for_reports(session, [row.id])
+        result = dump(row, labels.get(row.id, {}), user, employee, review, link_map.get(row.id))
+        await session.commit()
+        return result

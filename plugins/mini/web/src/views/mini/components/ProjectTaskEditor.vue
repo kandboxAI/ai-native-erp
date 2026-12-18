@@ -47,14 +47,18 @@ const form = reactive<ProjectTaskInput>(defaults());
 const selectedProject = computed(() =>
   options.value.projects.find((item) => item.id === projectId.value),
 );
-const assignees = computed(() =>
+const roster = computed(() =>
   options.value.assignees.filter(
     (item) => item.org_id === selectedProject.value?.org_id,
   ),
 );
+const assignees = computed(() => {
+  const members = new Set(selectedProject.value?.member_employee_ids ?? []);
+  return roster.value.filter((item) => members.has(item.id));
+});
 const missingParticipants = computed(() =>
   form.participant_employee_ids.filter(
-    (identity) => !assignees.value.some((item) => item.id === identity),
+    (identity) => !roster.value.some((item) => item.id === identity),
   ),
 );
 const initialState = ref("");
@@ -276,7 +280,7 @@ async function save() {
             clearable
             filterable
             :disabled="!projectId"
-            placeholder="选择项目所属组织的人员名册成员"
+            placeholder="选择该项目的成员"
             ><el-option
               v-for="item in assignees"
               :key="item.id"
@@ -288,12 +292,15 @@ async function save() {
                 !assignees.some((item) => item.id === form.assignee_employee_id)
               "
               :value="form.assignee_employee_id"
-              label="人员已移除（可重新分配）"
+              :label="
+                roster.some((item) => item.id === form.assignee_employee_id)
+                  ? '不是项目成员（可重新分配）'
+                  : '人员已移除（可重新分配）'
+              "
               disabled
           /></el-select>
           <div class="field-hint">
-            来自经营中的内部员工 /
-            外包项目人员名册，仅限项目所属组织的在职人员；系统用户不会自动加入名册。
+            只能选择该项目的成员，且须为项目所属组织的在职人员。
           </div></el-form-item
         >
         <el-form-item label="参与者"
@@ -306,7 +313,7 @@ async function save() {
             :disabled="!projectId"
             placeholder="选择参与人员，可多选"
             ><el-option
-              v-for="item in assignees"
+              v-for="item in roster"
               :key="item.id"
               :label="`${item.full_name} · ${item.employee_no}${item.employment_status_code === 'active' ? '' : '（离职）'}`"
               :value="item.id"

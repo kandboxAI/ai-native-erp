@@ -66,6 +66,7 @@ def env(monkeypatch):
     monkeypatch.setattr(service, "get_session_context", context)
     monkeypatch.setattr(repo, "project", AsyncMock(return_value=project))
     monkeypatch.setattr(repo, "employees", AsyncMock(return_value=[]))
+    monkeypatch.setattr(repo, "member_ids_for_projects", AsyncMock(return_value={}))
     monkeypatch.setattr(repo, "tags_for_tasks", AsyncMock(return_value=[]))
     monkeypatch.setattr(repo, "participants_for_tasks", AsyncMock(return_value=[]))
     monkeypatch.setattr(repo, "task", AsyncMock(return_value=None))
@@ -91,6 +92,34 @@ def test_other_project_task_cannot_be_updated_or_deleted(env):
         with pytest.raises(AppException):
             run(action)
     assert repo.task.call_args.args == (env.session, env.org, env.project.id, task_id)
+    env.session.commit.assert_not_awaited()
+
+
+def test_employee_can_change_status_but_not_other_task_fields(env):
+    user = AuthenticatedUser(
+        auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test",
+        user_id=uuid4(), org_id=env.org, org_ids=[env.org], permissions=["mini:task:self"],
+        permission_scopes={"mini:task:self": "self"},
+    )
+    scope = BusinessScope(user)
+    row = ProjectTask(org_id=env.org, project_id=env.project.id, task_name="任务", status_code="todo")
+    repo.task.return_value = row
+    with pytest.raises(AppException) as error:
+        run(service.save_task(scope, env.project.id, row.id, ProjectTaskPatch(priority_code="high")))
+    assert error.value.status_code == 403 and row.status_code == "todo"
+    result = run(service.save_task(scope, env.project.id, row.id, ProjectTaskPatch(status_code="in_progress")))
+    assert result["status_code"] == "in_progress" and row.status_code == "in_progress"
+    env.session.commit.assert_awaited_once()
+
+
+def test_assignee_must_be_project_member(env, monkeypatch):
+    employee = uuid4()
+    repo.employees.return_value = [{"id": str(employee), "employment_status_code": "active", "full_name": "甲", "employee_no": "E1"}]
+    monkeypatch.setattr(repo, "is_project_member", AsyncMock(return_value=False))
+    with pytest.raises(AppException) as error:
+        run(service.save_task(env.scope, env.project.id, None,
+            ProjectTaskBody(task_name="任务", assignee_employee_id=employee)))
+    assert error.value.status_code == 422 and "成员" in error.value.message
     env.session.commit.assert_not_awaited()
 
 
@@ -153,6 +182,61 @@ def test_project_lookup_reuses_scope_and_selected_org():
     query = sql(session.exec.call_args.args[0])
     assert "deleted_at IS NULL" in query and "mini_project.org_id =" in query
     assert str(own) in query and str(other) in query
+
+
+def test_employee_task_list_does_not_evaluate_management_scope(env, monkeypatch):
+    user = AuthenticatedUser(
+        auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test",
+        user_id=uuid4(), org_id=env.org, org_ids=[env.org], permissions=["mini:task:self"],
+        permission_scopes={"mini:task:self": "self"},
+    )
+    env.project.project_name = "本人项目"
+    monkeypatch.setattr(repo, "page_tasks", AsyncMock(return_value=(0, [])))
+    monkeypatch.setattr(repo, "projects", AsyncMock(return_value=[env.project]))
+    monkeypatch.setattr(repo, "summary", AsyncMock(return_value={"total": 0, "done": 0, "estimated_hours": 0, "actual_hours": 0}))
+    monkeypatch.setattr(repo, "project_tags", AsyncMock(return_value=[]))
+    monkeypatch.setattr(repo, "organizations_for_projects", AsyncMock(return_value=[{"id": env.org, "org_name": "组织A"}]))
+    organizations = AsyncMock(side_effect=AppException("data scope is not configured for permission: mini:access", status_code=403))
+    monkeypatch.setattr(service.access_repository, "organizations", organizations)
+    result = run(service.list_tasks(BusinessScope(user), page=1, page_size=20))
+    assert result["total"] == 0
+    assert result["projects"][0]["org_name"] == "组织A"
+    organizations.assert_not_awaited()
+
+
+def test_employee_org_names_come_from_visible_projects_only():
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: [])))
+    org_id = uuid4()
+    run(repo.organizations_for_projects(session, [NS(org_id=org_id)]))
+    query = sql(session.exec.call_args.args[0])
+    assert "sys_org" in query and str(org_id) in query
+    assert "deleted_at IS NULL" in query and "is_active" in query
+    session.exec.reset_mock()
+    assert run(repo.organizations_for_projects(session, [])) == []
+    session.exec.assert_not_called()
+
+
+def test_employee_task_queries_only_member_projects():
+    user_id, org = uuid4(), uuid4()
+    user = AuthenticatedUser(
+        auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test",
+        user_id=user_id, org_id=org, org_ids=[org], permissions=["mini:task:self"],
+        permission_scopes={"mini:task:self": "self"},
+    )
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: [], one=lambda: 0)))
+    scope = BusinessScope(user)
+    run(repo.projects(session, scope))
+    project_sql = sql(session.exec.call_args.args[0])
+    assert "mini_project_employee" in project_sql and str(user_id) in project_sql
+    assert str(org) not in project_sql
+    session.exec.reset_mock()
+    run(repo.page_tasks(session, scope, None, page=1, page_size=20))
+    queries = [sql(call.args[0]) for call in session.exec.call_args_list]
+    assert queries
+    for query in queries:
+        assert "mini_project_employee" in query and str(user_id) in query
+        assert "mini_project_task.deleted_at IS NULL" in query
+        assert str(org) not in query
 
 
 def test_task_query_requires_same_parent_and_org():

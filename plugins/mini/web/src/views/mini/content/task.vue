@@ -8,6 +8,7 @@ import {
 } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import ActionButton from "@/components/ActionButton/index.vue";
+import { useUserStoreHook } from "@/store/modules/user";
 import BusinessTable from "../components/BusinessTable.vue";
 import ProjectTaskEditor from "../components/ProjectTaskEditor.vue";
 import TaskEditableCell from "../components/TaskEditableCell.vue";
@@ -21,6 +22,9 @@ import {
 
 const route = useRoute();
 const router = useRouter();
+const canManage = computed(() =>
+  useUserStoreHook().permissions.includes("mini:access"),
+);
 const { listTasks, deleteProjectTask, patchProjectTask } = useSampleApi();
 const createVisible = ref(false);
 const editVisible = ref(false);
@@ -223,7 +227,15 @@ function rosterName(row: ProjectTaskRow, identity: string) {
   );
 }
 function peopleOptions(row: ProjectTaskRow, multiple = false) {
-  const result = rowPeople(row).map((item) => ({
+  const roster = rowPeople(row);
+  const members = new Set(
+    data.value.projects.find((item) => item.id === row.project_id)
+      ?.member_employee_ids ?? [],
+  );
+  const source = multiple
+    ? roster
+    : roster.filter((item) => members.has(item.id));
+  const result = source.map((item) => ({
     value: item.id,
     label: item.full_name,
     detail: `${item.employee_no}${item.employment_status_code === "active" ? "" : " · 离职"}`,
@@ -233,13 +245,15 @@ function peopleOptions(row: ProjectTaskRow, multiple = false) {
     ? cellValue(row, "participant_employee_ids")
     : ([cellValue(row, "assignee_employee_id")].filter(Boolean) as string[]);
   for (const identity of identities) {
-    if (!result.some((item) => item.value === identity))
+    if (!result.some((item) => item.value === identity)) {
+      const known = roster.find((item) => item.id === identity);
       result.push({
         value: identity,
-        label: "人员已移除",
+        label: known && !multiple ? `${known.full_name}（不是项目成员）` : "人员已移除",
         detail: "",
         disabled: true,
       });
+    }
   }
   return result;
 }
@@ -365,7 +379,7 @@ function overdue(row: ProjectTaskRow) {
     new Date(row.planned_end_at).getTime() < Date.now()
   );
 }
-const columns: TableColumnList = [
+const columns = computed<TableColumnList>(() => [
   { prop: "org_name", minWidth: 140 },
   {
     prop: "project_name",
@@ -400,8 +414,10 @@ const columns: TableColumnList = [
     minWidth: 185,
     formatter: (row) => time(row.completed_at),
   },
-  { label: "操作", width: 125, slot: "actions" },
-];
+  ...(canManage.value
+    ? [{ label: "操作", width: 125, slot: "actions" }]
+    : []),
+]);
 </script>
 
 <template>
@@ -460,6 +476,7 @@ const columns: TableColumnList = [
     >
       <template #buttons
         ><ActionButton
+          v-if="canManage"
           intent="create"
           :disabled="loading || !!savingRows.size"
           @click="create"
@@ -472,7 +489,7 @@ const columns: TableColumnList = [
             v-model="filters.project_id"
             clearable
             filterable
-            placeholder="全部项目"
+            :placeholder="canManage ? '全部项目' : '我参与的项目'"
             class="filter-control"
             @change="filters.assignee_employee_id = ''"
             ><el-option
@@ -572,7 +589,7 @@ const columns: TableColumnList = [
           kind="person"
           :options="peopleOptions(row)"
           clearable
-          :disabled="loading"
+          :disabled="!canManage || loading"
           :busy="savingRows.has(row.id)"
           @change="
             saveField(row, 'assignee_employee_id', $event as string | null)
@@ -596,7 +613,7 @@ const columns: TableColumnList = [
           kind="people"
           :options="peopleOptions(row, true)"
           :limit="100"
-          :disabled="loading"
+          :disabled="!canManage || loading"
           :busy="savingRows.has(row.id)"
           @change="
             saveField(row, 'participant_employee_ids', $event as string[])
@@ -627,7 +644,7 @@ const columns: TableColumnList = [
           label="优先级"
           kind="choice"
           :options="priorityOptions"
-          :disabled="loading"
+          :disabled="!canManage || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'priority_code', $event as string)"
           ><span class="task-priority"
@@ -649,7 +666,7 @@ const columns: TableColumnList = [
           kind="tags"
           :options="data.tags.map((tag) => ({ value: tag, label: tag }))"
           :limit="20"
-          :disabled="loading"
+          :disabled="!canManage || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'tags', $event as string[])"
           ><span
@@ -676,7 +693,7 @@ const columns: TableColumnList = [
           label="计划开始时间"
           kind="datetime"
           clearable
-          :disabled="loading"
+          :disabled="!canManage || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'planned_start_at', $event as string | null)"
           ><span
@@ -691,7 +708,7 @@ const columns: TableColumnList = [
           label="计划完成时间"
           kind="datetime"
           clearable
-          :disabled="loading"
+          :disabled="!canManage || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'planned_end_at', $event as string | null)"
           ><span
@@ -705,7 +722,7 @@ const columns: TableColumnList = [
           :value="cellValue(row, 'estimated_hours')"
           label="预计工时"
           kind="hours"
-          :disabled="loading"
+          :disabled="!canManage || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'estimated_hours', $event as number)"
           ><span class="task-hours-value">{{
@@ -720,7 +737,7 @@ const columns: TableColumnList = [
           :value="cellValue(row, 'actual_hours')"
           label="实际工时"
           kind="hours"
-          :disabled="loading"
+          :disabled="!canManage || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'actual_hours', $event as number)"
           ><span class="task-hours-value">{{

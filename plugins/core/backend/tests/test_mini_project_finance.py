@@ -48,6 +48,7 @@ def env(monkeypatch):
     monkeypatch.setattr(scoped, "owner", AsyncMock(return_value=org))
     monkeypatch.setattr(scoped, "new_org", AsyncMock(return_value=org))
     monkeypatch.setattr(service, "get_session_context", context)
+    monkeypatch.setattr(service.repository, "project_member_map", AsyncMock(return_value={}))
     monkeypatch.setattr(deletion_service, "get_session_context", context)
     return NS(org=org, other=other, user=user, scope=scope, session=session)
 

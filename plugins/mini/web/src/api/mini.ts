@@ -98,7 +98,13 @@ export type ProjectTaskPatch = Partial<Pick<ProjectTaskInput,
   "planned_start_at" | "planned_end_at" | "estimated_hours" | "actual_hours" | "participant_employee_ids"
 >>;
 export type ProjectTaskOptions = {
-  projects: Array<{ id: string; project_name: string; org_id: string; org_name: string }>;
+  projects: Array<{
+    id: string;
+    project_name: string;
+    org_id: string;
+    org_name: string;
+    member_employee_ids?: string[];
+  }>;
   assignees: Array<{
     id: string;
     employee_no: string;
@@ -265,6 +271,8 @@ export type ProjectRow = {
   flex_form?: FlexValues;
   customer_name: string | null;
   status_code: string;
+  member_employee_ids?: string[];
+  member_names?: string[];
   can_view_financial: boolean;
   pipeline_amount?: number;
   labor_cost?: number;
@@ -642,6 +650,13 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     );
 
   const listProjects = () => get<ProjectRow[]>("/api/mini/projects");
+  const projectProgress = (id: string, question: string) =>
+    send<{
+      summary_text: string;
+      generated_at: string;
+      task_count: number;
+      report_count: number;
+    }>("post", `/api/mini/projects/${id}/progress-brief`, { question });
 
   const listProjectTasks = (projectId: string, query: ProjectTaskQuery) =>
     get<ProjectTaskPage>(`/api/mini/projects/${projectId}/tasks`, query);
@@ -670,6 +685,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     send<ProjectTaskRow>("patch", `/api/mini/projects/${projectId}/tasks/${taskId}`, changes);
 
   const saveProject = (data: {
+    member_employee_ids?: string[];
     create_knowledge_base?: boolean;
     knowledge_base_id?: string | null;
     is_knowledge_review_exempt?: boolean;
@@ -937,6 +953,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
       send<ProjectMessage[]>("post", "/api/knowledge/material-library/collaboration-events", { session_id, before }),
     saveProjectAnswer: (baseId: string, document_name: string, content: string) =>
       send("post", `/api/knowledge/bases/${baseId}/documents/manual`, { document_name, content }),
+    projectProgress,
     saveProject,
     getProject,
     createContract,
