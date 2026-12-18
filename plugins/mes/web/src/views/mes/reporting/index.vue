@@ -9,6 +9,7 @@ import {
 import ReportExecution from "../components/ReportExecution.vue";
 import { mesStatusType } from "../shared";
 defineOptions({ name: "MesManualReporting" });
+const props = defineProps<{ externalOnly?: boolean }>();
 const filters = reactive({ keyword: "", status_code: "" });
 const rows = ref<MesTask[]>([]),
   page = ref(1),
@@ -26,6 +27,7 @@ async function load() {
   try {
     const result = await getMesReportingTasks({
       ...filters,
+      external_only: props.externalOnly || undefined,
       page: page.value,
       page_size: size.value,
     });
@@ -55,8 +57,9 @@ onMounted(load);
 </script>
 <template>
   <div class="mes-page">
-    <h2>手动报工</h2>
-    <p>
+    <h2>{{ externalOnly ? "委外报工" : "手动报工" }}</h2>
+    <p v-if="externalOnly">先登记委外发出，收到货物后确认回厂，再按实际数量报工。已排程的工序按批次执行。</p>
+    <p v-else>
     仅可操作具备有效工艺资格且符合派工要求的任务。已开工的任务由开工人继续执行，有代操作权限的人员可协助处理。
     </p>
     <el-card shadow="never"

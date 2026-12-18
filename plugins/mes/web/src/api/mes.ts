@@ -156,6 +156,7 @@ export type MesTask = {
 };
 
 export type MesTaskDetail = MesTask & {
+  is_external: boolean;
   schedule_context?: {
     plan_id: string;
     plan_no: string;
@@ -270,7 +271,7 @@ export type MesReportBody = {
   attachment_ids: string[];
   idempotency_key: string;
 };
-export const getMesReportingTasks = (params: MesListParams = {}) =>
+export const getMesReportingTasks = (params: MesListParams & { external_only?: boolean } = {}) =>
   http.request<ApiResponse<MesPage<MesTask>>>(
     "get",
     "/api/mes/reporting/tasks",

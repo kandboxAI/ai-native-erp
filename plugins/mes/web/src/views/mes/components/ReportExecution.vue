@@ -444,7 +444,7 @@ onBeforeUnmount(() => {
             "
             @click="action('track-in')"
             >{{
-              detail.schedule_context?.execution_kind_code === "external"
+              detail.is_external
                 ? "登记委外发出"
                 : "开始生产"
             }}</el-button
@@ -463,14 +463,14 @@ onBeforeUnmount(() => {
               ['in_progress', 'paused'].includes(detail.status_code) &&
               detail.current_execution
             "
-            :disabled="busy"
+            :disabled="busy || detail.current_execution.segment_type_code === 'external_wait'"
             @click="action('track-out')"
             >结束本次执行</el-button
           >
         </div>
         <div
           v-if="
-            detail.schedule_context?.execution_kind_code === 'external' &&
+            detail.is_external &&
             detail.status_code === 'in_progress' &&
             detail.current_execution
           "

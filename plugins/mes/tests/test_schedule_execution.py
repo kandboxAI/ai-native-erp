@@ -183,7 +183,8 @@ def test_remaining_replan_preserves_actual_first_reports_and_quality(state):
     assert state.session.scalar(select(func.sum(MesProductionReport.good_quantity)))==2
 
 
-def test_outsource_actual_return_and_quality_cannot_be_replaced_by_forecast(state):
+@pytest.mark.parametrize("procurement", [False, True])
+def test_outsource_actual_return_and_quality_cannot_be_replaced_by_forecast(state, procurement):
     from app.modules.mes.archive_models import MesProcess
     from app.modules.mes.schedule_trial_schemas import TrialOperationRule,TrialInspection
     process=state.session.get(MesProcess,state.task.process_id)
@@ -195,11 +196,16 @@ def test_outsource_actual_return_and_quality_cannot_be_replaced_by_forecast(stat
         inspection=dict(process_id=qc,is_equipment_required=False,minutes_per_piece=1))]
     state.body.inspection=TrialInspection(mode_key="last_operation")
     apply(state)
+    original = state.actor
     for _ in range(2):
+        if procurement:
+            key = "mes:production_report:external"
+            state.actor = NS(**{**vars(original), "permissions": [key], "permission_scopes": {key: "organization"}})
         action(state,state.task,"track_in")
         with pytest.raises(AppException,match="尚未确认回厂"):report(state,state.task)
         with pytest.raises(AppException,match="尚未确认回厂"):action(state,state.task,"track_out")
         action(state,state.task,"change_execution_stage","external_return")
         report(state,state.task);action(state,state.task,"track_out")
+        state.actor = original
         inspect(state,state.task)
     assert state.work.status_code=="completed" and state.work.good_quantity==2

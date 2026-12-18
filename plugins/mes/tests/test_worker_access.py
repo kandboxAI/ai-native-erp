@@ -18,6 +18,8 @@ from app.modules.mes.repository import (
     MdParty, MdPerson, MesProductionPerson, MesPersonProcess, MesOperationProductionPhase,
     MesSchedulePlanOperation, MesSchedulePlan, MesSchedulePlanSegment, MesWorkOrderFirstArticle,
 )
+from app.modules.mes.archive_models import MesProcess
+from app.modules.mes.repository import MES_EXTERNAL_PERMISSION
 from app.modules.mes.schemas import ProductionActionBody, ProductionReportBody, ProductionTaskListQuery
 from app.modules.mes.service import service
 from test_reporting import user
@@ -45,7 +47,7 @@ def shop(monkeypatch):
     engine = create_engine("sqlite://")
     metadata = MetaData()
     # 仅复制查询所需的列类型，避免引入 PostgreSQL 默认值和无关外键。
-    for model in (MesWorkOrder, MesWorkOrderOperation, MesOperationExecution, MesProductionReport,
+    for model in (MesProcess, MesWorkOrder, MesWorkOrderOperation, MesOperationExecution, MesProductionReport,
                   MesExecutionEvent, SysUser, SysUserOrg, MdParty, MdPerson, MesProductionPerson,
                   MesPersonProcess, MesOperationProductionPhase, MesSchedulePlanOperation,
                   MesSchedulePlan, MesSchedulePlanSegment, MesWorkOrderFirstArticle):
@@ -242,3 +244,61 @@ def test_login_override_controls_worker_access(shop):
     assert count(session, worker) == 0
     person.login_user_id = alternate.user_id
     assert count(session, alternate) == 1 and count(session, worker) == 0
+
+
+@pytest.mark.parametrize("manage", [True, False])
+def test_external_only_unscheduled(shop, manage):
+    session, task, procurement, _ = shop
+    keys = [MES_EXTERNAL_PERMISSION] + ([MES_MANAGE_PERMISSION] if manage else [])
+    procurement = procurement.model_copy(update={
+        "permissions": keys, "permission_scopes": {k: "organization" for k in keys},
+    })
+    process = MesProcess(id=task.process_id, org_id=task.org_id, process_no="EXT", process_name="下料",
+                         execution_kind_code="external", processing_type_code="outsourced")
+    session.add(process)
+    session.db.commit()
+
+    def action(method, **options):
+        body = ProductionActionBody(version_no=task.version_no, **options)
+        return asyncio.run(method(task.id, body, procurement))
+
+    def report():
+        body = ProductionReportBody(version_no=task.version_no, good_quantity=10, idempotency_key=str(uuid4()))
+        return asyncio.run(service.report(task.id, body, procurement))
+
+    for field, invalid in (("org_id", uuid4()), ("processing_type_code", "internal"),
+                           ("execution_kind_code", "manual"), ("is_active", False)):
+        old = getattr(process, field)
+        setattr(process, field, invalid)
+        session.db.commit()
+        assert count(session, procurement) == 0
+        for method in (service.track_in, service.hold, service.release, service.track_out, service.change_execution_stage):
+            with pytest.raises(AppException) as denied:
+                action(method)
+            assert denied.value.status_code == 404
+        with pytest.raises(AppException) as denied:
+            report()
+        assert denied.value.status_code == 404
+        with pytest.raises(AppException):
+            asyncio.run(service.detail(task.id, procurement))
+        setattr(process, field, old)
+        session.db.commit()
+
+    procurement.permission_scopes[MES_EXTERNAL_PERMISSION] = "self"
+    assert count(session, procurement) == 0
+    procurement.permission_scopes[MES_EXTERNAL_PERMISSION] = "organization"
+    assert count(session, procurement) == 1
+    action(service.track_in)
+    current = asyncio.run(repository.current_execution(session, task.id))
+    assert current.segment_type_code == "external_wait" and current.production_person_id is None
+    with pytest.raises(AppException, match="尚未确认回厂"):
+        report()
+    with pytest.raises(AppException, match="尚未确认回厂"):
+        action(service.track_out, note="不能提前结束")
+    session.db.rollback()
+    action(service.change_execution_stage, execution_id=current.id, segment_type_code="external_return")
+    with pytest.raises(AppException):
+        action(service.change_execution_stage, execution_id=current.id, segment_type_code="external_return")
+    report()
+    action(service.track_out)
+    assert task.good_quantity == 10 and task.status_code == "pending"
