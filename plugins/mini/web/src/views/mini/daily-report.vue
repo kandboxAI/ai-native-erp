@@ -37,6 +37,14 @@ const sections = [
   { key: "next_plan", label: "明日计划" },
   { key: "blockers", label: "问题阻碍" },
 ] as const;
+function linkNames(row: DailyReportRow, field: "project_name" | "task_name") {
+  const values = (row.linked_tasks || [])
+    .map((item) => item[field])
+    .filter(Boolean);
+  const unique = field === "project_name" ? [...new Set(values)] : values;
+  if (unique.length) return unique.join("、");
+  return row[field] || "—";
+}
 function open(row?: DailyReportRow, view = false) {
   if (view) {
     selectedRow.value = row;
@@ -52,8 +60,25 @@ const columns: TableColumnList = [
   { prop: "report_date", label: "日期", width: 120 },
   { prop: "employee_name", label: "员工", width: 110 },
   { prop: "org_name", label: "所属组织", minWidth: 130 },
-  { prop: "project_name", label: "项目", minWidth: 140 },
-  { prop: "task_name", label: "任务", minWidth: 140 },
+  {
+    prop: "project_name",
+    label: "项目",
+    minWidth: 140,
+    formatter: (row: DailyReportRow) => linkNames(row, "project_name"),
+  },
+  {
+    prop: "task_name",
+    label: "任务",
+    minWidth: 180,
+    formatter: (row: DailyReportRow) => linkNames(row, "task_name"),
+  },
+  {
+    prop: "status_code",
+    label: "状态",
+    width: 90,
+    formatter: (row: DailyReportRow) =>
+      row.status_code === "submitted" ? "已提交" : "草稿",
+  },
   {
     prop: "work_content",
     label: "今日工作",
@@ -266,11 +291,11 @@ onMounted(async () => {
               >{{ selectedRow.employee_name }} ·
               {{ selectedRow.org_name }}</el-descriptions-item
             >
-            <el-descriptions-item label="关联项目">{{
-              selectedRow.project_name || "未关联"
+            <el-descriptions-item label="关联任务" :span="2">{{
+              linkNames(selectedRow, "task_name")
             }}</el-descriptions-item>
-            <el-descriptions-item label="关联任务">{{
-              selectedRow.task_name || "未关联"
+            <el-descriptions-item label="未报告任务" :span="2">{{
+              selectedRow.unreported_tasks?.map((item) => item.task_name).join("、") || "无"
             }}</el-descriptions-item>
             <el-descriptions-item label="最后修改">{{
               new Date(selectedRow.updated_at).toLocaleString("zh-CN")

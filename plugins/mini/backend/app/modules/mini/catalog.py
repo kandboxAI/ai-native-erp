@@ -15,9 +15,9 @@ MENUS = [
     MenuDef(key="MiniAttendance", name="考勤", menu_type_code="menu", parent_key="MiniWages", path="/mini/attendance", component="mini/attendance", permission_key="mini:access", icon="ri:calendar-check-line", sort_no=2, previous_parent_keys=("MiniRoot",)),
     MenuDef(key="MiniSalary", name="定薪", menu_type_code="menu", parent_key="MiniWages", path="/mini/salary", component="mini/salary", permission_key="mini:access", icon="ri:money-cny-circle-line", sort_no=1, previous_parent_keys=("MiniRoot",)),
     MenuDef(key="MiniPayroll", name="工资核算", menu_type_code="menu", parent_key="MiniWages", path="/mini/payroll", component="mini/payroll", permission_key="mini:access", icon="ri:file-list-3-line", sort_no=3, previous_parent_keys=("MiniRoot",), default_permissions_any=("mini:reimbursement:self",)),
-    MenuDef(key="MiniProjectManagement", name="项目管理", menu_type_code="directory", path="/mini/project-management", permission_key="mini:access", icon="ri:briefcase-line", sort_no=81, default_permissions_any=("mini:daily_report:self",), flex_form={"route": {"meta": {"permissions": ["mini:access", "mini:daily_report:self"]}}}),
+    MenuDef(key="MiniProjectManagement", name="项目管理", menu_type_code="directory", path="/mini/project-management", permission_key="mini:access", icon="ri:briefcase-line", sort_no=81, default_permissions_any=("mini:daily_report:self", "mini:task:self"), flex_form={"route": {"meta": {"permissions": ["mini:access", "mini:daily_report:self", "mini:task:self"]}}}),
     MenuDef(key="MiniProject", name="项目", menu_type_code="menu", parent_key="MiniProjectManagement", path="/mini/project", component="mini/project", permission_key="mini:access", icon="ri:briefcase-line", sort_no=1, previous_parent_keys=("MiniRoot", None), previous_sort_nos=(4, 6, 81), display_parent_from_catalog=True),
-    MenuDef(key="MiniTask", name="任务", menu_type_code="menu", parent_key="MiniProjectManagement", path="/mini/task", component="mini/task", permission_key="mini:access", icon="ri:task-line", sort_no=2),
+    MenuDef(key="MiniTask", name="任务", menu_type_code="menu", parent_key="MiniProjectManagement", path="/mini/task", component="mini/task", permission_key="mini:access", icon="ri:task-line", sort_no=2, default_permissions_any=("mini:task:self",), flex_form={"route": {"meta": {"permissions": ["mini:access", "mini:task:self"]}}}),
     MenuDef(key="MiniTaskCreate", name="新建任务", menu_type_code="menu", parent_key="MiniProjectManagement", path="/mini/task/create", component="mini/task-form", permission_key="mini:access", is_visible=False, sort_no=3, flex_form={"route": {"meta": {"activePath": "/mini/task", "permissions": ["mini:access"]}}}),
     MenuDef(key="MiniTaskEdit", name="编辑任务", menu_type_code="menu", parent_key="MiniProjectManagement", path="/mini/task/:project_id/:task_id/edit", component="mini/task-form", permission_key="mini:access", is_visible=False, sort_no=4, flex_form={"route": {"meta": {"activePath": "/mini/task", "permissions": ["mini:access"]}}}),
     MenuDef(key="MiniFunds", name="资金", menu_type_code="directory", parent_key="MiniRoot", path="/mini/funds", permission_key="mini:access", icon="ri:bank-card-line", sort_no=7),
@@ -32,5 +32,6 @@ MENUS = [
 ]
 MINIAPP_MENUS = [MiniappMenuDef(portal_code="standard", menu_key="mini_entry", menu_name="经营", path="/pages/mini/index", group_key="applications", group_name="业务应用")]
 PERMISSIONS.append(PermissionDef("mini:daily_report:self", "员工汇报本人日报", "mini"))
+PERMISSIONS.append(PermissionDef("mini:task:self", "员工查看本人参与项目的任务", "mini"))
 PERMISSIONS.append(PermissionDef("mini:project:finance:view", "查看项目费用与成本", "mini"))
 MINIAPP_MENU_PREVIOUS_NAMES = {"mini_entry": ("快盒",)}

@@ -20,7 +20,8 @@ from .employee_self_api import router as employee_self_router
 from . import project_task_service
 from .project_task_schemas import ProjectTaskBody, ProjectTaskPatch
 from . import daily_report_service
-from .daily_report_schemas import DailyReportBody
+from .daily_report_schemas import DailyReportBody, LinkedTaskStatusBody
+from . import project_progress_service
 
 router = APIRouter(prefix="/api/mini", tags=["经营"])
 router.include_router(employee_self_router)
@@ -28,6 +29,7 @@ _guard = [Depends(require_permissions(["mini:access"]))]
 _project_finance_guard = [Depends(require_permissions(["mini:access", "mini:project:finance:view"]))]
 _self_or_admin = [Depends(require_any_permissions(["mini:access", "mini:reimbursement:self"]))]
 _daily_guard = [Depends(require_any_permissions(["mini:access", "mini:daily_report:self"]))]
+_task_guard = [Depends(require_any_permissions(["mini:access", "mini:task:self"]))]
 
 
 @router.get("/daily-reports/options", dependencies=_daily_guard)
@@ -48,7 +50,7 @@ async def daily_reports(
 
 @router.post("/daily-reports", dependencies=_daily_guard)
 async def create_daily_report(body: DailyReportBody, user=Depends(get_current_user)):
-    return success_response(await daily_report_service.save_report(user, None, body))
+    return success_response(await daily_report_service.analyze_report(user, None, body))
 
 
 @router.get("/daily-reports/{report_id}", dependencies=_daily_guard)
@@ -58,7 +60,17 @@ async def get_daily_report(report_id: UUID, user=Depends(get_current_user)):
 
 @router.put("/daily-reports/{report_id}", dependencies=_daily_guard)
 async def update_daily_report(report_id: UUID, body: DailyReportBody, user=Depends(get_current_user)):
-    return success_response(await daily_report_service.save_report(user, report_id, body))
+    return success_response(await daily_report_service.analyze_report(user, report_id, body))
+
+
+@router.post("/daily-reports/{report_id}/confirm", dependencies=_daily_guard)
+async def confirm_daily_report(report_id: UUID, user=Depends(get_current_user)):
+    return success_response(await daily_report_service.confirm_report(user, report_id))
+
+
+@router.patch("/daily-reports/tasks/{task_id}", dependencies=_daily_guard)
+async def update_daily_report_task_status(task_id: UUID, body: LinkedTaskStatusBody, user=Depends(get_current_user)):
+    return success_response(await daily_report_service.update_task_status(user, task_id, body.status_code))
 
 
 async def business_user(
@@ -74,6 +86,24 @@ async def business_user(
 
 def _org(user):
     return user
+
+
+async def task_user(
+    user: AuthenticatedUser = Depends(get_current_user),
+    org_id: UUID | None = Query(default=None),
+):
+    if "mini:access" in user.permissions:
+        try:
+            scope = resolve_effective_data_scope(user, "mini:access")
+        except AppException:
+            scope = None
+        if scope in {"all", "organization", "department"}:
+            if org_id is not None:
+                ensure_org_access(user, org_id, "mini:access")
+            return service.BusinessScope(user, org_id)
+    if "mini:task:self" not in user.permissions:
+        raise AppException(message="无权查看任务", status_code=403)
+    return service.BusinessScope(user, None)
 
 
 async def mini_viewer(user: AuthenticatedUser = Depends(get_current_user)) -> MiniViewerProfile:
@@ -319,11 +349,16 @@ async def export_payroll(period_month: str, user: AuthenticatedUser = Depends(bu
     return success_response({"filename": f"payroll-{period_month}.csv", "content": await service.export_csv(_org(user), period_month)})
 
 
+class ProgressQuestion(BaseModel):
+    question: str | None = Field(default=None, max_length=200)
+
+
 class ProjectBody(OrganizationBody):
     project_name: str
     customer_name: str | None = None
     status_code: str = "active"
     pipeline_amount: float = 0
+    member_employee_ids: list[UUID] | None = None
     flex_form: dict | None = None
 
 
@@ -396,6 +431,11 @@ async def update_project(project_id: UUID, body: ProjectBody, user: Authenticate
     return success_response(await service.save_project(_org(user), user.user_id, project_id, payload))
 
 
+@router.post("/projects/{project_id}/progress-brief", dependencies=_guard)
+async def project_progress_brief(project_id: UUID, body: ProgressQuestion, user=Depends(business_user)):
+    return success_response(await project_progress_service.brief(user, project_id, body.question))
+
+
 @router.get("/projects/{project_id}", dependencies=_project_finance_guard)
 async def project_detail(project_id: UUID, user: AuthenticatedUser = Depends(business_user)):
     return success_response(await service.project_detail(_org(user), project_id))
@@ -406,7 +446,7 @@ async def create_contract(project_id: UUID, body: ContractBody, user: Authentica
     return success_response(await service.add_contract(_org(user), user.user_id, project_id, body.model_dump()))
 
 
-@router.get("/projects/{project_id}/tasks", dependencies=_guard)
+@router.get("/projects/{project_id}/tasks", dependencies=_task_guard)
 async def project_tasks(
     project_id: UUID, page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -414,7 +454,7 @@ async def project_tasks(
     status_code: str | None = Query(default=None, max_length=64),
     priority_code: str | None = Query(default=None, max_length=64),
     assignee_employee_id: UUID | None = None,
-    tag: str | None = Query(default=None, max_length=32), user=Depends(business_user),
+    tag: str | None = Query(default=None, max_length=32), user=Depends(task_user),
 ):
     return success_response(await project_task_service.list_tasks(
         user, project_id, page=page, page_size=page_size, keyword=keyword,
@@ -422,12 +462,12 @@ async def project_tasks(
         assignee_employee_id=assignee_employee_id, tag=tag))
 
 
-@router.get("/tasks/options", dependencies=_guard)
-async def task_options(project_id: UUID | None = None, user=Depends(business_user)):
+@router.get("/tasks/options", dependencies=_task_guard)
+async def task_options(project_id: UUID | None = None, user=Depends(task_user)):
     return success_response(await project_task_service.task_options(user, project_id))
 
 
-@router.get("/tasks", dependencies=_guard)
+@router.get("/tasks", dependencies=_task_guard)
 async def task_list(
     project_id: UUID | None = None, page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -435,7 +475,7 @@ async def task_list(
     status_code: str | None = Query(default=None, max_length=64),
     priority_code: str | None = Query(default=None, max_length=64),
     assignee_employee_id: UUID | None = None,
-    tag: str | None = Query(default=None, max_length=32), user=Depends(business_user),
+    tag: str | None = Query(default=None, max_length=32), user=Depends(task_user),
 ):
     return success_response(await project_task_service.list_tasks(
         user, project_id, page=page, page_size=page_size, keyword=keyword,
@@ -443,8 +483,8 @@ async def task_list(
         assignee_employee_id=assignee_employee_id, tag=tag))
 
 
-@router.get("/projects/{project_id}/tasks/{task_id}", dependencies=_guard)
-async def project_task_detail(project_id: UUID, task_id: UUID, user=Depends(business_user)):
+@router.get("/projects/{project_id}/tasks/{task_id}", dependencies=_task_guard)
+async def project_task_detail(project_id: UUID, task_id: UUID, user=Depends(task_user)):
     return success_response(await project_task_service.task_detail(user, project_id, task_id))
 
 
@@ -463,8 +503,8 @@ async def delete_project_task(project_id: UUID, task_id: UUID, user=Depends(busi
     return success_response(await project_task_service.delete_task(user, project_id, task_id))
 
 
-@router.patch("/projects/{project_id}/tasks/{task_id}", dependencies=_guard)
-async def patch_project_task(project_id: UUID, task_id: UUID, body: ProjectTaskPatch, user=Depends(business_user)):
+@router.patch("/projects/{project_id}/tasks/{task_id}", dependencies=_task_guard)
+async def patch_project_task(project_id: UUID, task_id: UUID, body: ProjectTaskPatch, user=Depends(task_user)):
     return success_response(await project_task_service.save_task(user, project_id, task_id, body))
 
 

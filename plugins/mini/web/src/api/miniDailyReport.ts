@@ -3,18 +3,30 @@ import { http } from "@/utils/http";
 type Envelope<T> = { code: number; message: string; data: T };
 export type DailyReportInput = {
   report_date: string;
-  project_id: string | null;
-  task_id: string | null;
   work_content: string;
   next_plan: string | null;
   blockers: string | null;
 };
+export type DailyReportTaskLink = {
+  id: string;
+  task_name: string;
+  project_name: string;
+  status_code: string;
+};
 export type DailyReportRow = DailyReportInput & {
   id: string;
+  status_code: "draft" | "submitted";
+  review_text: string;
+  can_confirm: boolean;
+  analysis_error: string;
   employee_name: string;
   org_name: string;
+  project_id?: string | null;
+  task_id?: string | null;
   project_name: string;
   task_name: string;
+  linked_tasks: DailyReportTaskLink[];
+  unreported_tasks: DailyReportTaskLink[];
   updated_at: string;
   can_edit: boolean;
 };
@@ -58,5 +70,16 @@ export const dailyReportApi = {
       id ? "put" : "post",
       `/api/mini/daily-reports${id ? `/${id}` : ""}`,
       { data },
+    ),
+  confirm: (id: string) =>
+    http.request<Envelope<DailyReportRow>>(
+      "post",
+      `/api/mini/daily-reports/${encodeURIComponent(id)}/confirm`,
+    ),
+  updateTaskStatus: (taskId: string, statusCode: string) =>
+    http.request<Envelope<{ id: string; status_code: string }>>(
+      "patch",
+      `/api/mini/daily-reports/tasks/${encodeURIComponent(taskId)}`,
+      { data: { status_code: statusCode } },
     ),
 };

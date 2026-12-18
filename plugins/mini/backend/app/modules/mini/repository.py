@@ -25,6 +25,7 @@ from .models import (
     SamplePaySetting,
     SamplePayroll,
     SamplePayslip,
+    ProjectMember,
     SampleProject,
     SampleProjectCost,
     SampleReceipt,
@@ -371,6 +372,60 @@ async def save_project(session, org_id: UUID, project_id: UUID | None, payload: 
     session.add(row)
     await session.flush()
     return row
+
+
+async def project_member_map(session, project_ids: list[UUID]) -> dict[str, dict]:
+    result = {str(project_id): {"member_employee_ids": [], "member_names": []} for project_id in project_ids}
+    if not project_ids:
+        return result
+    rows = (await session.exec(select(
+        ProjectMember.project_id, ProjectMember.employee_id, SampleEmployee.employee_no, MdPerson.full_name,
+    ).join(SampleEmployee, SampleEmployee.id == ProjectMember.employee_id).join(
+        MdPerson, MdPerson.party_id == SampleEmployee.party_id,
+    ).where(
+        ProjectMember.project_id.in_(project_ids), ProjectMember.deleted_at.is_(None),
+        SampleEmployee.deleted_at.is_(None), MdPerson.deleted_at.is_(None),
+    ).order_by(MdPerson.full_name, SampleEmployee.employee_no))).all()
+    for project_id, employee_id, _employee_no, full_name in rows:
+        bucket = result[str(project_id)]
+        bucket["member_employee_ids"].append(str(employee_id))
+        bucket["member_names"].append(full_name)
+    return result
+
+
+async def replace_project_members(session, project: SampleProject, employee_ids: list, user_id: UUID | None) -> bool:
+    wanted: list[UUID] = []
+    seen: set[UUID] = set()
+    for value in employee_ids:
+        identity = value if isinstance(value, UUID) else UUID(str(value))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        wanted.append(identity)
+    if wanted:
+        found = (await session.exec(select(SampleEmployee).where(
+            SampleEmployee.id.in_(wanted), SampleEmployee.org_id == project.org_id, SampleEmployee.deleted_at.is_(None),
+        ))).all()
+        if {row.id for row in found} != seen:
+            return False
+    current = (await session.exec(select(ProjectMember).where(
+        ProjectMember.project_id == project.id, ProjectMember.org_id == project.org_id, ProjectMember.deleted_at.is_(None),
+    ))).all()
+    now = utc_now()
+    current_ids = {row.employee_id for row in current}
+    for row in current:
+        if row.employee_id not in seen:
+            row.deleted_at = row.updated_at = now
+            row.deleted_by = row.updated_by = user_id
+            session.add(row)
+    for employee_id in wanted:
+        if employee_id not in current_ids:
+            session.add(ProjectMember(
+                org_id=project.org_id, project_id=project.id, employee_id=employee_id,
+                created_by=user_id, updated_by=user_id,
+            ))
+    await session.flush()
+    return True
 
 
 async def list_contracts(session, org_id: UUID, project_id: UUID | None = None) -> list[SampleContract]:

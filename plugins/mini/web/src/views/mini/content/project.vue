@@ -11,6 +11,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import {
   useSampleApi,
   type ProjectContract,
+  type EmployeeOption,
   type FlexField,
   type ProjectRow,
   flexDisplay,
@@ -22,8 +23,10 @@ const {
   createReceipt,
   createReceiptPlan,
   getProject,
+  listEmployees,
   listFlexFields,
   listProjects,
+  projectProgress,
   saveProject,
 } = useSampleApi();
 const flexFields = ref<FlexField[]>([]);
@@ -71,6 +74,36 @@ const router = useRouter();
 function openTasks(row: ProjectRow) {
   void router.push({ name: "MiniTask", query: { project_id: row.id } });
 }
+const progressVisible = ref(false);
+const progressLoading = ref(false);
+const progressProjectId = ref("");
+const progressQuestion = ref("请总结当前项目整体进展，并指出有卡点的任务。");
+const progressText = ref("");
+function openProgress(row: ProjectRow) {
+  progressProjectId.value = row.id;
+  progressQuestion.value = "请总结当前项目整体进展，并指出有卡点的任务。";
+  progressText.value = "";
+  progressVisible.value = true;
+}
+async function askProgress() {
+  if (progressLoading.value || !progressProjectId.value) return;
+  progressLoading.value = true;
+  try {
+    const response = await projectProgress(
+      progressProjectId.value,
+      progressQuestion.value.trim(),
+    );
+    if (response.code !== 0) {
+      ElMessage.error(response.message);
+      return;
+    }
+    progressText.value = response.data.summary_text;
+  } catch {
+    ElMessage.error("项目进展生成失败，请稍后重试");
+  } finally {
+    progressLoading.value = false;
+  }
+}
 const visible = ref(false);
 const ledger = ref(false);
 const detail = ref<
@@ -92,8 +125,14 @@ const form = reactive({
   customer_name: "",
   status_code: "active",
   pipeline_amount: 0,
+  member_employee_ids: [] as string[],
   flex_form: {} as Record<string, string | number | boolean | null>,
 });
+const memberOptions = ref<EmployeeOption[]>([]);
+const memberOptionsLoaded = ref(false);
+const memberChoices = computed(() =>
+  memberOptions.value.filter((item) => !form.org_id || item.org_id === form.org_id),
+);
 const contract = reactive({
   org_id: "",
   contract_no: "",
@@ -140,6 +179,20 @@ async function load() {
   }
 }
 
+async function loadMemberOptions() {
+  memberOptionsLoaded.value = false;
+  const [internal, outsourced] = await Promise.all([
+    listEmployees("internal"),
+    listEmployees("outsourced"),
+  ]);
+  if (internal.code !== 0 || outsourced.code !== 0) {
+    ElMessage.error(internal.code !== 0 ? internal.message : outsourced.message);
+    return;
+  }
+  memberOptions.value = [...internal.data, ...outsourced.data];
+  memberOptionsLoaded.value = true;
+}
+
 function openCreate() {
   canEditFinancial.value = canViewProjectFinance.value;
   Object.assign(form, {
@@ -149,9 +202,11 @@ function openCreate() {
     customer_name: "",
     status_code: "active",
     pipeline_amount: 0,
+    member_employee_ids: [],
     flex_form: {},
   });
   visible.value = true;
+  void loadMemberOptions();
 }
 
 function openEdit(row: ProjectRow) {
@@ -163,9 +218,11 @@ function openEdit(row: ProjectRow) {
     customer_name: row.customer_name || "",
     status_code: row.status_code,
     pipeline_amount: row.pipeline_amount ?? 0,
+    member_employee_ids: [...(row.member_employee_ids || [])],
     flex_form: { ...(row.flex_form || {}) },
   });
   visible.value = true;
+  void loadMemberOptions();
 }
 
 async function submitProject() {
@@ -178,6 +235,11 @@ async function submitProject() {
         ? form.pipeline_amount
         : undefined,
     customer_name: form.customer_name || null,
+    member_employee_ids: memberOptionsLoaded.value
+      ? form.member_employee_ids.filter((id) =>
+          memberChoices.value.some((item) => item.id === id),
+        )
+      : [...form.member_employee_ids],
     id: form.id || undefined,
     flex_form: form.flex_form,
   });
@@ -274,6 +336,12 @@ const financialColumns: TableColumnList = [
 const tableColumns0 = computed<TableColumnList>(() => [
   { prop: "project_name", label: "项目", minWidth: "140" },
   { prop: "customer_name", label: "客户", width: "140" },
+  {
+    label: "成员",
+    minWidth: "160",
+    showOverflowTooltip: true,
+    formatter: (row: ProjectRow) => (row.member_names || []).join("、"),
+  },
   { label: "状态", width: "90", slot: "cell0_2" },
   ...(canViewProjectFinance.value ? financialColumns : []),
   ...flexFields.value
@@ -292,7 +360,7 @@ const tableColumns0 = computed<TableColumnList>(() => [
   },
   {
     label: "操作",
-    width: canViewProjectFinance.value ? "250" : "160",
+    width: canViewProjectFinance.value ? "320" : "230",
     slot: "cell0_10",
   },
 ]);
@@ -338,6 +406,9 @@ const tableColumns2 = computed<TableColumnList>(() => [
         <el-button link type="primary" @click="openTasks(row as ProjectRow)"
           >任务管理</el-button
         >
+        <el-button link type="primary" @click="openProgress(row as ProjectRow)"
+          >项目进展</el-button
+        >
         <el-button link type="primary" @click="openEdit(row as ProjectRow)"
           >编辑</el-button
         >
@@ -355,6 +426,23 @@ const tableColumns2 = computed<TableColumnList>(() => [
       工资归集的企业成本 − 直接成本。美元不换算。
     </p>
 
+    <el-dialog v-model="progressVisible" title="项目进展" width="640px">
+      <el-input
+        v-model="progressQuestion"
+        type="textarea"
+        :rows="3"
+        maxlength="200"
+        show-word-limit
+        placeholder="想了解的进展"
+      />
+      <p v-if="progressText" class="progress-text">{{ progressText }}</p>
+      <template #footer>
+        <el-button @click="progressVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="progressLoading" @click="askProgress"
+          >生成进展</el-button
+        >
+      </template>
+    </el-dialog>
     <el-dialog v-model="visible" title="项目" width="520px">
       <el-form label-width="90px"
         ><OrganizationField v-model="form.org_id" :disabled="!!form.id" />
@@ -364,6 +452,19 @@ const tableColumns2 = computed<TableColumnList>(() => [
         <el-form-item label="客户"
           ><el-input v-model="form.customer_name"
         /></el-form-item>
+        <el-form-item label="成员"
+          ><el-select
+            v-model="form.member_employee_ids"
+            multiple
+            filterable
+            clearable
+            placeholder="选择项目成员"
+            ><el-option
+              v-for="item in memberChoices"
+              :key="item.id"
+              :label="`${item.full_name}（${item.employee_no}）`"
+              :value="item.id" /></el-select
+        ></el-form-item>
         <el-form-item label="状态"
           ><el-select v-model="form.status_code"
             ><el-option
@@ -591,3 +692,10 @@ const tableColumns2 = computed<TableColumnList>(() => [
     </el-dialog>
   </section>
 </template>
+<style scoped>
+.progress-text {
+  margin-top: 16px;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+</style>

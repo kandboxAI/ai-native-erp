@@ -314,6 +314,44 @@ class SampleProject(SQLModel, table=True):
     flex_form: dict[str, Any] = flex_form_field()
 
 
+class ProjectMember(SQLModel, table=True):
+    """项目成员：一个项目与一名人员名册成员的有效关系。"""
+
+    __tablename__ = "mini_project_member"
+    __table_args__ = (
+        Index(
+            "uk_mini_project_member_project_id_employee_id",
+            "project_id",
+            "employee_id",
+            unique=True,
+            postgresql_where=text("deleted_at is null"),
+        ),
+        {"comment": "项目成员：一行为一个项目的一名成员；员工在任务页只能看到自己所属的项目。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    project_id: UUID = Field(
+        foreign_key="mini_project.id",
+        nullable=False,
+        ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "所属项目；引用 mini_project.id；组织与项目一致"},
+    )
+    employee_id: UUID = Field(
+        foreign_key="mini_employee.id",
+        nullable=False,
+        ondelete="RESTRICT",
+        index=True,
+        sa_column_kwargs={"comment": "项目成员；引用 mini_employee.id；须与项目同属一个组织；敏感：个人"},
+    )
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
 class ProjectTask(SQLModel, table=True):
     """项目任务：项目内一个可独立分配和跟踪的工作项。"""
 
@@ -332,7 +370,7 @@ class ProjectTask(SQLModel, table=True):
     description: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "任务说明与验收要求；敏感：内部自由文本，不默认提供给 AI"})
     status_code: str = Field(default="todo", max_length=64, nullable=False, sa_column_kwargs={"comment": "任务状态；字典 mini_project_task_status"})
     priority_code: str = Field(default="normal", max_length=64, nullable=False, sa_column_kwargs={"comment": "优先级；字典 mini_project_task_priority"})
-    assignee_employee_id: UUID | None = Field(default=None, foreign_key="mini_employee.id", ondelete="RESTRICT", index=True, sa_column_kwargs={"comment": "负责人；引用 mini_employee.id；仅选项目所属组织人员；敏感：个人"})
+    assignee_employee_id: UUID | None = Field(default=None, foreign_key="mini_employee.id", ondelete="RESTRICT", index=True, sa_column_kwargs={"comment": "负责人；引用 mini_employee.id；须为该项目成员，且为项目所属组织的在职人员；敏感：个人"})
     planned_start_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "计划开始时间；带时区"})
     planned_end_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "计划完成时间；不得早于计划开始时间；带时区"})
     estimated_hours: Decimal = Field(default=Decimal("0"), sa_type=Numeric(10, 2), nullable=False, sa_column_kwargs={"server_default": text("0"), "comment": "预计工时；小时，非负，精确到 0.01 小时"})
@@ -388,7 +426,7 @@ class ProjectTaskParticipant(SQLModel, table=True):
 
 
 class DailyReport(SQLModel, table=True):
-    """员工日报：一名员工一天一份直接汇报，可关联一个项目和任务。"""
+    """员工日报：一名员工一天一份直接汇报；任务关联由分析写入关系表。"""
 
     __tablename__ = "mini_daily_report"
     __table_args__ = (
@@ -396,18 +434,113 @@ class DailyReport(SQLModel, table=True):
         Index("idx_mini_daily_report_org_id_report_date", "org_id", "report_date"),
         Index("idx_mini_daily_report_user_id_report_date", "user_id", "report_date"),
         CheckConstraint("task_id IS NULL OR project_id IS NOT NULL", name="task_requires_project"),
-        {"comment": "员工日报：一行为一名员工某日的工作汇报；每天一份，可补报和修改本人内容，无审批，不自动累计任务工时。"},
+        {"comment": "员工日报：一行为一名员工某日的工作汇报；每天一份。保存时先做 AI 评审，本人确认后才提交；不自动改任务状态，也不累计工时。"},
     )
     id: UUID = id_field()
     org_id: UUID = org_field(index=False, ondelete="RESTRICT")
     employee_id: UUID = Field(foreign_key="mini_employee.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "汇报员工；引用 mini_employee.id；由当前账号有效绑定确定；敏感：个人"})
     user_id: UUID = Field(foreign_key="sys_user.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "汇报租户用户；引用 sys_user.id；仅该账号且当前绑定同一员工时可修改；敏感：个人"})
     report_date: date = Field(nullable=False, sa_column_kwargs={"comment": "日报所属日期；按本地业务日期填写，不允许未来日期"})
-    project_id: UUID | None = Field(default=None, foreign_key="mini_project.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "关联项目；引用 mini_project.id；可空，须与员工同组织"})
+    status_code: str = Field(default="draft", max_length=64, nullable=False, sa_column_kwargs={"server_default": text("'submitted'"), "comment": "状态；字典 mini_daily_report_status。升级前已有日报视为已提交；新保存为草稿，确认后变为已提交"})
+    project_id: UUID | None = Field(default=None, foreign_key="mini_project.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "关联项目；引用 mini_project.id；可空，须是本人负责任务或参与任务所在的项目"})
     task_id: UUID | None = Field(default=None, foreign_key="mini_project_task.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "关联任务；引用 mini_project_task.id；可空，须属于关联项目且本人为负责人或参与者"})
     work_content: str = Field(sa_type=Text, nullable=False, sa_column_kwargs={"comment": "今日工作内容；必填；敏感：内部自由文本，不默认提供给 AI"})
     next_plan: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "明日工作计划；敏感：内部自由文本，不默认提供给 AI"})
     blockers: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "问题阻碍与需协调事项；敏感：内部自由文本，不默认提供给 AI"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class DailyReportReview(SQLModel, table=True):
+    """日报 AI 评审：针对当时正文的一次意见，正文变化后不能用来确认提交。"""
+
+    __tablename__ = "mini_daily_report_review"
+    __table_args__ = (
+        Index("idx_mini_daily_report_review_report_id", "report_id"),
+        {"comment": "日报 AI 评审：一行为某次日报正文的评审意见；只供本人阅读后确认，不回写任务。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    report_id: UUID = Field(foreign_key="mini_daily_report.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属日报；引用 mini_daily_report.id；组织与日报一致"})
+    content_hash: str = Field(max_length=64, nullable=False, sa_column_kwargs={"comment": "被评审正文的 SHA256；日期、项目、任务和三段正文任一变化即失效"})
+    review_text: str = Field(sa_type=Text, nullable=False, sa_column_kwargs={"comment": "给汇报人阅读的评审意见；敏感：内部自由文本，不默认提供给 AI"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class DailyReportTask(SQLModel, table=True):
+    """日报与任务的分析关联：一份日报可对应多条任务，一条任务也可出现在多份日报中。"""
+
+    __tablename__ = "mini_daily_report_task"
+    __table_args__ = (
+        Index("uk_mini_daily_report_task_report_id_task_id", "report_id", "task_id", unique=True, postgresql_where=text("deleted_at is null")),
+        Index("idx_mini_daily_report_task_task_id", "task_id"),
+        {"comment": "日报任务关联：一行为某份日报分析后关联或判定未报告的一条任务；重新分析后替换。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    report_id: UUID = Field(foreign_key="mini_daily_report.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属日报；引用 mini_daily_report.id；组织与日报一致"})
+    task_id: UUID = Field(foreign_key="mini_project_task.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "关联任务；引用 mini_project_task.id；须是汇报人负责任务或参与任务"})
+    relation_code: str = Field(max_length=64, nullable=False, sa_column_kwargs={"comment": "关联方式；字典 mini_daily_report_task_relation。linked 表示正文已写到，unreported 表示未开始或进行中但未写到"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectProgressBrief(SQLModel, table=True):
+    """项目进展归纳：一次可重建的回答，不是任务进度事实。"""
+
+    __tablename__ = "mini_project_progress_brief"
+    __table_args__ = (
+        Index("idx_mini_project_progress_brief_project_id_generated_at", "project_id", "generated_at"),
+        {"comment": "项目进展归纳：一行为一次按任务和已提交日报生成的说明；任务或日报更新后重新生成，不回写任务。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    project_id: UUID = Field(foreign_key="mini_project.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属项目；引用 mini_project.id；组织与项目一致"})
+    question_text: str = Field(max_length=200, nullable=False, sa_column_kwargs={"comment": "提问原文；只影响归纳口径，不扩大可读取的数据；敏感：内部自由文本，不默认提供给 AI"})
+    summary_text: str = Field(sa_type=Text, nullable=False, sa_column_kwargs={"comment": "给项目管理人员阅读的进展说明；敏感：内部自由文本，不默认提供给 AI"})
+    generated_at: datetime = Field(sa_type=DateTime(timezone=True), nullable=False, sa_column_kwargs={"comment": "本次归纳生成时间；带时区。此后任务或日报有变化则本条过期"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectProgressSource(SQLModel, table=True):
+    """项目进展依据：一条归纳引用的一个任务或一份已提交日报。"""
+
+    __tablename__ = "mini_project_progress_source"
+    __table_args__ = (
+        Index("idx_mini_project_progress_source_brief_id", "brief_id"),
+        CheckConstraint(
+            "(task_id IS NOT NULL AND report_id IS NULL) OR (task_id IS NULL AND report_id IS NOT NULL)",
+            name="one_target",
+        ),
+        {"comment": "项目进展依据：一行为某次归纳使用的一个任务或一份已提交日报；两者只填其一。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    brief_id: UUID = Field(foreign_key="mini_project_progress_brief.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属进展归纳；引用 mini_project_progress_brief.id"})
+    task_id: UUID | None = Field(default=None, foreign_key="mini_project_task.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "依据任务；引用 mini_project_task.id；与日报依据互斥"})
+    report_id: UUID | None = Field(default=None, foreign_key="mini_daily_report.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "依据日报；引用 mini_daily_report.id；只引用已提交日报，与任务依据互斥"})
     created_at: datetime = created_at_field()
     created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
     updated_at: datetime = updated_at_field()

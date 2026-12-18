@@ -29,15 +29,20 @@ def dump_task(row, tags, people, projects=(), participant_ids=()):
 
 async def _options(session, scope, project_id=None):
     projects = await repo.projects(session, scope)
-    orgs = await access_repository.organizations(session, scope.user, scope.selected_org_id)
+    if repo.manages_projects(scope.user):
+        orgs = await access_repository.organizations(session, scope.user, scope.selected_org_id)
+    else:
+        orgs = await repo.organizations_for_projects(session, projects)
     org_names = {row["id"]: row["org_name"] for row in orgs}
     org_ids = {row.org_id for row in projects}
     people = []
     for org_id in sorted(org_ids, key=str):
         people.extend({**person, "org_id": str(org_id), "org_name": org_names.get(org_id, "")}
                       for person in await repo.employees(session, org_id))
+    members = await repo.member_ids_for_projects(session, projects)
     return {"projects": [{"id": str(row.id), "project_name": row.project_name,
-                          "org_id": str(row.org_id), "org_name": org_names.get(row.org_id, "")} for row in projects],
+                          "org_id": str(row.org_id), "org_name": org_names.get(row.org_id, ""),
+                          "member_employee_ids": members.get(row.id, [])} for row in projects],
             "assignees": people, "tags": await repo.project_tags(session, scope, project_id),
             "statuses": task_choices("mini_project_task_status"),
             "priorities": task_choices("mini_project_task_priority")}
@@ -84,6 +89,9 @@ async def task_detail(scope, project_id, task_id):
 
 
 async def save_task(scope, project_id, task_id, body: ProjectTaskBody | ProjectTaskPatch):
+    if not repo.manages_projects(scope.user) and (
+            not isinstance(body, ProjectTaskPatch) or body.model_fields_set != {"status_code"}):
+        raise AppException(message="只能修改任务状态", status_code=403)
     async with get_session_context() as session:
         project = await require_project(session, scope, project_id, lock=True)
         row = await repo.task(session, project.org_id, project.id, task_id) if task_id else None
@@ -109,6 +117,8 @@ async def save_task(scope, project_id, task_id, body: ProjectTaskBody | ProjectT
         if body.assignee_employee_id and (row is None or row.assignee_employee_id != body.assignee_employee_id):
             if not any(item["id"] == str(body.assignee_employee_id) and item["employment_status_code"] == "active" for item in people):
                 raise AppException(message="负责人必须是项目所属组织的在职人员", status_code=422)
+            if not await repo.is_project_member(session, project, body.assignee_employee_id):
+                raise AppException(message="负责人必须是该项目的成员", status_code=422)
         active_people = {item["id"] for item in people if item["employment_status_code"] == "active"}
         if any(str(identity) not in active_people for identity in set(participant_ids) - previous_ids):
             raise AppException(message="参与者必须是项目所属组织的在职人员", status_code=422)

@@ -15,8 +15,9 @@ from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import AppException
 from app.modules.mini import daily_report_repository as repo, daily_report_service as service
 from app.modules.mini.catalog import MENUS
-from app.modules.mini.models import DailyReport
-from app.modules.mini.daily_report_schemas import DailyReportBody
+from app.modules.mini.models import DailyReport, DailyReportReview, ProjectTask
+from app.modules.mini.daily_report_schemas import DailyReportBody, LinkedTaskStatusBody
+from app.modules.mini.progress_ai import content_hash, match_tasks, parse_review
 
 
 def run(coro):
@@ -50,6 +51,10 @@ def env(monkeypatch):
     monkeypatch.setattr(repo, "employee_projects", AsyncMock(return_value=[]))
     monkeypatch.setattr(repo, "employee_tasks", AsyncMock(return_value=[]))
     monkeypatch.setattr(repo, "labels", AsyncMock(return_value={}))
+    monkeypatch.setattr(repo, "latest_review", AsyncMock(return_value=None))
+    monkeypatch.setattr(repo, "links_for_reports", AsyncMock(return_value={}))
+    monkeypatch.setattr(repo, "replace_task_links", AsyncMock())
+    monkeypatch.setattr(repo, "clear_task_links", AsyncMock())
     return NS(user=user, employee=employee, session=session, body=DailyReportBody(report_date=date(2026, 1, 1), work_content="完成需求分析"))
 
 
@@ -161,15 +166,111 @@ def test_future_date_and_invalid_range_rejected(env):
         run(service.list_reports(env.user, start_date=date(2026, 2, 1), end_date=date(2026, 1, 1)))
 
 
-def test_project_and_task_must_belong_to_employee_and_project(env):
-    project, task = uuid4(), uuid4()
-    body = env.body.model_copy(update={"project_id": project, "task_id": task})
-    with pytest.raises(AppException): run(service.save_report(env.user, None, body))
-    repo.employee_projects.return_value = [(project, "项目")]
-    repo.employee_tasks.return_value = [(task, uuid4(), "其他项目的任务")]
-    with pytest.raises(AppException): run(service.save_report(env.user, None, body))
-    repo.employee_tasks.return_value = [(task, project, "任务")]
-    assert run(service.save_report(env.user, None, body))["task_id"] == str(task)
+def sql_text(query):
+    return str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+
+def test_linked_task_status_only_accepts_known_status():
+    assert LinkedTaskStatusBody(status_code="done").status_code == "done"
+    with pytest.raises(ValidationError):
+        LinkedTaskStatusBody(status_code="archived")
+    with pytest.raises(ValidationError):
+        LinkedTaskStatusBody(status_code="done", task_name="登录接口")
+
+
+def test_report_task_status_requires_owner_or_participant():
+    session = NS(exec=AsyncMock(return_value=NS(first=lambda: None)))
+    run(repo.assigned_task(session, NS(id=uuid4(), org_id=uuid4()), uuid4()))
+    compiled = sql_text(session.exec.call_args.args[0])
+    assert "assignee_employee_id" in compiled and "mini_project_task_participant" in compiled
+    assert "mini_project_member" not in compiled and "FOR UPDATE" in compiled
+
+
+def test_report_status_change_records_completion_and_reopen(env, monkeypatch):
+    row = ProjectTask(org_id=env.employee.org_id, project_id=uuid4(), task_name="登录接口", status_code="in_progress")
+    monkeypatch.setattr(repo, "assigned_task", AsyncMock(return_value=row))
+    result = run(service.update_task_status(env.user, row.id, "done"))
+    assert result == {"id": str(row.id), "status_code": "done"}
+    assert row.completed_at is not None and row.updated_by == env.user.user_id
+    run(service.update_task_status(env.user, row.id, "in_progress"))
+    assert row.status_code == "in_progress" and row.completed_at is None
+    assert env.session.commit.await_count == 2
+
+
+def test_report_status_change_rejects_unrelated_task(env, monkeypatch):
+    monkeypatch.setattr(repo, "assigned_task", AsyncMock(return_value=None))
+    with pytest.raises(AppException) as error:
+        run(service.update_task_status(env.user, uuid4(), "done"))
+    assert error.value.status_code == 404
+    env.session.commit.assert_not_awaited()
+
+
+def test_manager_cannot_change_task_status_from_report_without_self_binding(env, monkeypatch):
+    env.user.permissions = ["mini:access"]
+    env.user.permission_scopes = {"mini:access": "organization"}
+    assigned = AsyncMock()
+    monkeypatch.setattr(repo, "assigned_task", assigned)
+    with pytest.raises(AppException) as error:
+        run(service.update_task_status(env.user, uuid4(), "done"))
+    assert error.value.status_code == 403
+    assigned.assert_not_awaited()
+
+
+def test_report_projects_follow_task_owner_or_participant():
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: [])))
+    employee = NS(id=uuid4(), org_id=uuid4())
+    run(repo.employee_projects(session, employee))
+    compiled = sql_text(session.exec.call_args.args[0])
+    assert "assignee_employee_id" in compiled and "mini_project_task_participant" in compiled
+    assert "mini_project_member" not in compiled
+
+
+def test_project_progress_reports_require_task_role():
+    task = NS(id=uuid4())
+    session = NS(exec=AsyncMock(side_effect=[NS(all=lambda: [task]), NS(all=lambda: [])]))
+    run(repo.project_evidence(session, NS(id=uuid4(), org_id=uuid4()), since=date(2026, 1, 1)))
+    compiled = sql_text(session.exec.call_args_list[1].args[0])
+    assert "assignee_employee_id" in compiled and "mini_project_task_participant" in compiled
+    assert "mini_project_member" not in compiled
+
+
+def test_analysis_matches_written_tasks_and_leaves_open_tasks_unreported(env, monkeypatch):
+    task_id, quiet_id, done_id = uuid4(), uuid4(), uuid4()
+    rows = [
+        (task_id, "甲项目", "登录接口", "in_progress", "normal", None, 0),
+        (quiet_id, "甲项目", "支付对账", "in_progress", "normal", None, 0),
+        (done_id, "甲项目", "已完成需求", "done", "normal", None, 0),
+    ]
+    monkeypatch.setattr(repo, "review_context", AsyncMock(return_value=([], rows)))
+
+    async def fake_review(_user, report, projects, tasks):
+        assert report["project_name"] == "" and report["task_name"] == ""
+        assert [item["id"] for item in tasks] == [str(task_id), str(quiet_id), str(done_id)]
+        return "请核对计划", [str(task_id)]
+
+    monkeypatch.setattr(service, "review_daily_report", fake_review)
+    outcome = run(service.complete_review(env.user, {
+        "work_content": "<p>推进中</p>", "next_plan": "登录接口预计周五完成", "blockers": "",
+    }))
+    assert outcome.review == "请核对计划"
+    assert [item["id"] for item in outcome.linked] == [str(task_id)]
+    assert [item["task_name"] for item in outcome.unreported] == ["支付对账"]
+
+
+def test_plan_mention_counts_as_reported_and_closed_tasks_stay_out():
+    running, planned, finished, waiting = uuid4(), uuid4(), uuid4(), uuid4()
+    candidates = [
+        {"id": running, "task_name": "支付对账", "project_name": "甲", "status_code": "in_progress"},
+        {"id": planned, "task_name": "登录接口", "project_name": "甲", "status_code": "in_progress"},
+        {"id": finished, "task_name": "已完成需求", "project_name": "甲", "status_code": "done"},
+        {"id": waiting, "task_name": "待开始事项", "project_name": "甲", "status_code": "todo"},
+    ]
+    linked, unreported = match_tasks(candidates, [], "今天没有写任务名", "登录接口预计12月20日完成", "")
+    assert [item["id"] for item in linked] == [planned]
+    assert [item["id"] for item in unreported] == [running, waiting]
+    linked, unreported = match_tasks(candidates, [str(finished), str(uuid4())], "", "", "")
+    assert [item["id"] for item in linked] == [finished]
+    assert [item["id"] for item in unreported] == [running, planned, waiting]
 
 
 def test_self_scope_is_not_widened_and_manager_scope_filters_org(env):
@@ -242,3 +343,46 @@ def test_detail_repository_applies_scope_and_soft_delete(env):
     assert env.user.user_id in compiled.params.values()
     assert env.employee.id in compiled.params.values()
     assert "deleted_at IS NULL" in str(compiled)
+
+
+def test_content_hash_changes_with_report_text():
+    base = {"report_date": "2026-01-01", "work_content": "<p>甲</p>", "next_plan": None,
+            "blockers": None, "project_id": None, "task_id": None}
+    assert content_hash(base) != content_hash({**base, "work_content": "<p>乙</p>"})
+    assert parse_review('```json\n{"review":"请补充阻碍对应的任务"}\n```') == "请补充阻碍对应的任务"
+
+
+def test_analyze_keeps_draft_when_model_fails(env, monkeypatch):
+    monkeypatch.setattr(service, "complete_review", AsyncMock(side_effect=AppException("AI 分析暂不可用，请稍后重试", 502)))
+    result = run(service.analyze_report(env.user, None, env.body))
+    assert result["status_code"] == "draft" and result["can_confirm"] is False
+    assert result["linked_tasks"] == [] and result["unreported_tasks"] == []
+    assert "暂不可用" in result["analysis_error"]
+    repo.clear_task_links.assert_awaited()
+    env.session.commit.assert_awaited()
+
+
+def test_analyze_stores_review_without_submitting(env, monkeypatch):
+    task_id = uuid4()
+    outcome = service.ReportAnalysis("请核对任务状态", [{"id": task_id, "task_name": "登录接口", "project_name": "甲", "status_code": "in_progress"}], [])
+    monkeypatch.setattr(service, "complete_review", AsyncMock(return_value=outcome))
+    result = run(service.analyze_report(env.user, None, env.body))
+    review = next(call.args[0] for call in env.session.add.call_args_list if isinstance(call.args[0], DailyReportReview))
+    assert result["can_confirm"] is True and result["status_code"] == "draft"
+    assert result["linked_tasks"][0]["task_name"] == "登录接口"
+    assert review.review_text == "请核对任务状态" and review.content_hash == content_hash(result)
+    repo.replace_task_links.assert_awaited()
+
+
+def test_confirm_requires_matching_review_then_submits(env):
+    row = DailyReport(employee_id=env.employee.id, org_id=env.employee.org_id, user_id=env.user.user_id,
+                      report_date=env.body.report_date, work_content="完成需求分析", status_code="draft")
+    repo.own_report.return_value = row
+    repo.latest_review.return_value = NS(content_hash="0" * 64, review_text="旧意见")
+    with pytest.raises(AppException) as error:
+        run(service.confirm_report(env.user, row.id))
+    assert error.value.status_code == 409 and row.status_code == "draft"
+    repo.latest_review.return_value = NS(content_hash=content_hash(row.model_dump()), review_text="可以提交")
+    result = run(service.confirm_report(env.user, row.id))
+    assert row.status_code == "submitted" and result["can_confirm"] is False
+    assert result["review_text"] == "可以提交"
