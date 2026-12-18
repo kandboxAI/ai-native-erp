@@ -8,6 +8,7 @@ import {
   productionTaskStatusLabel,
   releaseProductionTask,
   submitProductionReport,
+  confirmExternalReturn,
   trackInProductionTask,
   trackOutProductionTask,
   type ProductionTaskDetail,
@@ -50,14 +51,15 @@ const canTrackIn = computed(() =>
   Boolean(parentAllowsExecution.value && row.value && ["pending", "dispatched"].includes(row.value.status_code)),
 );
 const parentAllowsExecution = computed(() => !row.value?.work_order_status_code || ["released", "in_progress"].includes(row.value.work_order_status_code));
-const canReport = computed(() =>
+const awaitingReturn = computed(() => row.value?.current_execution?.segment_type_code === "external_wait");
+const canReport = computed(() => !awaitingReturn.value &&
   Boolean(parentAllowsExecution.value && row.value && row.value.status_code === "in_progress"),
 );
 const canHold = computed(() =>
   Boolean(parentAllowsExecution.value && row.value && ["in_progress", "dispatched"].includes(row.value.status_code)),
 );
 const canRelease = computed(() => parentAllowsExecution.value && row.value?.status_code === "paused");
-const canTrackOut = computed(() =>
+const canTrackOut = computed(() => !awaitingReturn.value &&
   Boolean(parentAllowsExecution.value && row.value && ["in_progress", "paused"].includes(row.value.status_code)),
 );
 
@@ -130,14 +132,25 @@ async function execute(
 }
 
 async function trackIn() {
-  if (!row.value || !(await confirmAction("开始执行", "确认在当前工作站开始这道工序？"))) return;
+  if (!row.value) return;
+  const external = row.value.is_external;
+  if (!(await confirmAction(external ? "登记委外发出" : "开始执行",
+    external ? "确认本批次已发给外协单位？" : "确认在当前工作站开始这道工序？"))) return;
   await execute(
     (current) =>
       trackInProductionTask(current.id, {
         version_no: current.version_no,
       }),
-    "已开始执行",
+    external ? "已登记委外发出" : "已开始执行",
   );
+}
+
+async function registerReturn() {
+  if (!awaitingReturn.value || !(await confirmAction("确认委外回厂", "确认本批次已实际回厂？"))) return;
+  await execute(current => confirmExternalReturn(current.id, {
+    version_no: current.version_no,
+    execution_id: current.current_execution?.id,
+  }), "已确认回厂");
 }
 
 async function submitHold() {
@@ -307,6 +320,9 @@ function quantity(value: number, unit: string) {
 
       <view class="card" v-if="row.current_execution">
         <text class="section-title">当前执行</text>
+        <view v-if="row.is_external" class="info">
+          <text>委外状态</text><text>{{ awaitingReturn ? "待回厂" : "已回厂" }}</text>
+        </view>
         <view class="info"><text>开始时间</text><text>{{ row.current_execution.tracked_in_at }}</text></view>
         <view class="info"><text>生产人员</text><text>{{ row.current_execution.production_person_name || row.current_execution.worker_name || "当前登录人员" }}</text></view>
         <view class="info" v-if="row.current_execution.production_person_name"><text>录入账号</text><text>{{ row.current_execution.worker_name || "—" }}</text></view>
@@ -337,7 +353,9 @@ function quantity(value: number, unit: string) {
       </view>
 
       <view v-if="!actionMode" class="bottom-actions">
-        <button v-if="canTrackIn" class="primary" :loading="acting" @tap="trackIn">开工</button>
+        <text v-if="canTrackIn && row?.schedule_context?.reason">{{ row.schedule_context.reason }}</text>
+        <button v-if="canTrackIn" :disabled="row?.schedule_context?.can_start === false" class="primary" :loading="acting" @tap="trackIn">{{ row?.is_external ? "登记委外发出" : "开工" }}</button>
+        <button v-if="awaitingReturn && row?.status_code === 'in_progress'" class="success" :loading="acting" @tap="registerReturn">确认委外回厂</button>
         <button v-if="canReport" class="success" :loading="acting" @tap="openReport">报工</button>
         <button v-if="canHold" class="warning" :loading="acting" @tap="openHold">暂停</button>
         <button v-if="canRelease" class="primary" :loading="acting" @tap="release">恢复</button>

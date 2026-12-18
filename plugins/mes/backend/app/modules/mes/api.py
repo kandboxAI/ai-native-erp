@@ -10,6 +10,7 @@ from app.core.exceptions import AppException
 
 from app.auth.dependencies import require_any_permissions, require_permissions
 from app.auth.schemas import AuthenticatedUser
+from .repository import MES_EXTERNAL_PERMISSION, MES_TASK_PERMISSION
 from app.core.response import paginated_response, success_response
 
 from .schemas import (
@@ -68,25 +69,29 @@ from .schedule_plan_api import router as schedule_plan_router
 router.include_router(schedule_plan_router)
 
 
+REPORT_PERMISSIONS = [MES_TASK_PERMISSION, MES_EXTERNAL_PERMISSION]
+report_access = require_any_permissions(REPORT_PERMISSIONS)
+
+
 @router.get("/reporting/tasks", summary="可报工任务；包括本人派工、开放任务和授权代录任务")
-async def reporting_tasks(query: ProductionTaskListQuery = Depends(), user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"]))):
+async def reporting_tasks(query: ProductionTaskListQuery = Depends(), user: AuthenticatedUser = Depends(report_access)):
     return paginated_response(**await service.list_my_tasks(query, user))
 
 
 @router.get("/reporting/tasks/{task_id}", summary="读取 Web 报工任务当前版本")
-async def reporting_task(task_id: UUID, user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"]))):
+async def reporting_task(task_id: UUID, user: AuthenticatedUser = Depends(report_access)):
     return success_response((await service.detail(task_id, user, permission="mes:production_report:create")).model_dump(mode="json"))
 
 
 @router.post("/reporting/tasks/{task_id}/{action}", summary="Web 开工、暂停、恢复或结束执行")
-async def reporting_action(task_id: UUID, action: str, body: ProductionActionBody, user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"]))):
+async def reporting_action(task_id: UUID, action: str, body: ProductionActionBody, user: AuthenticatedUser = Depends(report_access)):
     actions = {"track-in": service.track_in, "hold": service.hold, "release": service.release, "track-out": service.track_out, "stage": service.change_execution_stage}
     if action not in actions: raise AppException("不支持的生产执行动作", 422)
     return success_response((await actions[action](task_id, body, user)).model_dump(mode="json"))
 
 
 @router.post("/reporting/tasks/{task_id}/reports/submit", summary="Web 提交手动报工；来源由服务端指定")
-async def web_report(task_id: UUID, body: ProductionReportBody, user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"]))):
+async def web_report(task_id: UUID, body: ProductionReportBody, user: AuthenticatedUser = Depends(report_access)):
     return success_response((await service.report(task_id, body, user, source_code="web")).model_dump(mode="json"))
 
 
@@ -355,7 +360,7 @@ async def list_production_reports(
 @router.get("/mobile/operation-tasks/mine")
 async def list_my_operation_tasks(
     query: ProductionTaskListQuery = Depends(),
-    user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"])),
+    user: AuthenticatedUser = Depends(report_access),
 ) -> dict[str, Any]:
     return paginated_response(**await service.list_my_tasks(query, user))
 
@@ -379,7 +384,7 @@ async def work_order_drawings(
 @router.get("/mobile/operation-tasks/{task_id}")
 async def operation_task_detail(
     task_id: UUID,
-    user: AuthenticatedUser = Depends(require_any_permissions(["mes:production_report:create", "mes:operation_task:list", "mes:operation_task:manage"])),
+    user: AuthenticatedUser = Depends(require_any_permissions([*REPORT_PERMISSIONS, "mes:operation_task:list", "mes:operation_task:manage"])),
 ) -> dict[str, Any]:
     return success_response((await service.detail(task_id, user)).model_dump(mode="json"))
 
@@ -388,9 +393,19 @@ async def operation_task_detail(
 async def track_in(
     task_id: UUID,
     body: ProductionActionBody,
-    user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"])),
+    user: AuthenticatedUser = Depends(report_access),
 ) -> dict[str, Any]:
     return success_response((await service.track_in(task_id, body, user)).model_dump(mode="json"))
+
+
+@router.post("/mobile/operation-tasks/{task_id}/external-return")
+async def external_return(
+    task_id: UUID,
+    body: ProductionActionBody,
+    user: AuthenticatedUser = Depends(report_access),
+):
+    action = body.model_copy(update={"segment_type_code": "external_return"})
+    return success_response((await service.change_execution_stage(task_id, action, user)).model_dump(mode="json"))
 
 
 @router.post("/operation-tasks/{task_id}/dispatch")
@@ -406,7 +421,7 @@ async def dispatch(
 async def hold(
     task_id: UUID,
     body: ProductionActionBody,
-    user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"])),
+    user: AuthenticatedUser = Depends(report_access),
 ) -> dict[str, Any]:
     return success_response((await service.hold(task_id, body, user)).model_dump(mode="json"))
 
@@ -415,7 +430,7 @@ async def hold(
 async def release(
     task_id: UUID,
     body: ProductionActionBody,
-    user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"])),
+    user: AuthenticatedUser = Depends(report_access),
 ) -> dict[str, Any]:
     return success_response((await service.release(task_id, body, user)).model_dump(mode="json"))
 
@@ -424,7 +439,7 @@ async def release(
 async def production_report(
     task_id: UUID,
     body: ProductionReportBody,
-    user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"])),
+    user: AuthenticatedUser = Depends(report_access),
 ) -> dict[str, Any]:
     return success_response((await service.report(task_id, body, user)).model_dump(mode="json"), message="报工已提交")
 
@@ -433,6 +448,6 @@ async def production_report(
 async def track_out(
     task_id: UUID,
     body: ProductionActionBody,
-    user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:create"])),
+    user: AuthenticatedUser = Depends(report_access),
 ) -> dict[str, Any]:
     return success_response((await service.track_out(task_id, body, user)).model_dump(mode="json"))

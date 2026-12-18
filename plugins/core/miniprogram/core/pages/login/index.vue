@@ -260,7 +260,7 @@ onLoad(() => {
 
     <view class="login-note">
       <text>账号、角色与权限由 PC 管理端统一维护</text>
-      <text>首次登录如缺少教师或班级信息，请联系管理员完成档案绑定</text>
+      <text>登录后如需完善人员资料，请联系管理员</text>
     </view>
   </view>
 </template>

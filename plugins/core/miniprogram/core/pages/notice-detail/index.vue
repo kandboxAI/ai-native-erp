@@ -67,13 +67,13 @@ async function acknowledge() {
       }}</view>
       <text class="notice-title">{{ notice.title }}</text>
       <view class="notice-meta"
-        ><text>{{ notice.publisher_name_snapshot || "学校公告" }}</text
+        ><text>{{ notice.publisher_name_snapshot || "系统公告" }}</text
         ><text>{{ notice.published_at || notice.created_at }}</text></view
       >
       <view class="divider" />
       <text class="notice-content">{{ notice.summary || "暂无正文" }}</text>
       <view class="notice-sign"
-        ><text>{{ notice.publisher_name_snapshot || "学校公告" }}</text
+        ><text>{{ notice.publisher_name_snapshot || "系统公告" }}</text
         ><text>{{ (notice.published_at || notice.created_at).slice(0, 10) }}</text></view
       >
     </view>
@@ -81,7 +81,7 @@ async function acknowledge() {
       ><view class="read-icon">✓</view
       ><view class="grow"
         ><text>阅读确认</text
-        ><text class="read-hint">学校可查看本通知的阅读状态</text></view
+        ><text class="read-hint">系统将记录本通知的阅读状态</text></view
       ><text class="read-status">{{ notice.is_read ? "已读" : "未读" }}</text></view
     >
     <button class="btn-primary acknowledge" @click="acknowledge">

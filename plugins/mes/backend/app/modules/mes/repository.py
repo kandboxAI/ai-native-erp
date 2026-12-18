@@ -28,6 +28,7 @@ from .schemas import MesWorkOrderListQuery, ProductionReportListQuery, Productio
 from .order_status import ORDER_STATUS_LABELS
 from .external_import_models import MesExternalImportRow
 from .schedule_models import MesOperationProductionPhase, MesSchedulePlan, MesSchedulePlanOperation, MesSchedulePlanSegment, MesWorkOrderFirstArticle
+from .archive_models import MesProcess
 from .workforce_query import worker_user_id
 from .workforce_models import MesPersonProcess, MesProductionPerson
 
@@ -41,7 +42,36 @@ def _org_conditions(model, user: AuthenticatedUser, permission: str = MES_TASK_P
     return scoped_conditions(model, user, permission)
 
 
+MES_EXTERNAL_PERMISSION = "mes:production_report:external"
+
+
+def external_only(user):
+    # 无普通报工权限时，任务管理权限也不能将委外入口扩展到厂内。
+    return MES_EXTERNAL_PERMISSION in user.permissions and MES_TASK_PERMISSION not in user.permissions
+
+
+def reporting_permission(user):
+    return MES_EXTERNAL_PERMISSION if external_only(user) else MES_TASK_PERMISSION
+
+
+def external_process():
+    task = MesWorkOrderOperation
+    return exists(select(MesProcess.id).where(
+        MesProcess.id == task.process_id, MesProcess.org_id == task.org_id,
+        MesProcess.is_active.is_(True), MesProcess.deleted_at.is_(None),
+        MesProcess.processing_type_code == "outsourced",
+        MesProcess.execution_kind_code == "external",
+    ))
+
+
 class MesRepository:
+    async def is_external(self, session, task):
+        return bool((await session.execute(select(exists().where(
+            MesWorkOrderOperation.id == task.id,
+            MesWorkOrderOperation.org_id == task.org_id,
+            external_process(),
+        )))).scalar_one())
+
     @staticmethod
     def _delegate_scope(user):
         return or_(false(), *(
@@ -248,13 +278,16 @@ class MesRepository:
             MesWorkOrder.deleted_at.is_(None),
             *_org_conditions(MesWorkOrderOperation, user,
                 (MES_MANAGE_PERMISSION if MES_MANAGE_PERMISSION in user.permissions else "mes:operation_task:list")
-                if manager else MES_TASK_PERMISSION),
+                if manager else reporting_permission(user)),
         ]
         if not manager:
             conditions.append(MesWorkOrder.status_code != "draft")
-            conditions.append(or_(self._delegate_scope(user), self._worker_access(
-                user, include_occupied=query.include_occupied,
-            )))
+            if external_only(user) or query.external_only:
+                conditions.append(external_process())
+            if not external_only(user):
+                conditions.append(or_(self._delegate_scope(user), self._worker_access(
+                    user, include_occupied=query.include_occupied,
+                )))
         if query.status_code:
             conditions.append(MesWorkOrderOperation.status_code == query.status_code)
         if query.keyword:
@@ -515,12 +548,16 @@ class MesRepository:
         for_update: bool = False,
         permission: str = MES_TASK_PERMISSION,
     ):
+        if permission == MES_TASK_PERMISSION:
+            permission = reporting_permission(user)
         conditions = [
             MesWorkOrderOperation.id == task_id,
             MesWorkOrderOperation.deleted_at.is_(None),
             MesWorkOrder.deleted_at.is_(None),
             *_org_conditions(MesWorkOrder if permission == "mes:work_order:list" else MesWorkOrderOperation, user, permission),
         ]
+        if permission == MES_EXTERNAL_PERMISSION:
+            conditions.append(external_process())
         statement = select(MesWorkOrderOperation, MesWorkOrder).join(
             MesWorkOrder, MesWorkOrder.id == MesWorkOrderOperation.work_order_id
         ).where(*conditions)
@@ -534,7 +571,7 @@ class MesRepository:
 
     async def occupied_tasks(self, session, operation_ids, user):
         """只查询已授权列表当前页中，当前账号不能代操作的占用信息。"""
-        if not operation_ids:
+        if not operation_ids or external_only(user):
             return {}
         execution = MesOperationExecution
         task = MesWorkOrderOperation

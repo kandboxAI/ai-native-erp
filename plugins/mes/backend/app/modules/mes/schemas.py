@@ -11,6 +11,7 @@ from app.db.pagination import PageParams
 
 
 class ProductionTaskListQuery(PageParams):
+    external_only: bool = False
     include_occupied: bool = False
     status_code: str | None = Field(default=None, max_length=64)
     keyword: str | None = Field(default=None, max_length=128)
@@ -333,6 +334,7 @@ class ProductionTaskItem(BaseModel):
 
 
 class ProductionTaskDetail(ProductionTaskItem):
+    is_external: bool = False
     version_no: int
     operation_description: str | None = None
     required_skills: list[str] = Field(default_factory=list)

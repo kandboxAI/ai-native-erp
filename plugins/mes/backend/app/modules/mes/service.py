@@ -24,7 +24,7 @@ from .report_repository import report_repository
 from .operation_planning import configuration_plan
 from .drawing_files import bind_product_drawings
 from .order_status import ORDER_STATUS_LABELS, work_order_status, project_order_status
-from .repository import MES_MANAGE_PERMISSION, MES_TASK_PERMISSION, repository
+from .repository import MES_MANAGE_PERMISSION, MES_TASK_PERMISSION, external_only, reporting_permission, repository
 from .schemas import (
     MesOperationProgressItem,
     MesWorkOrderDetail,
@@ -103,6 +103,10 @@ class MesService:
 
     @staticmethod
     async def _ensure_task_access(session, task, user: AuthenticatedUser) -> None:
+        if external_only(user):
+            if not await repository.is_external(session, task):
+                raise _forbidden("委外报工仅可处理当前组织的委外工序")
+            return
         if await repository.can_delegate(session, task, user):
             return
         if not await repository.can_work_on_task(session, task, user):
@@ -247,6 +251,7 @@ class MesService:
         from .schedule_execution import context as schedule_context
         return ProductionTaskDetail(
             **item.model_dump(),
+            is_external=await repository.is_external(session, task),
             schedule_context=await schedule_context(session,task,work_order),
             required_skills=list(task.required_skills_snapshot or []),
             is_predecessor_ready=task.is_predecessor_ready,
@@ -449,6 +454,8 @@ class MesService:
 
     async def detail(self, task_id: UUID, user: AuthenticatedUser, *, permission: str | None = None) -> ProductionTaskDetail:
         async with get_session_context() as session:
+            if external_only(user):
+                permission = reporting_permission(user)
             permission = permission or (MES_MANAGE_PERMISSION if MES_MANAGE_PERMISSION in user.permissions else MES_TASK_PERMISSION)
             pair = await repository.get_task(session, task_id, user, permission=permission)
             if pair is None:
@@ -751,9 +758,12 @@ class MesService:
             current = await repository.current_execution(session, task.id, for_update=True)
             if current is not None:
                 raise _conflict("该任务已有未结束的执行区间")
-            assignment = scheduled if scheduled is not None else await schedule_execution.manual_assignment(
-                session, task, body,
-            )
+            if scheduled is not None:
+                assignment = scheduled
+            elif await repository.is_external(session, task):
+                assignment = schedule_execution.external_assignment(user)
+            else:
+                assignment = await schedule_execution.manual_assignment(session, task, body)
             execution = MesOperationExecution(
                 **assignment,
                 org_id=task.org_id,

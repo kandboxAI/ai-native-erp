@@ -4,11 +4,17 @@ import type {
   PluginSecondTab,
 } from "@/config/pluginServices";
 
+function canReport(options: RoleServiceOptions) {
+  return options.permissions?.some(key =>
+    key === "mes:production_report:create" || key === "mes:production_report:external"
+  );
+}
+
 export function getRoleServiceItems(
   options: RoleServiceOptions,
 ): RoleServiceItem[] {
   const items: RoleServiceItem[] = [];
-  if (options.permissions?.includes("mes:production_report:create")) {
+  if (canReport(options)) {
     items.push({
       title: "扫码报工",
       desc: "扫描工单卡二维码，选择工序报工",
@@ -32,7 +38,7 @@ export function getRoleServiceItems(
 export function getSecondTab(
   options: RoleServiceOptions,
 ): PluginSecondTab | undefined {
-  if (!options.permissions?.includes("mes:production_report:create"))
+  if (!canReport(options))
     return undefined;
   return {
     label: "扫码报工",

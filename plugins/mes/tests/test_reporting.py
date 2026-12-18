@@ -227,3 +227,31 @@ def test_http_web_source_cannot_be_spoofed_and_permissions_are_required(monkeypa
         current.permissions = []
         assert client.post(path, json=body).status_code == 403
     assert calls == ["web"]
+
+
+def test_mobile_external_return_requires_reporting_and_fixes_target_stage(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.auth.dependencies import get_current_user
+    from app.modules.mes.api import router
+    from app.modules.mes.repository import MES_EXTERNAL_PERMISSION, MES_MANAGE_PERMISSION
+
+    current = user()
+    current.permissions = [MES_MANAGE_PERMISSION]
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: current
+    stages = []
+
+    async def change(task_id, body, actor):
+        stages.append(body.segment_type_code)
+        return SimpleNamespace(model_dump=lambda **kwargs: {"id": str(task_id)})
+
+    monkeypatch.setattr(service, "change_execution_stage", change)
+    path = f"/api/mes/mobile/operation-tasks/{uuid4()}/external-return"
+    payload = {"execution_id": str(uuid4()), "version_no": 1, "segment_type_code": "run"}
+    with TestClient(app) as client:
+        assert client.post(path, json=payload).status_code == 403
+        current.permissions = [MES_EXTERNAL_PERMISSION]
+        assert client.post(path, json=payload).status_code == 200
+    assert stages == ["external_return"]

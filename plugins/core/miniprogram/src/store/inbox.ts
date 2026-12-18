@@ -113,7 +113,7 @@ function mapAnnouncement(item: api.AnnouncementItem): InboxMessage {
     read: item.is_read,
     time: formatLocalDateTime(item.published_at || item.created_at),
     target: `/pages/notice-detail/index?id=${item.id}`,
-    sourceSystem: item.publisher_name_snapshot || "学校公告",
+    sourceSystem: item.publisher_name_snapshot || "系统公告",
     requiresConfirmation: false,
     confirmed: false,
   };

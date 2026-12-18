@@ -48,6 +48,7 @@ export interface ProductionMaterialRequirement {
 }
 
 export interface ProductionExecution {
+  segment_type_code?: string | null;
   reported_quantity: number;
   requires_end_reason: boolean;
   recent_output?: [number, number, number] | null;
@@ -71,6 +72,8 @@ export interface ProductionExecutionEvent {
 }
 
 export interface ProductionTaskDetail extends ProductionTaskRow {
+  is_external: boolean;
+  schedule_context?: { can_start: boolean; reason?: string } | null;
   version_no: number;
   operation_description?: string | null;
   required_skills?: string[];
@@ -212,6 +215,13 @@ export const getWorkOrderDrawings = (workOrderId: string) =>
 export const getProductionTask = (id: string) =>
   requestApi<ProductionTaskDetail>({
     path: `${base}/operation-tasks/${encodeURIComponent(id)}`,
+  });
+
+export const confirmExternalReturn = (id: string, data: ProductionActionPayload) =>
+  requestApi<ProductionTaskDetail>({
+    method: "POST",
+    path: `${base}/operation-tasks/${encodeURIComponent(id)}/external-return`,
+    data,
   });
 
 export const trackInProductionTask = (

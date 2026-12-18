@@ -7,7 +7,7 @@ from app.framework.db.models import utc_now
 from .archive_repository import archive_repository
 from .calendar_windows import effective_windows
 from .schedule_execution_repository import repository as repo
-from .repository import repository as task_repository
+from .repository import MES_MANAGE_PERMISSION, external_only, repository as task_repository
 
 
 def touch(row,user):
@@ -103,6 +103,16 @@ async def validate_resource(session,task,person_id,user,stage,setting,equipment_
     return person
 
 
+def require_external_access(user):
+    if not external_only(user) and MES_MANAGE_PERMISSION not in user.permissions:
+        raise AppException("缺少委外发出或回厂登记权限", 403)
+
+
+def external_assignment(user):
+    require_external_access(user)
+    return {"production_person_id": None, "equipment_id": None, "segment_type_code": "external_wait"}
+
+
 async def before_start(session,task,order,body,user):
     state=await current_phase(session,task,order)
     if not state:return None
@@ -137,9 +147,9 @@ async def before_start(session,task,order,body,user):
     if not planned:raise AppException("正式阶段安排缺失，不能开工",409)
     if utc_now()<min(s.planned_start_at for s in planned):raise AppException("尚未到本批次计划开始时间，请按计划执行或重新排程",409)
     if setting.execution_kind_code=="external":
-        if "mes:operation_task:manage" not in user.permissions:raise AppException("委外发出及回厂登记需要生产执行管理权限",403)
+        assignment = external_assignment(user)
         phase.status_code="in_progress";touch(phase,user)
-        return dict(production_phase_id=phase.id,production_person_id=None,equipment_id=None,segment_type_code="external_wait")
+        return dict(production_phase_id=phase.id, **assignment)
     person_id=planned[0].production_person_id
     assigned = getattr(task, "assigned_production_person_id", None)
     if assigned and assigned != person_id:
@@ -173,8 +183,8 @@ async def manual_assignment(session, task, body, *, exclude_execution=None):
 
 
 async def validate_report(session,execution,body,user):
+    if getattr(execution, "segment_type_code", None)=="external_wait":raise AppException("委外尚未确认回厂，不能记录回厂产量",409)
     if not execution.production_phase_id:return
-    if execution.segment_type_code=="external_wait":raise AppException("委外尚未确认回厂，不能记录回厂产量",409)
     # 通过已授权执行所在工序定位，不接受客户端传入批次主键。
     phases=await repo.phases(session,execution.operation_id)
     phase=next((p for p,_,_ in phases if p.id==execution.production_phase_id),None)
@@ -220,6 +230,8 @@ async def after_track_out(session,task,order,execution,user):
 
 async def before_resume(session,task,order,execution,user):
     if not execution.production_phase_id:
+        if execution.segment_type_code in {"external_wait", "external_return"}:
+            return
         await manual_assignment(session, task, execution, exclude_execution=execution.id)
         return
     await archive_repository.lock_organization(session,task.org_id)
@@ -236,19 +248,22 @@ async def set_phase_status(session,execution,status,user):
 
 
 async def validate_finish(session,execution):
+    if getattr(execution, "segment_type_code", None)=="external_wait":raise AppException("委外尚未确认回厂，不能结束执行",409)
     if not execution.production_phase_id:return
-    if execution.segment_type_code=="external_wait":raise AppException("委外尚未确认回厂，不能结束执行",409)
     setting=await repo.setting(session,execution.operation_id)
     if setting and setting.execution_kind_code=="machine" and setting.unload_minutes and execution.segment_type_code!="unload":
         raise AppException("本工序需要人工卸料，请先切换到“卸料”并完成卸料后再结束执行；午休自动结束不释放设备",409)
 
 
 async def change_stage(session,task,order,execution,stage,user):
-    if not execution.production_phase_id:raise AppException("该任务未采用自动排程批次，无需切换阶段",409)
-    setting=await repo.setting(session,task.id)
-    if setting and setting.execution_kind_code=="external":
+    setting = await repo.setting(session, task.id) if execution.production_phase_id else None
+    if execution.segment_type_code in {"external_wait", "external_return"}:
+        if execution.production_phase_id and (not setting or setting.execution_kind_code != "external"):
+            raise AppException("委外阶段配置已变化，请核对排程", 409)
+        if not await task_repository.is_external(session, task):
+            raise AppException("当前工艺不是有效委外工艺", 409)
         if stage!="external_return" or execution.segment_type_code!="external_wait":raise AppException("当前不是待回厂的委外任务",409)
-        if "mes:operation_task:manage" not in user.permissions:raise AppException("缺少委外回厂登记权限",403)
+        require_external_access(user)
         execution.segment_type_code=stage;execution.updated_at=utc_now();execution.updated_by=user.user_id
         return
     if not setting or setting.execution_kind_code!="machine":raise AppException("只有机器加工任务可切换装料、自动加工和卸料阶段",409)
