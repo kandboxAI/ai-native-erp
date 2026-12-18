@@ -174,6 +174,8 @@ async def invoke(name, scope, *args):
         counterparty_org = await owner(BusinessScope(scope.user), models.SampleEmployee, payload["employee_id"])
         person_argument = "counterparty_org_id" if name == "create_loan" else "claimant_org_id"
         result = await getattr(business, name)(org_id, *args, **{person_argument: counterparty_org}, **({"actor": scope.user} if name == "create_reimbursement" else {}))
+    elif name == "save_project":
+        result = await business.save_project(org_id, *args, actor=scope.user)
     elif name == "add_reimbursement_files":
         result = await business.add_reimbursement_files(org_id, *args, actor=scope.user)
     else:

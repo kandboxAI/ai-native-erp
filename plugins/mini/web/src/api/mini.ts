@@ -29,6 +29,47 @@ export type FlexField = {
 };
 export type FlexValues = Record<string, string | number | boolean | null>;
 
+export type ProjectDocument = {
+  id: string;
+  name: string;
+  kind: string | null;
+  version_no: number | null;
+  has_file: boolean;
+  own_file_id: string | null;
+  created_at: string;
+};
+
+export type ProjectSessionSummary = {
+  id: string;
+  title: string;
+  updated_at: string;
+  created_at?: string;
+  message_count?: number;
+  created_by_name?: string | null;
+};
+
+export type ProjectCollaboration = {
+  enabled: boolean;
+  can_enable?: boolean;
+  can_manage: boolean;
+  can_write: boolean;
+  base_id: string;
+  members: Array<{ id: string; name: string; role_key: string; self: boolean }>;
+  options: Array<{ id: string; name: string }>;
+  sessions: ProjectSessionSummary[];
+  documents: ProjectDocument[];
+  usage: Array<{ name: string; provider: string; model: string; calls: number; input: number | null; output: number | null; cache_read: number | null; cache_write: number | null }>;
+};
+export type ProjectMessage = {
+  id: string;
+  event_no: number;
+  author_snapshot: string;
+  avatar_url?: string | null;
+  created_at: string;
+  role: "assistant" | "user";
+  content: string;
+};
+
 export type ProjectTaskInput = {
   task_name: string;
   description: string | null;
@@ -217,6 +258,7 @@ export type ImportSourceRow = {
 } & OrganizationRow;
 
 export type ProjectRow = {
+  knowledge_base_name?: string | null;
   id: string;
   project_name: string;
   remark?: string | null;
@@ -628,6 +670,9 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     send<ProjectTaskRow>("patch", `/api/mini/projects/${projectId}/tasks/${taskId}`, changes);
 
   const saveProject = (data: {
+    create_knowledge_base?: boolean;
+    knowledge_base_id?: string | null;
+    is_knowledge_review_exempt?: boolean;
     id?: string;
     project_name: string;
     customer_name?: string | null;
@@ -877,6 +922,21 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     closePayroll,
     exportPayroll,
     listProjects,
+    projectKnowledgeOptions: (project_id?: string) =>
+      get<{ org_id: string | null; knowledge_base_id: string | null;
+        bases: Array<{ id: string; name: string; is_review_exempt: boolean }> }>(
+        "/api/mini/project-knowledge-options", { project_id },
+      ),
+    projectCollaboration: (id: string) => get<ProjectCollaboration>(`/api/mini/projects/${id}/collaboration`),
+    enableCollaboration: (id: string) => send("post", `/api/mini/projects/${id}/collaboration`),
+    changeProjectMember: (id: string, user_id: string, role_key: string) =>
+      send("put", `/api/mini/projects/${id}/collaboration/members`, { user_id, role_key }),
+    projectOriginal: (document_id: string, kind: "image" | "excel" | "document" | "file") =>
+      send<FileItem>("post", `/api/knowledge/material-library/shared-${kind}-link`, { document_id }),
+    projectMessages: (session_id: string, before?: number) =>
+      send<ProjectMessage[]>("post", "/api/knowledge/material-library/collaboration-events", { session_id, before }),
+    saveProjectAnswer: (baseId: string, document_name: string, content: string) =>
+      send("post", `/api/knowledge/bases/${baseId}/documents/manual`, { document_name, content }),
     saveProject,
     getProject,
     createContract,

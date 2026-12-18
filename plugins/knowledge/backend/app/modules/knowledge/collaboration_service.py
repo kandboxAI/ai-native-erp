@@ -55,8 +55,12 @@ def message_item(row, chat=None):
 async def list_chats(user, base_id, before):
     async with get_session_context() as db:
         if base_id is not None:
-            require_visible(await repo.base(db, user, base_id))
-        rows = await repo.chats(db, user, base_id, before, non_empty=True)
+            verified = require_visible(await repo.base(db, user, base_id))
+            rows = await repo.chats(
+                db, user, base_id, before, non_empty=True, verified_base_name=verified.knowledge_base_name,
+            )
+        else:
+            rows = await repo.chats(db, user, base_id, before, non_empty=True)
         items = [
             {**chat_item(row), "knowledge_base_id": str(row.knowledge_base_id), "knowledge_base_name": name}
             for row, name in rows[:repo.PAGE_SIZE]
@@ -72,6 +76,8 @@ async def active_chat_base_ids(user) -> set[str]:
 async def create(user, payload):
     def result(row):
         return {
+            "project_id": str(base.owner_entity_id) if base.owner_key == "mini.project" else None,
+            "name": base.knowledge_base_name,
             **chat_item(row), "owner_auth_user_id": str(user.auth_user_id), "tenant_id": str(user.tenant_id),
         }
 
@@ -132,9 +138,11 @@ async def participants(user, payload):
 
 async def join(user, payload):
     async with get_session_context() as db:
-        chat = require_visible(await repo.chat(db, user, payload.session_id))
-        base = require_visible(await repo.base(db, user, chat.knowledge_base_id))
-        return {"id": str(chat.id), "title": chat.title, "base_id": str(base.id), "name": base.knowledge_base_name,
+        chat, base = require_visible(await repo.chat_with_base(db, user, payload.session_id))
+        project = base.owner_key == "mini.project"
+        return {"project_id": str(base.owner_entity_id) if project else None,
+                "can_chat": not project or bool(await repo.base(db, user, base.id, writing=True)),
+                "id": str(chat.id), "title": chat.title, "base_id": str(base.id), "name": base.knowledge_base_name,
                 "owner_auth_user_id": str(user.auth_user_id), "tenant_id": str(user.tenant_id)}
 
 
@@ -227,7 +235,7 @@ def _run_redis_key(user, session_id) -> str:
 
 async def run_status(user, payload):
     async with get_session_context() as db:
-        chat = require_visible(await repo.chat(db, user, payload.session_id))
+        chat = require_visible(await repo.chat(db, user, payload.session_id, lock=payload.action in ("start", "heartbeat")))
     key = _run_redis_key(user, chat.id)
     try:
         redis = get_redis()
@@ -262,3 +270,13 @@ async def run_status(user, payload):
     except Exception:
         logger.warning("共享会话运行状态 Redis 访问失败: session_id=%s action=%s", chat.id, payload.action)
         return {"active": None}
+
+
+async def sync_usage(user, payload):
+    require_matching_account(user, payload)
+    async with get_session_context() as db:
+        chat = require_visible(await repo.chat(db, user, payload.session_id, lock=True))
+        message = require_visible(await repo.previous_message(db, chat.id, user.user_id, payload.command_no))
+        await repo.save_calls(db, message, payload.calls)
+        await db.commit()
+        return {"command_no": str(payload.command_no)}

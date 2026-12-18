@@ -741,3 +741,23 @@ export const listPositionKnowledgeMembers = (baseId: string) =>
     "get",
     `${root}/bases/${baseId}/position-members`,
   );
+
+export type BusinessKnowledgeMember = {
+  user_id: string;
+  display_name: string;
+  role_key: string;
+  role_label: string;
+  source_label: string;
+  maintain_hint: string;
+  permissions: Array<"read" | "contribute" | "manage">;
+};
+export type BusinessKnowledgeMembers = {
+  is_managed_by_owner: boolean;
+  owner_key: string | null;
+  members: BusinessKnowledgeMember[];
+};
+export const listBusinessKnowledgeMembers = (baseId: string) =>
+  http.request<Reply<BusinessKnowledgeMembers>>(
+    "get",
+    `${root}/bases/${baseId}/business-members`,
+  );

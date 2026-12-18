@@ -1,5 +1,7 @@
 """共享知识库协作的请求参数；身份与组织均来自服务器。"""
 
+from datetime import datetime
+
 from typing import Literal
 from uuid import UUID
 
@@ -63,3 +65,24 @@ class CollaborationSync(CollaborationSend, CollaborationAuthor):
 class CollaborationTitle(CollaborationAuthor):
     title: str = Field(min_length=1, max_length=128)
     source_kind: Literal["fallback", "provider", "user"] = "provider"
+
+
+class ModelCallUsage(RequestModel):
+    call_no: UUID
+    provider: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=256)
+    turn_no: int = Field(ge=0, le=2147483647)
+    step_no: int = Field(ge=0, le=2147483647)
+    occurred_at: datetime
+    outcome: Literal["message", "attempt", "interrupted"]
+    duration_ms: int | None = Field(default=None, ge=0, le=2147483647)
+    input_tokens: int | None = Field(default=None, ge=0, le=2147483647)
+    output_tokens: int | None = Field(default=None, ge=0, le=2147483647)
+    cache_read_tokens: int | None = Field(default=None, ge=0, le=2147483647)
+    cache_write_tokens: int | None = Field(default=None, ge=0, le=2147483647)
+    reasoning_tokens: int | None = Field(default=None, ge=0, le=2147483647)
+
+
+class CollaborationUsage(CollaborationAuthor):
+    command_no: UUID
+    calls: list[ModelCallUsage] = Field(min_length=1, max_length=100)

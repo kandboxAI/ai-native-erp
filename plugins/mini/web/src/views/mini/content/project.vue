@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProjectCollaboration from "../components/ProjectCollaboration.vue";
 import FlexFields from "../components/FlexFields.vue";
 import OrganizationField from "../components/OrganizationField.vue";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
@@ -25,6 +26,7 @@ const {
   listFlexFields,
   listProjects,
   saveProject,
+  projectKnowledgeOptions,
 } = useSampleApi();
 const flexFields = ref<FlexField[]>([]);
 const deletingPlan = ref(false);
@@ -62,6 +64,7 @@ const statuses = [
   { value: "voided", label: "废止" },
 ];
 const rows = ref<ProjectRow[]>([]);
+const collaboration = ref<ProjectRow>();
 const userStore = useUserStoreHook();
 const canViewProjectFinance = computed(() =>
   userStore.permissions.includes("mini:project:finance:view"),
@@ -140,6 +143,49 @@ async function load() {
   }
 }
 
+const knowledgeLinked = ref(false);
+const initialBase = ref<string | null>(null);
+const selectedBase = ref<string | null>(null);
+const reviewExempt = ref(true);
+const baseOptions = ref<Array<{ id: string; name: string; is_review_exempt: boolean }>>([]);
+const managerOrg = ref<string | null>(null);
+const loadingBases = ref(false);
+const saving = ref(false);
+const canBind = computed(() => form.status_code === "active" &&
+  !!managerOrg.value && managerOrg.value === form.org_id);
+
+function updateReview() {
+  reviewExempt.value = baseOptions.value.find(base => base.id === selectedBase.value)?.is_review_exempt ?? true;
+}
+
+async function openKnowledgeSettings(row?: ProjectRow) {
+  managerOrg.value = null;
+  visible.value = true;
+  loadingBases.value = true;
+  try {
+    const response = await projectKnowledgeOptions(row?.id);
+    if (response.code !== 0) throw new Error(response.message);
+    managerOrg.value = response.data.org_id;
+    baseOptions.value = response.data.bases;
+    initialBase.value = selectedBase.value = response.data.knowledge_base_id;
+    knowledgeLinked.value = !row || !!initialBase.value;
+    updateReview();
+  } catch (reason) {
+    ElMessage.warning(reason instanceof Error ? reason.message : "知识库绑定加载失败");
+  } finally {
+    loadingBases.value = false;
+  }
+}
+
+function knowledgeChanges() {
+  if (!canBind.value) return {};
+  if (!knowledgeLinked.value) return initialBase.value ? { knowledge_base_id: null } : {};
+  if (!selectedBase.value) return { create_knowledge_base: true, is_knowledge_review_exempt: reviewExempt.value };
+  const base = baseOptions.value.find(item => item.id === selectedBase.value);
+  if (initialBase.value === selectedBase.value && base?.is_review_exempt === reviewExempt.value) return {};
+  return { knowledge_base_id: selectedBase.value, is_knowledge_review_exempt: reviewExempt.value };
+}
+
 function openCreate() {
   canEditFinancial.value = canViewProjectFinance.value;
   Object.assign(form, {
@@ -151,7 +197,7 @@ function openCreate() {
     pipeline_amount: 0,
     flex_form: {},
   });
-  visible.value = true;
+  void openKnowledgeSettings();
 }
 
 function openEdit(row: ProjectRow) {
@@ -165,12 +211,23 @@ function openEdit(row: ProjectRow) {
     pipeline_amount: row.pipeline_amount ?? 0,
     flex_form: { ...(row.flex_form || {}) },
   });
-  visible.value = true;
+  void openKnowledgeSettings(row);
 }
 
 async function submitProject() {
+  if (saving.value || loadingBases.value) return;
+  saving.value = true;
+  try {
+    await persistProject();
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function persistProject() {
   const response = await saveProject({
     ...form,
+    ...knowledgeChanges(),
     pipeline_amount:
       canViewProjectFinance.value &&
       canEditFinancial.value &&
@@ -273,6 +330,7 @@ const financialColumns: TableColumnList = [
 ];
 const tableColumns0 = computed<TableColumnList>(() => [
   { prop: "project_name", label: "项目", minWidth: "140" },
+  { label: "共享知识库", minWidth: "160", slot: "projectBase" },
   { prop: "customer_name", label: "客户", width: "140" },
   { label: "状态", width: "90", slot: "cell0_2" },
   ...(canViewProjectFinance.value ? financialColumns : []),
@@ -292,7 +350,7 @@ const tableColumns0 = computed<TableColumnList>(() => [
   },
   {
     label: "操作",
-    width: canViewProjectFinance.value ? "250" : "160",
+    width: canViewProjectFinance.value ? "310" : "220",
     slot: "cell0_10",
   },
 ]);
@@ -314,6 +372,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
 
 <template>
   <section class="sample-page">
+    <ProjectCollaboration v-if="collaboration" :project="collaboration" @close="collaboration = undefined; load()" />
     <BusinessTable
       :data="rows"
       :loading="loading"
@@ -327,6 +386,12 @@ const tableColumns2 = computed<TableColumnList>(() => [
           >新建项目</ActionButton
         ></template
       >
+      <template #projectBase="{ row }">
+        <el-button v-if="row.knowledge_base_name" link type="primary" @click="collaboration = row as ProjectRow">
+          {{ row.knowledge_base_name }}
+        </el-button>
+        <el-button v-else link @click="openEdit(row as ProjectRow)">未关联 · 设置</el-button>
+      </template>
       <template #cell0_2="{ row }"
         ><el-tag
           :type="row.status_code === 'active' ? 'primary' : 'info'"
@@ -335,6 +400,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
         ></template
       >
       <template #cell0_10="{ row }">
+        <el-button link type="primary" @click="collaboration = row as ProjectRow">协作</el-button>
         <el-button link type="primary" @click="openTasks(row as ProjectRow)"
           >任务管理</el-button
         >
@@ -355,7 +421,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
       工资归集的企业成本 − 直接成本。美元不换算。
     </p>
 
-    <el-dialog v-model="visible" title="项目" width="520px">
+    <el-dialog v-model="visible" destroy-on-close :title="form.id ? '编辑项目' : '新建项目'" width="560px">
       <el-form label-width="90px"
         ><OrganizationField v-model="form.org_id" :disabled="!!form.id" />
         <el-form-item label="名称"
@@ -372,6 +438,16 @@ const tableColumns2 = computed<TableColumnList>(() => [
               :label="item.label"
               :value="item.value" /></el-select
         ></el-form-item>
+        <el-form-item v-if="canBind" label="关联知识库">
+          <el-switch v-model="knowledgeLinked" aria-label="关联知识库" />
+          <el-select v-if="form.id && knowledgeLinked" v-model="selectedBase"
+            class="ml-3" style="width: 220px" :clearable="!initialBase" filterable
+            placeholder="不选则按名称查找或创建" @change="updateReview" @clear="selectedBase = null">
+            <el-option v-for="base in baseOptions" :key="base.id" :label="base.name" :value="base.id" />
+          </el-select>
+          <el-checkbox v-if="knowledgeLinked" v-model="reviewExempt" class="ml-4">整库免审</el-checkbox>
+          <el-text v-if="initialBase && !knowledgeLinked" class="ml-2" size="small">保存后解除绑定</el-text>
+        </el-form-item>
         <el-form-item v-if="canViewProjectFinance && canEditFinancial" label="管道金额"
           ><el-input-number
             v-model="form.pipeline_amount"
@@ -386,7 +462,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
       </el-form>
       <template #footer
         ><el-button @click="visible = false">取消</el-button
-        ><el-button type="primary" @click="submitProject"
+        ><el-button type="primary" :loading="saving" :disabled="loadingBases" @click="submitProject"
           >保存</el-button
         ></template
       >

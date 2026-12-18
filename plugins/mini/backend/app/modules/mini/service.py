@@ -558,13 +558,14 @@ async def projects(org_id: UUID, *, include_financial: bool = True) -> list[dict
         return [_summary(row, grouped_contracts.get(row.id, []), grouped_receipts.get(row.id, []), grouped_costs.get(row.id, []), labor.get(row.id, Decimal("0"))) for row in rows]
 
 
-async def save_project(org_id: UUID, user_id: UUID | None, project_id: UUID | None, payload: dict) -> dict:
+async def save_project(org_id: UUID, user_id: UUID | None, project_id: UUID | None, payload: dict, *, actor=None) -> dict:
     if payload["status_code"] not in PROJECT_STATUSES:
         raise AppException(message="项目状态不正确", status_code=422)
     async with get_session_context() as session:
         current = await repository.get_project(session, org_id, project_id) if project_id is not None else None
         if project_id is not None and current is None:
             raise AppException(message="项目不存在", status_code=404)
+        previous_name = current.project_name if current else None
         same_name = [row for row in await repository.list_projects(session, org_id) if row.project_name == payload["project_name"] and row.id != project_id]
         if same_name:
             raise AppException(message="已有同名项目", status_code=409)
@@ -576,6 +577,20 @@ async def save_project(org_id: UUID, user_id: UUID | None, project_id: UUID | No
             "pipeline_amount": Decimal(str(payload.get("pipeline_amount", current.pipeline_amount if current else 0) or 0)),
             "flex_form": flex_form,
         }, user_id)
+        if payload.get("create_knowledge_base") or "knowledge_base_id" in payload:
+            from .project_collaboration import enable
+            if payload.get("create_knowledge_base") and payload.get("knowledge_base_id"):
+                raise AppException("新建和关联已有知识库只能选择一项", status_code=422)
+            await enable(session, row, actor, payload.get("knowledge_base_id"),
+                         create=payload.get("create_knowledge_base", False),
+                         review=payload.get("is_knowledge_review_exempt"))
+        elif current and previous_name != row.project_name:
+            from .project_collaboration import project_base
+            base = await project_base(session, row)
+            if base and base.knowledge_base_name == previous_name:
+                base.knowledge_base_name = row.project_name
+                base.updated_by = user_id
+                session.add(base)
         await session.commit()
         return repository.dump_model(row)
 

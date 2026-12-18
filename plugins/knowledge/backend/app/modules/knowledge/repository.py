@@ -11,6 +11,7 @@ from app.auth.scope_filters import scoped_conditions
 from app.core.exceptions import AppException
 from app.framework.harness_context import is_model_request
 from app.framework.db.models import utc_now
+from app.framework.db.tenant import get_tenant_schema
 from app.modules.file.models import FileAttachment
 from app.modules.role.models import SysRole
 from app.modules.organization.models import SysOrg
@@ -21,7 +22,7 @@ from app.modules.department.models import SysDepartment
 
 from .models import AiKnowledgeConnection, AiKnowledgeCredentialBinding, AiKnowledgeSecret, KbDocument, KbDocumentFolder, KbDocumentVersion, KbKnowledgeBase, KbReadGrant, KbBaseGrant, KbPositionBinding
 from .version_content import version_hash
-from .business_scope import document_condition, base_member_condition, providers
+from .business_scope import project_access, restrict_project, document_condition, base_member_condition, providers
 from .position_repository import member_condition as position_member_condition
 from .position_repository import audience_rows as position_audience_rows
 
@@ -51,6 +52,11 @@ def explicit_base_manage_condition(user, base_id, org_id):
 
 
 def base_operation_condition(user, base_id, org_id, operation="manage"):
+    mode = "BASE_MEMBERS" if operation == "contribute" else "BASE_MANAGERS"
+    return restrict_project(user, base_id, org_id, mode, ordinary_base_operation(user, base_id, org_id, operation))
+
+
+def ordinary_base_operation(user, base_id, org_id, operation):
     # 连接管理是明确的技术管理能力，负责新库初始化及逐库管理许可配置，不隐含读取。
     if operation == "manage" and "knowledge:connection:manage" in user.permissions:
         return True
@@ -194,12 +200,17 @@ async def connection_cleanup_records(session, connection_id):
     return bases, bindings, documents
 
 
-async def manageable_base_ids(session, user):
+async def manageable_base_ids(session, user, *, base_ids=None):
     if "knowledge:authorization:manage" not in user.permissions:
         return set()
-    return set((await session.exec(select(KbKnowledgeBase.id).where(
+    if base_ids is not None and not base_ids:
+        return set()
+    statement = select(KbKnowledgeBase.id).where(
         *scoped_conditions(KbKnowledgeBase, user, "knowledge:authorization:manage"),
-        base_operation_condition(user, KbKnowledgeBase.id, KbKnowledgeBase.org_id, "manage")))).all())
+        base_operation_condition(user, KbKnowledgeBase.id, KbKnowledgeBase.org_id, "manage"))
+    if base_ids is not None:
+        statement = statement.where(KbKnowledgeBase.id.in_(base_ids))
+    return set((await session.exec(statement)).all())
 
 
 async def base_options(session, user, payload):
@@ -246,9 +257,21 @@ def management_document_statement(user, base_id=None, query="", *, folder_id=Non
     """统一列表取可读正式文档与可维护文档的并集，不扩大各自范围。"""
     visible = []
     if "knowledge:read" in user.permissions:
-        visible.append(KbDocument.id.in_(readable_statement(user, include_creator=not is_model_request()).with_only_columns(KbDocument.id).order_by(None)))
+        readable_sub = readable_statement(
+            user,
+            knowledge_base_ids=[base_id] if base_id is not None else None,
+            include_creator=not is_model_request(),
+        ).with_only_columns(KbDocument.id).order_by(None)
+        if folder_id is not None:
+            readable_sub = readable_sub.where(KbDocument.folder_id == (None if folder_id == "root" else folder_id))
+        if query:
+            readable_sub = readable_sub.where(KbDocument.document_name.icontains(query, autoescape=True))
+        visible.append(KbDocument.id.in_(readable_sub))
     if {"knowledge:contribute", "knowledge:authorization:manage"}.intersection(user.permissions):
-        visible.append(KbDocument.id.in_(writable_document_statement(user).with_only_columns(KbDocument.id)))
+        writable_sub = writable_document_statement(user, base_id=base_id, query=query).with_only_columns(KbDocument.id)
+        if folder_id is not None:
+            writable_sub = writable_sub.where(KbDocument.folder_id == (None if folder_id == "root" else folder_id))
+        visible.append(KbDocument.id.in_(writable_sub))
     statement = select(KbDocument, KbKnowledgeBase, AiKnowledgeConnection).join(
         KbKnowledgeBase, KbKnowledgeBase.id == KbDocument.knowledge_base_id,
     ).join(AiKnowledgeConnection, AiKnowledgeConnection.id == KbKnowledgeBase.connection_id).where(or_(False, *visible))
@@ -276,8 +299,20 @@ def library_writable_base_condition(user):
 
 
 def library_base_statement(user):
-    readable = KbKnowledgeBase.id.in_(management_document_statement(user).with_only_columns(KbDocument.knowledge_base_id))
-    return select(KbKnowledgeBase).where(or_(readable, library_writable_base_condition(user))).order_by(KbKnowledgeBase.created_at.desc()).limit(200)
+    readable = (
+        KbKnowledgeBase.id.in_(
+            readable_statement(user, include_creator=not is_model_request())
+            .with_only_columns(KbDocument.knowledge_base_id)
+            .order_by(None)
+        )
+        if "knowledge:read" in user.permissions
+        else False
+    )
+    # 没有资料、没有会话的项目也要出现在成员侧栏。
+    project = and_(*scoped_conditions(KbKnowledgeBase, user, "knowledge:read"),
+                   base_connection_alive_condition(),
+                   project_access(user, KbKnowledgeBase.id, KbKnowledgeBase.org_id, "BASE_READERS")) if "knowledge:read" in user.permissions else False
+    return select(KbKnowledgeBase).where(or_(project, readable, library_writable_base_condition(user))).order_by(KbKnowledgeBase.created_at.desc()).limit(200)
 
 
 async def library_bases(session, user):
@@ -285,18 +320,23 @@ async def library_bases(session, user):
 
 
 async def writable_document_ids(session, user, document_ids):
-    if not {"knowledge:contribute", "knowledge:authorization:manage"}.intersection(user.permissions):
+    if not document_ids or not {"knowledge:contribute", "knowledge:authorization:manage"}.intersection(user.permissions):
         return set()
     # 多实体查询缩减列后仍返回 Row，须显式提取 UUID 才能判断文档编辑权限。
     return set((await session.execute(writable_document_statement(user).with_only_columns(KbDocument.id).where(KbDocument.id.in_(document_ids)))).scalars().all())
 
 
-async def contributable_base_ids(session, user):
+async def contributable_base_ids(session, user, *, base_ids=None):
     if "knowledge:contribute" not in user.permissions:
         return set()
-    return set((await session.exec(select(KbKnowledgeBase.id).where(
+    if base_ids is not None and not base_ids:
+        return set()
+    statement = select(KbKnowledgeBase.id).where(
         *scoped_conditions(KbKnowledgeBase, user, "knowledge:contribute"),
-        base_visibility_condition(user, KbKnowledgeBase.id, KbKnowledgeBase.org_id, "knowledge:contribute")))).all())
+        base_visibility_condition(user, KbKnowledgeBase.id, KbKnowledgeBase.org_id, "knowledge:contribute"))
+    if base_ids is not None:
+        statement = statement.where(KbKnowledgeBase.id.in_(base_ids))
+    return set((await session.exec(statement)).all())
 
 
 async def management_documents(session, user, base_id=None, *, query="", offset=0, limit=200, folder_id=None):
@@ -408,7 +448,25 @@ async def documents_for_folder_move(session, user, base_id, document_ids):
     return [row[0] for row in (await session.exec(statement)).all()]
 
 
+_ACCESS_SCHEMA_READY: set[tuple[int, str]] = set()
+_VERSION_SCHEMA_READY: set[tuple[int, str]] = set()
+
+
+def _schema_cache_key(session) -> tuple[int, str] | None:
+    schema = get_tenant_schema()
+    if not schema or not hasattr(session, "get_bind"):
+        return None
+    try:
+        bind = session.get_bind()
+    except Exception:
+        return None
+    return (id(bind), schema) if bind is not None else None
+
+
 async def require_access_schema(session):
+    cache_key = _schema_cache_key(session)
+    if cache_key is not None and cache_key in _ACCESS_SCHEMA_READY:
+        return
     ready = (await session.execute(text("""
         SELECT EXISTS (SELECT 1 FROM pg_attribute
             WHERE attrelid = to_regclass('kb_read_grant') AND attname = 'knowledge_base_id' AND NOT attisdropped)
@@ -428,6 +486,8 @@ async def require_access_schema(session):
     """))).scalar()
     if not ready:
         raise AppException("知识授权结构尚未升级，请在能力包管理中将企业知识库升级至当前部署版本", status_code=409)
+    if cache_key is not None:
+        _ACCESS_SCHEMA_READY.add(cache_key)
 
 
 async def management_grants(session, user, *, document=None, base=None):
@@ -508,15 +568,24 @@ def base_creator_read_audience_statement(document_ids):
 async def read_audience_rows(session, document_ids):
     if not document_ids:
         return []
-    rows = list((await session.exec(read_audience_statement(document_ids))).all())
-    rows.extend((await session.exec(manager_read_audience_statement(document_ids))).all())
-    rows.extend((await session.exec(base_creator_read_audience_statement(document_ids))).all())
-    owners = (await session.exec(select(KbKnowledgeBase.owner_key).join(
-        KbDocument, KbDocument.knowledge_base_id == KbKnowledgeBase.id,
-    ).where(KbDocument.id.in_(document_ids), KbKnowledgeBase.owner_key.is_not(None)).distinct())).all()
-    for key, provider in providers("BASE_AUDIENCES").items():
-        if key in owners:
-            rows.extend(await provider(session, document_ids))
+    doc_owners = (await session.exec(select(KbDocument.id, KbKnowledgeBase.owner_key).join(
+        KbKnowledgeBase, KbDocument.knowledge_base_id == KbKnowledgeBase.id,
+    ).where(KbDocument.id.in_(document_ids), KbDocument.deleted_at.is_(None)))).all()
+    project_doc_ids = [doc_id for doc_id, owner_key in doc_owners if owner_key == "mini.project"]
+    ordinary_doc_ids = [doc_id for doc_id, owner_key in doc_owners if owner_key != "mini.project"]
+    rows = []
+    if ordinary_doc_ids:
+        rows.extend((await session.exec(read_audience_statement(ordinary_doc_ids))).all())
+        rows.extend((await session.exec(manager_read_audience_statement(ordinary_doc_ids))).all())
+        rows.extend((await session.exec(base_creator_read_audience_statement(ordinary_doc_ids))).all())
+        owners = {owner_key for _, owner_key in doc_owners if owner_key and owner_key != "mini.project"}
+        for key, provider in providers("BASE_AUDIENCES").items():
+            if key in owners:
+                rows.extend(await provider(session, ordinary_doc_ids))
+    if project_doc_ids:
+        provider = providers("BASE_AUDIENCES").get("mini.project")
+        if provider is not None:
+            rows.extend(await provider(session, project_doc_ids))
     deduped = []
     seen = set()
     for row in rows:
@@ -531,8 +600,12 @@ async def creator_audience_rows(session, document_ids):
     if not document_ids:
         return []
     return (await session.exec(select(KbDocument.id, SysUser.id, SysUser.display_name)
-        .select_from(KbDocument).join(SysUser, SysUser.id == KbDocument.created_by).where(
-            KbDocument.id.in_(document_ids), KbDocument.deleted_at.is_(None), created_in_erp_condition(),
+        .select_from(KbDocument)
+        .join(KbKnowledgeBase, KbKnowledgeBase.id == KbDocument.knowledge_base_id)
+        .join(SysUser, SysUser.id == KbDocument.created_by).where(
+            KbDocument.id.in_(document_ids), KbDocument.deleted_at.is_(None),
+            KbKnowledgeBase.owner_key.is_distinct_from("mini.project"),
+            created_in_erp_condition(),
             SysUser.is_active.is_(True), SysUser.deleted_at.is_(None),
         ))).all()
 
@@ -589,6 +662,26 @@ async def owned_document_for_deletion(session, user, document_id, *, for_update=
     return record[0] if record is not None else None
 
 
+async def deletable_document_ids(session, user, document_ids):
+    """批量判定文档是否在当前用户删除权限范围内，与 document_for_deletion 语义一致。"""
+    if not document_ids:
+        return set()
+    deletable: set = set()
+    if "knowledge:authorization:manage" in user.permissions:
+        managed = select(KbDocument.id).where(
+            KbDocument.id.in_(document_ids),
+            *scoped_conditions(KbDocument, user, "knowledge:authorization:manage"),
+            document_condition(user),
+            base_visibility_condition(user, KbDocument.knowledge_base_id, KbDocument.org_id, "knowledge:authorization:manage"),
+        )
+        deletable.update((await session.exec(managed)).all())
+    remaining = [doc_id for doc_id in document_ids if doc_id not in deletable]
+    if remaining and "knowledge:contribute" in user.permissions:
+        owned = owned_document_deletion_statement(user).with_only_columns(KbDocument.id).where(KbDocument.id.in_(remaining))
+        deletable.update((await session.execute(owned)).scalars().all())
+    return deletable
+
+
 async def document_ids_in_deletion_scope(session, user, document_ids):
     statements = []
     if "knowledge:authorization:manage" in user.permissions:
@@ -637,8 +730,11 @@ async def version_summaries(session, document_ids):
 
 
 async def version_schema_ready(session):
+    cache_key = _schema_cache_key(session)
+    if cache_key is not None and cache_key in _VERSION_SCHEMA_READY:
+        return True
     # 旧版有表但没有基线字段，部署新代码后应提示升级，不能直接查询不存在的列。
-    return bool((await session.execute(text("""
+    ready = bool((await session.execute(text("""
         SELECT EXISTS (
             SELECT 1 FROM pg_attribute
             WHERE attrelid = to_regclass('kb_document_version')
@@ -663,6 +759,9 @@ async def version_schema_ready(session):
         AND EXISTS (SELECT 1 FROM pg_attribute
             WHERE attrelid = to_regclass('kb_document') AND attname = 'folder_id' AND NOT attisdropped)
     """))).scalar())
+    if ready and cache_key is not None:
+        _VERSION_SCHEMA_READY.add(cache_key)
+    return ready
 
 
 async def require_version_schema(session):
@@ -938,10 +1037,11 @@ def read_grant_condition(user, *, include_creator=False):
             and_(KbDocument.is_base_permissions_inherited.is_(True),
                  KbReadGrant.knowledge_base_id == KbDocument.knowledge_base_id))))
     creator = document_creator_condition(user) if include_creator else False
-    return or_(creator, explicit, and_(KbDocument.is_base_permissions_inherited.is_(True),
+    ordinary = or_(creator, explicit, and_(KbDocument.is_base_permissions_inherited.is_(True),
         or_(explicit_base_manage_condition(user, KbDocument.knowledge_base_id, KbDocument.org_id),
             position_member_condition(user, KbDocument.knowledge_base_id, KbDocument.org_id),
             base_member_condition(user, KbDocument.knowledge_base_id, KbDocument.org_id, include_readers=True))))
+    return restrict_project(user, KbDocument.knowledge_base_id, KbDocument.org_id, "BASE_READERS", ordinary)
 
 
 async def human_can_read(session, document_id, user):

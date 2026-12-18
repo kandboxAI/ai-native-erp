@@ -528,3 +528,72 @@ def test_replace_personal_file_rejects_identical_content_and_indexing_target(mon
         asyncio.run(personal.replace_file(user, old_id, new_id))
     assert indexing_err.value.status_code == 409
     assert "解析中" in indexing_err.value.message
+
+
+def test_personal_browse_uses_readonly_engine_lookup_without_mutating_models(monkeypatch):
+    user = SimpleNamespace(user_id=uuid4(), org_id=uuid4(), tenant_id=uuid4(), tenant_schema="t_test")
+    file_id = uuid4()
+    row = SimpleNamespace(
+        id=file_id, original_file_name="方案.md", content_type="text/markdown",
+        file_size=128, business_sub_id=None, bound_at="2026-12-18T00:00:00Z", flex_form={},
+    )
+
+    @asynccontextmanager
+    async def sessions():
+        yield object()
+
+    engine = SimpleNamespace(documents=AsyncMock(return_value=[{
+        "id": "wk-1", "parse_status": "completed", "enable_status": "enabled",
+        "metadata": {"erp_attachment_id": str(file_id)},
+    }]))
+    mutating = AsyncMock(side_effect=AssertionError("browse must not call mutating engine_base"))
+    readonly = AsyncMock(return_value=(engine, "base-1"))
+
+    monkeypatch.setattr(personal, "get_session_context", sessions)
+    monkeypatch.setattr(personal, "active_connection_scope", AsyncMock(return_value=(uuid4(), None)))
+    monkeypatch.setattr(personal, "require_folder", AsyncMock())
+    monkeypatch.setattr(personal.repo, "child_folders", AsyncMock(return_value=[]))
+    monkeypatch.setattr(personal.repo, "file_page", AsyncMock(return_value=([row], 1)))
+    monkeypatch.setattr(personal.repo, "online_documents_by_files", AsyncMock(return_value={}))
+    monkeypatch.setattr(personal, "engine_base", mutating)
+    monkeypatch.setattr(personal, "_existing_engine_base", readonly)
+
+    result = asyncio.run(personal.browse(user, None, "", 1, 20))
+    assert result["total"] == 1
+    assert result["files"][0]["status_code"] == "ready"
+    readonly.assert_awaited_once()
+    mutating.assert_not_awaited()
+
+
+def test_material_read_document_serves_published_managed_markdown_without_engine(monkeypatch):
+    from app.modules.knowledge import service as kb_service
+
+    doc_id, org_id = uuid4(), uuid4()
+    user = SimpleNamespace(
+        user_id=uuid4(), org_id=org_id,
+        enabled_plugin_keys=["knowledge"], permissions=[kb_service.READ],
+    )
+    document = SimpleNamespace(
+        id=doc_id, org_id=org_id, document_name="制度说明.md",
+        source_hash_snapshot="snap-1", weknora_knowledge_no="wk-doc-1", has_external_changes=False,
+    )
+    version = SimpleNamespace(
+        org_id=org_id, weknora_knowledge_no="wk-doc-1",
+        source_kind_key="manual", content="# 制度正文\n\n第一条",
+    )
+
+    @asynccontextmanager
+    async def sessions():
+        yield object()
+
+    engine_read = AsyncMock(side_effect=AssertionError("should not call external engine"))
+    monkeypatch.setattr(kb_service, "get_session_context", sessions)
+    monkeypatch.setattr(kb_service, "is_model_request", lambda: False)
+    monkeypatch.setattr(kb_service.repo, "readable_documents", AsyncMock(return_value=[(document, object(), object())]))
+    monkeypatch.setattr(kb_service.repo, "published_contents", AsyncMock(return_value={doc_id: version}))
+    monkeypatch.setattr(kb_service, "read_document", engine_read)
+
+    result = asyncio.run(kb_service.material_read_document(doc_id, user, 1, 8))
+    assert result["total_chunks"] == 1
+    assert result["chunks"] == [{"chunk_no": None, "chunk_index": 0, "content": "# 制度正文\n\n第一条", "truncated": False}]
+    engine_read.assert_not_awaited()

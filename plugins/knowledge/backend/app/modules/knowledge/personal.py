@@ -4,6 +4,7 @@ import base64
 import binascii
 import logging
 import math
+import time
 from pathlib import PurePath
 from uuid import UUID
 
@@ -27,6 +28,79 @@ logger = logging.getLogger(__name__)
 MAX_PREVIEW_BYTES = 200_000
 TEXT_EXTENSIONS = {".md", ".markdown", ".txt", ".csv"}
 ATTACHMENT_METADATA_KEY = "erp_attachment_id"
+_PERSONAL_BASE_CACHE_TTL_SECONDS = 300.0
+_PERSONAL_REMOTE_DOCS_CACHE_TTL_SECONDS = 20.0
+_personal_base_cache: dict[tuple[str, UUID, UUID], tuple[str, float]] = {}
+_personal_remote_docs_cache: dict[tuple[str, UUID, UUID], tuple[list[dict], float]] = {}
+
+
+def _personal_base_cache_key(user, connection_id: UUID) -> tuple[str, UUID, UUID]:
+    return (str(getattr(user, "tenant_schema", "") or getattr(user, "tenant_id", "")), connection_id, user.user_id)
+
+
+def _cached_personal_base(user, connection_id: UUID) -> str | None:
+    entry = _personal_base_cache.get(_personal_base_cache_key(user, connection_id))
+    if entry is None:
+        return None
+    base_no, expires_at = entry
+    if time.monotonic() >= expires_at:
+        _personal_base_cache.pop(_personal_base_cache_key(user, connection_id), None)
+        return None
+    return base_no
+
+
+def _remember_personal_base(user, connection_id: UUID, base_no: str) -> None:
+    if len(_personal_base_cache) >= 1024:
+        now = time.monotonic()
+        for key in [k for k, (_, exp) in _personal_base_cache.items() if exp <= now]:
+            _personal_base_cache.pop(key, None)
+        if len(_personal_base_cache) >= 1024:
+            _personal_base_cache.clear()
+    _personal_base_cache[_personal_base_cache_key(user, connection_id)] = (
+        base_no, time.monotonic() + _PERSONAL_BASE_CACHE_TTL_SECONDS,
+    )
+
+
+def _forget_personal_base(user, connection_id: UUID) -> None:
+    key = _personal_base_cache_key(user, connection_id)
+    _personal_base_cache.pop(key, None)
+    _personal_remote_docs_cache.pop(key, None)
+
+
+def _invalidate_personal_remote_docs(user, connection_id: UUID | None) -> None:
+    if connection_id is not None:
+        _personal_remote_docs_cache.pop(_personal_base_cache_key(user, connection_id), None)
+        return
+    tenant_key = str(getattr(user, "tenant_schema", "") or getattr(user, "tenant_id", ""))
+    for key in [k for k in _personal_remote_docs_cache if k[0] == tenant_key and k[2] == user.user_id]:
+        _personal_remote_docs_cache.pop(key, None)
+
+
+def _cached_personal_remote_docs(user, connection_id: UUID) -> list[dict] | None:
+    entry = _personal_remote_docs_cache.get(_personal_base_cache_key(user, connection_id))
+    if entry is None:
+        return None
+    docs, expires_at = entry
+    if time.monotonic() >= expires_at:
+        _personal_remote_docs_cache.pop(_personal_base_cache_key(user, connection_id), None)
+        return None
+    return docs
+
+
+def _remember_personal_remote_docs(user, connection_id: UUID, remote_docs: list[dict]) -> None:
+    # 存在正在解析的文档时不缓存，确保轮询能够立即看到完成状态。
+    if any(isinstance(doc, dict) and doc.get("parse_status") in {"pending", "processing", "running", "finalizing"} for doc in remote_docs):
+        _invalidate_personal_remote_docs(user, connection_id)
+        return
+    if len(_personal_remote_docs_cache) >= 512:
+        now = time.monotonic()
+        for key in [k for k, (_, exp) in _personal_remote_docs_cache.items() if exp <= now]:
+            _personal_remote_docs_cache.pop(key, None)
+        if len(_personal_remote_docs_cache) >= 512:
+            _personal_remote_docs_cache.clear()
+    _personal_remote_docs_cache[_personal_base_cache_key(user, connection_id)] = (
+        remote_docs, time.monotonic() + _PERSONAL_REMOTE_DOCS_CACHE_TTL_SECONDS,
+    )
 
 FILE_SCENE = register_file_scene(repo.SCENE, kinds={"document", "image", "video", "other"}, max_bytes=DOCUMENT_MAX_BYTES,
                                  extra_content_types={"text/plain": "txt", "text/markdown": "md", "text/csv": "csv"})
@@ -116,6 +190,7 @@ async def engine_base(session, user):
         raise AppException("个人知识库归属校验失败", status_code=502)
     if matches:
         await apply_default_models(engine, connection, base)
+    _remember_personal_base(user, connection.id, base["id"])
     return engine, base["id"]
 
 
@@ -207,11 +282,17 @@ async def browse(user, folder_id, query, page, page_size, *, recent=False):
         statuses: dict[UUID, str] = {}
         if records and not recent:
             links = await repo.online_documents_by_files(session, user.user_id, [row.id for row in records])
-            try:
-                engine, base_no = await engine_base(session, user)
-                remote_docs = await engine.documents(base_no)
-            except AppException:
-                remote_docs = None
+            remote_docs = _cached_personal_remote_docs(user, connection_id)
+            if remote_docs is None:
+                try:
+                    engine, base_no = await _existing_engine_base(session, user)
+                    remote_docs = await engine.documents(base_no) if engine is not None and base_no is not None else None
+                except AppException:
+                    _forget_personal_base(user, connection_id)
+                    remote_docs = None
+                else:
+                    if remote_docs is not None and engine is not None and getattr(engine, "transport", None) is None:
+                        _remember_personal_remote_docs(user, connection_id, remote_docs)
             if remote_docs is not None:
                 by_id = {doc.get("id"): doc for doc in remote_docs if isinstance(doc, dict) and doc.get("id")}
                 by_attachment = {
@@ -287,6 +368,7 @@ async def save_file(user, folder_id, file_id):
             raise
         result = file_metadata(saved)
         await session.commit()
+        _invalidate_personal_remote_docs(user, connection_id)
         return result
 
 
@@ -458,6 +540,7 @@ async def replace_file(user, target_file_id, new_file_id):
         )
         status_code = _remote_status_code(remote_created) if isinstance(remote_created, dict) else "indexing"
         result = file_metadata(saved, status_code=status_code)
+    _invalidate_personal_remote_docs(user, connection_id)
     if previous_no and engine is not None and base_no is not None:
         try:
             await engine.delete_document(previous_no, base_no)
@@ -571,6 +654,7 @@ async def delete_file(user, file_id):
             session, file_id, org_id=user.org_id, scene_code=repo.SCENE,
             business_type_code=repo.BUSINESS_TYPE, business_id=user.user_id,
         )
+    _invalidate_personal_remote_docs(user, getattr(getattr(engine, "connection", None), "id", None))
     return {"id": file_id, "deleted": True}
 
 
@@ -716,6 +800,7 @@ async def write_markdown(user, payload):
             old = await files.remove_bound_reference(session, previous.id, org_id=previous.org_id,
                 scene_code=repo.SCENE, business_type_code=repo.BUSINESS_TYPE, business_id=user.user_id)
         result = file_metadata(saved)
+    _invalidate_personal_remote_docs(user, connection_id)
     if previous_no:
         try:
             await engine.delete_document(previous_no, base_no)
@@ -736,6 +821,10 @@ async def _existing_engine_base(session, user):
         return None, None
     connection, = connections
     engine = await service.client(connection, user)
+    if getattr(engine, "transport", None) is None:
+        cached_base_no = _cached_personal_base(user, connection.id)
+        if cached_base_no is not None:
+            return engine, cached_base_no
     tenant_no = connection.weknora_tenant_no
     name = str(user.user_id)
     description = f"{PERSONAL_BASE_MARKER}{user.tenant_id}:{name}"
@@ -746,6 +835,8 @@ async def _existing_engine_base(session, user):
         return None, None
     if len(matches) != 1 or matches[0].get("description") != description:
         raise AppException("个人知识库归属冲突，请联系管理员", status_code=409)
+    if getattr(engine, "transport", None) is None:
+        _remember_personal_base(user, connection.id, matches[0]["id"])
     return engine, matches[0]["id"]
 
 

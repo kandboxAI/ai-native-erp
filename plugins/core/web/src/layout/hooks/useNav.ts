@@ -20,6 +20,8 @@ import Fullscreen from "~icons/ri/fullscreen-fill";
 
 export function useNav() {
   const logoFailed = ref(false);
+  const failedAvatarUrl = ref("");
+  const refreshedAvatarUrl = ref("");
   const pureApp = useAppStoreHook();
   const routers = useRouter().options.routes;
   const { isFullscreen, toggle } = useFullscreen();
@@ -37,12 +39,30 @@ export function useNav() {
     };
   });
 
-  /** 头像（如果头像为空则使用 src/assets/user.jpg ） */
+  /** 头像（如果头像为空或签名链接失效则回退 src/assets/user.jpg，并在首次失效时刷新签名） */
   const userAvatar = computed(() => {
-    return isAllEmpty(useUserStoreHook()?.avatar)
-      ? Avatar
-      : useUserStoreHook()?.avatar;
+    const avatar = useUserStoreHook()?.avatar;
+    if (isAllEmpty(avatar) || avatar === failedAvatarUrl.value) {
+      return Avatar;
+    }
+    return avatar;
   });
+
+  function onAvatarError() {
+    const current = useUserStoreHook()?.avatar ?? "";
+    if (!current || current === Avatar) return;
+    failedAvatarUrl.value = current;
+    if (refreshedAvatarUrl.value === current) return;
+    refreshedAvatarUrl.value = current;
+    void useUserStoreHook()
+      .refreshCurrentUser()
+      .then(() => {
+        if (useUserStoreHook()?.avatar !== current) {
+          failedAvatarUrl.value = "";
+        }
+      })
+      .catch(() => undefined);
+  }
 
   /** 昵称（如果昵称为空则显示用户名） */
   const username = computed(() => {
@@ -164,6 +184,7 @@ export function useNav() {
     pureApp,
     username,
     userAvatar,
+    onAvatarError,
     avatarsStyle,
     tooltipEffect,
     toAccountSettings,

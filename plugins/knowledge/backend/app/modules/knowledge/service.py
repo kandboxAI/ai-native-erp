@@ -285,10 +285,54 @@ async def bases(user):
     library_permission(user)
     async with get_session_context() as session:
         records = await repo.library_bases(session, user)
-        managed = await repo.manageable_base_ids(session, user)
-        contributed = await repo.contributable_base_ids(session, user)
+        if not records:
+            return []
+        base_ids = [row.id for row in records]
+        managed = await repo.manageable_base_ids(session, user, base_ids=base_ids)
+        remaining_ids = [base_id for base_id in base_ids if base_id not in managed]
+        contributed = await repo.contributable_base_ids(session, user, base_ids=remaining_ids) if remaining_ids else set()
         return [{**public_row(row), "can_manage": row.id in managed,
                  "can_contribute": row.id in managed or row.id in contributed} for row in records]
+
+
+async def material_bases(user):
+    """桌面端知识库与共享协作清单：单次会话内完成可见库、投稿权限与非空协作会话聚合。"""
+    from . import collaboration_repository as collab_repo
+    from . import collaboration_service as collab_service
+
+    library_permission(user)
+    async with get_session_context() as session:
+        records = [row for row in await repo.library_bases(session, user) if row.is_active]
+        if not records:
+            return []
+        base_ids = [row.id for row in records]
+        managed = await repo.manageable_base_ids(session, user, base_ids=base_ids)
+        remaining_ids = [base_id for base_id in base_ids if base_id not in managed]
+        contributed = await repo.contributable_base_ids(session, user, base_ids=remaining_ids) if remaining_ids else set()
+        chats_by_base = await collab_repo.active_chats_for_bases(session, base_ids)
+        items = []
+        for row in records:
+            chat_rows, has_more = chats_by_base.get(row.id, ([], False))
+            items.append({
+                "id": str(row.id),
+                "knowledge_base_name": row.knowledge_base_name,
+                "can_contribute": (row.id in managed or row.id in contributed) and str(row.org_id) == str(user.org_id),
+                "is_review_exempt": bool(row.is_review_exempt),
+                "project_id": str(row.owner_entity_id) if row.owner_key == "mini.project" and row.owner_entity_id is not None else None,
+                "has_collaboration_chats": bool(chat_rows),
+                "collaboration_sessions": {
+                    "items": [
+                        {
+                            **collab_service.chat_item(chat),
+                            "knowledge_base_id": str(row.id),
+                            "knowledge_base_name": row.knowledge_base_name,
+                        }
+                        for chat in chat_rows
+                    ],
+                    "more": has_more,
+                },
+            })
+        return items
 
 
 async def base_options(payload, user):
@@ -701,17 +745,33 @@ def _latest_updater_id(document, history):
     return document.updated_by or document.created_by
 
 
-async def documents(user, base_id=None, *, query="", offset=0, limit=200, folder_id=None):
+async def documents(
+    user,
+    base_id=None,
+    *,
+    query="",
+    offset=0,
+    limit=200,
+    folder_id=None,
+    include_engine_metadata=True,
+    include_read_access=True,
+):
     library_permission(user)
     async with get_session_context() as session:
         await repo.require_access_schema(session)
         folder_filter = {} if folder_id is None else {"folder_id": folder_id}
         records = await repo.management_documents(session, user, base_id, query=query, offset=offset, limit=limit, **folder_filter)
-        writable_ids = await repo.writable_document_ids(session, user, [row[0].id for row in records])
-        versions = await repo.version_summaries(session, [row[0].id for row in records])
+        if not records:
+            return []
+        doc_ids = [row[0].id for row in records]
+        writable_ids = await repo.writable_document_ids(session, user, doc_ids)
+        versions = await repo.version_summaries(session, doc_ids)
         # 只读访问不返回待发布版本及其他人员的授权明细。
         versions = [version for version in versions if version.document_id in writable_ids or version.status_code == "published"]
-        read_access = await read_access_summaries(session, [row[0] for row in records if row[0].id in writable_ids])
+        read_access = (
+            await read_access_summaries(session, [row[0] for row in records if row[0].id in writable_ids])
+            if include_read_access else {}
+        )
         by_document = defaultdict(list)
         for version in versions:
             by_document[version.document_id].append(version)
@@ -723,14 +783,28 @@ async def documents(user, base_id=None, *, query="", offset=0, limit=200, folder
         if is_model_request():
             audit_names = {}
             updater_avatars = {}
+            deletion_status = {
+                document.id: {"can_delete": False, "delete_unavailable_reason": "删除知识文档仅允许人工在 ERP 办理"}
+                for document, _base, _connection in records
+            }
         else:
             actor_ids = {row[0].created_by for row in records if row[0].created_by}
             actor_ids.update(uid for uid in updater_ids_by_doc.values() if uid)
             audit_names = await repo.audit_user_names(session, actor_ids)
             updater_uid_set = {uid for uid in updater_ids_by_doc.values() if uid}
             updater_avatars = await avatar_service.urls_for_users(session, {uid: None for uid in updater_uid_set})
-        deletion_status = {document.id: await document_deletion_status(session, document, versions, user)
-                           for document, _base, _connection in records}
+            has_write_perm = bool({AUTHORIZATION, CONTRIBUTE}.intersection(user.permissions))
+            deletable_ids = await repo.deletable_document_ids(session, user, doc_ids) if has_write_perm else set()
+            deletion_status = {}
+            for document, _base, _connection in records:
+                if document.id not in deletable_ids:
+                    reason = (
+                        "缺少知识文档维护权限" if not has_write_perm
+                        else "文档不在你的删除范围内。你可以删除自己创建且仍有维护权限的文档"
+                    )
+                else:
+                    reason = await document_deletion_reason(session, document, by_document[document.id], user)
+                deletion_status[document.id] = {"can_delete": not reason, "delete_unavailable_reason": reason}
     groups = defaultdict(list)
     for record in records:
         groups[record[2].id, record[1].weknora_base_no].append(record)
@@ -738,12 +812,17 @@ async def documents(user, base_id=None, *, query="", offset=0, limit=200, folder
     for group in groups.values():
         reason = ""
         metadata = {}
-        try:
-            engine = await client(group[0][2], user)
-            metadata = await engine.document_metadata({document.weknora_knowledge_no: base.weknora_base_no
-                                                       for document, base, _ in group if document.weknora_knowledge_no})
-        except AppException:
-            reason = "未能核实引擎来源，编辑已关闭，请检查连接后刷新"
+        metadata_targets = {
+            document.weknora_knowledge_no: base.weknora_base_no
+            for document, base, _ in group
+            if document.weknora_knowledge_no and (include_engine_metadata or not by_document[document.id])
+        }
+        if metadata_targets:
+            try:
+                engine = await client(group[0][2], user)
+                metadata = await engine.document_metadata(metadata_targets)
+            except AppException:
+                reason = "未能核实引擎来源，编辑已关闭，请检查连接后刷新"
         for document, base, connection in group:
             remote = metadata.get(document.weknora_knowledge_no, {})
             engine_status = "unpublished"
@@ -823,15 +902,53 @@ async def documents(user, base_id=None, *, query="", offset=0, limit=200, folder
     return [items[str(document.id)] for document, _base, _connection in records]
 
 
-async def document_page(user, base_id, query, page, page_size, *, folder_id=None):
+async def document_page(
+    user,
+    base_id,
+    query,
+    page,
+    page_size,
+    *,
+    folder_id=None,
+    include_engine_metadata=True,
+    include_read_access=True,
+):
     library_permission(user)
     if folder_id not in (None, "root") and base_id is None:
         raise AppException("筛选文件夹前请选择知识库", status_code=422)
     folder_filter = {} if folder_id is None else {"folder_id": folder_id}
+    if page == 1:
+        items = await documents(
+            user,
+            base_id,
+            query=query,
+            offset=0,
+            limit=page_size,
+            include_engine_metadata=include_engine_metadata,
+            include_read_access=include_read_access,
+            **folder_filter,
+        )
+        if len(items) < page_size:
+            return {"items": items, "total": len(items)}
+        async with get_session_context() as session:
+            await repo.require_access_schema(session)
+            total = await repo.management_document_count(session, user, base_id, query, **folder_filter)
+        return {"items": items, "total": total}
     async with get_session_context() as session:
         await repo.require_access_schema(session)
         total = await repo.management_document_count(session, user, base_id, query, **folder_filter)
-    items = await documents(user, base_id, query=query, offset=(page - 1) * page_size, limit=page_size, **folder_filter)
+    if total == 0:
+        return {"items": [], "total": 0}
+    items = await documents(
+        user,
+        base_id,
+        query=query,
+        offset=(page - 1) * page_size,
+        limit=page_size,
+        include_engine_metadata=include_engine_metadata,
+        include_read_access=include_read_access,
+        **folder_filter,
+    )
     return {"items": items, "total": total}
 
 
@@ -968,6 +1085,8 @@ async def write_grant(payload, user):
     async with get_session_context() as session:
         await repo.require_access_schema(session)
         document, base = await grant_target(session, payload, user, for_update=True)
+        if getattr(base, "owner_key", None) == "mini.project":
+            raise AppException("项目关联知识库的成员权限请在项目协作中管理", status_code=409)
         if not await repo.grant_subject_exists(session, payload, user):
             raise AppException("授权用户或角色不存在、已停用或不在管理范围内", status_code=404)
         row = await repo.find_grant(session, payload)
@@ -989,6 +1108,8 @@ async def batch_grants(payload, user):
             if len(records) != len(payload.document_ids):
                 raise AppException("所选文档已删除或不在管理范围内，请刷新后重试", status_code=404)
             targets = [(document, base) for document, base, _connection in records]
+        if any(getattr(base, "owner_key", None) == "mini.project" for _, base in targets):
+            raise AppException("项目关联知识库的成员权限请在项目协作中管理", status_code=409)
         subjects = ([{"user_id": item} for item in payload.user_ids] + [{"role_id": item} for item in payload.role_ids]
                     + [{"department_id": item} for item in payload.department_ids])
         if payload.action == "grant":
@@ -1165,6 +1286,23 @@ async def subjects(user):
         return await repo.subject_options(session, user)
 
 
+async def base_business_members(item_id, user):
+    """返回由业务实体（如项目协作）动态关联的成员及对应权限，不复制写入授权表。"""
+    require(user, AUTHORIZATION)
+    if is_model_request():
+        raise AppException("知识库业务关联成员仅支持人工查看", status_code=403)
+    async with get_session_context() as session:
+        await repo.require_access_schema(session)
+        base = await get(session, KbKnowledgeBase, item_id, user, AUTHORIZATION)
+        owner_key = getattr(base, "owner_key", None)
+        managed_by_owner = owner_key == "mini.project"
+        if not base.is_active or not owner_key:
+            return {"is_managed_by_owner": managed_by_owner, "owner_key": owner_key, "members": []}
+        provider = business_scope.providers("BASE_MEMBER_DETAILS").get(owner_key)
+        members = await provider(session, user, base) if provider is not None else []
+        return {"is_managed_by_owner": managed_by_owner, "owner_key": owner_key, "members": members}
+
+
 async def verify_managed_content(engine, records):
     managed = [record for record in records if record[0].is_managed_markdown]
     if not managed:
@@ -1319,6 +1457,43 @@ async def read_published_markdown(item_id: UUID, user):
             raise AppException("此文档暂无可阅读的完整正式正文，请联系负责人核对", status_code=409)
         return {"document_id": str(document.id), "document_name": version.document_name,
                 "version_no": version.version_no, "content": version.content}
+
+
+async def material_read_document(item_id: UUID, user, page: int, page_size: int):
+    """桌面知识库人工预览：已发布的 ERP 托管 Markdown 直接从数据库读取，避免多跳访问外部引擎。"""
+    require(user, READ)
+    if is_model_request():
+        raise AppException("此知识库入口仅限人工操作", status_code=403)
+    async with get_session_context() as session:
+        records = await repo.readable_documents(session, user, [item_id], include_creator=True, human_preview=True)
+        if not records:
+            raise AppException("文档不存在或无权访问", status_code=404)
+        document, _base, _connection = records[0]
+        version = (await repo.published_contents(session, [document.id])).get(document.id)
+        if (
+            not document.has_external_changes
+            and version is not None
+            and version.org_id == document.org_id
+            and version.weknora_knowledge_no == document.weknora_knowledge_no
+            and version.source_kind_key == "manual"
+            and isinstance(version.content, str)
+        ):
+            chunks = (
+                [{"chunk_no": None, "chunk_index": 0, "content": version.content, "truncated": False}]
+                if page == 1
+                else []
+            )
+            return {
+                "scope": "shared",
+                "document_id": str(item_id),
+                "document_name": protected_text(document.document_name, 256),
+                "source_hash_snapshot": document.source_hash_snapshot,
+                "page": page,
+                "page_size": page_size,
+                "total_chunks": 1,
+                "chunks": chunks,
+            }
+    return await read_document(item_id, user, page, page_size, human_preview=True)
 
 
 async def read_document(item_id: UUID, user, page, page_size, *, source_hash_snapshot=None, chunk_no=None,

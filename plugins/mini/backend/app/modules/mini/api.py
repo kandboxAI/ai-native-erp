@@ -17,7 +17,7 @@ from . import employee_mcp_service
 from .viewer_context import MiniViewerProfile, coerce_mini_viewer
 from .employee_mcp_schemas import BindingBody
 from .employee_self_api import router as employee_self_router
-from . import project_task_service
+from . import project_task_service, project_collaboration
 from .project_task_schemas import ProjectTaskBody, ProjectTaskPatch
 from . import daily_report_service
 from .daily_report_schemas import DailyReportBody
@@ -320,6 +320,9 @@ async def export_payroll(period_month: str, user: AuthenticatedUser = Depends(bu
 
 
 class ProjectBody(OrganizationBody):
+    create_knowledge_base: bool = False
+    is_knowledge_review_exempt: bool | None = None
+    knowledge_base_id: UUID | None = None
     project_name: str
     customer_name: str | None = None
     status_code: str = "active"
@@ -381,18 +384,24 @@ class ProjectCostBody(OrganizationBody):
 
 @router.get("/projects", dependencies=_guard)
 async def project_list(user: AuthenticatedUser = Depends(business_user)):
-    return success_response(await service.projects(_org(user)))
+    rows = await service.projects(_org(user))
+    return success_response(await project_collaboration.annotate_projects(user.user, rows))
+
+
+@router.get("/project-knowledge-options", dependencies=_guard)
+async def project_knowledge_options(project_id: UUID | None = None, user=Depends(business_user)):
+    return success_response(await project_collaboration.base_options(user, project_id))
 
 
 @router.post("/projects", dependencies=_guard)
 async def create_project(body: ProjectBody, user: AuthenticatedUser = Depends(business_user)):
-    payload = body.model_dump(exclude={"pipeline_amount"} if "pipeline_amount" not in body.model_fields_set else set())
+    payload = body.model_dump(exclude={"pipeline_amount", "knowledge_base_id"} - body.model_fields_set)
     return success_response(await service.save_project(_org(user), user.user_id, None, payload))
 
 
 @router.put("/projects/{project_id}", dependencies=_guard)
 async def update_project(project_id: UUID, body: ProjectBody, user: AuthenticatedUser = Depends(business_user)):
-    payload = body.model_dump(exclude={"pipeline_amount"} if "pipeline_amount" not in body.model_fields_set else set())
+    payload = body.model_dump(exclude={"pipeline_amount", "knowledge_base_id"} - body.model_fields_set)
     return success_response(await service.save_project(_org(user), user.user_id, project_id, payload))
 
 
@@ -749,3 +758,18 @@ async def employee_account_bind(body: BindingBody, user: AuthenticatedUser = Dep
 @router.delete("/employee-account-bindings/{user_id}", dependencies=_guard)
 async def employee_account_unbind(user_id: UUID, employee_id: UUID, user: AuthenticatedUser = Depends(get_current_user)):
     return success_response(await employee_mcp_service.unbind_account(user, user_id, employee_id))
+
+
+@router.get("/projects/{project_id}/collaboration", dependencies=_guard)
+async def collaboration_overview(project_id: UUID, user=Depends(business_user)):
+    return success_response(await project_collaboration.overview(user, project_id))
+
+
+@router.post("/projects/{project_id}/collaboration", dependencies=_guard)
+async def enable_collaboration(project_id: UUID, user=Depends(business_user)):
+    return success_response(await project_collaboration.configure(user, project_id))
+
+
+@router.put("/projects/{project_id}/collaboration/members", dependencies=_guard)
+async def change_member(project_id: UUID, body: project_collaboration.MemberChange, user=Depends(business_user)):
+    return success_response(await project_collaboration.configure(user, project_id, body))

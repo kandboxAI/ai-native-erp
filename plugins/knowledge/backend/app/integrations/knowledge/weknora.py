@@ -1,5 +1,6 @@
 """WeKnora 0.8.3 适配：固定目标、精确文档范围、受控编辑及显式重排。"""
 
+import asyncio
 import hashlib
 import json
 import math
@@ -13,6 +14,21 @@ import httpx
 
 from pydantic import SecretStr
 from app.core.exceptions import AppException
+
+_POOLED_CLIENTS: dict[int, httpx.AsyncClient] = {}
+_POOL_LIMITS = httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0)
+
+
+def _get_pooled_client() -> httpx.AsyncClient:
+    """按当前事件循环复用连接池，避免每次请求 WeKnora 重复 TCP/TLS 握手；凭据仅按次传入请求头。"""
+    loop_id = id(asyncio.get_running_loop())
+    client = _POOLED_CLIENTS.get(loop_id)
+    if client is None or client.is_closed:
+        for stale_id in [key for key, item in _POOLED_CLIENTS.items() if item.is_closed]:
+            _POOLED_CLIENTS.pop(stale_id, None)
+        client = httpx.AsyncClient(follow_redirects=False, trust_env=False, limits=_POOL_LIMITS)
+        _POOLED_CLIENTS[loop_id] = client
+    return client
 
 SEARCH_BATCH_SIZE = 100
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -130,27 +146,39 @@ class WeKnoraClient:
     async def request(self, path, *, payload=None, params=None, method=None, files=None, allow_missing=False,
                       allow_legacy_vision_type=False):
         method = method or ("POST" if payload is not None or files is not None else "GET")
+        timeout = 60 if files else 20
+
+        async def execute(client: httpx.AsyncClient):
+            async with client.stream(
+                method, self.base_url + path, headers=self.headers, json=payload, files=files, params=params, timeout=timeout,
+            ) as response:
+                if response.status_code == 404 and allow_missing:
+                    return None, False
+                if response.status_code == 404 and method == "GET" and re.fullmatch(r"/knowledge/[a-zA-Z0-9_-]{1,128}", path):
+                    raise AppException("引擎文档已不存在，请从已归档版本恢复或删除 ERP 登记", status_code=404)
+                if response.status_code == 409 and method == "POST" and path.endswith("/knowledge/file"):
+                    raise AppException("知识库中已存在内容完全相同的文件，无需重复上传", status_code=409)
+                legacy_vision_error = allow_legacy_vision_type and response.status_code == 400
+                if response.status_code not in (200, 201) and not legacy_vision_error:
+                    raise AppException("知识引擎调用失败，请管理员检查连接与模型配置", status_code=502)
+                raw = bytearray()
+                async for piece in response.aiter_bytes():
+                    raw.extend(piece)
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        raise AppException("知识引擎响应过大，请缩小查询范围", status_code=502)
+            return json.loads(raw), legacy_vision_error
+
         try:
-            async with httpx.AsyncClient(timeout=60 if files else 20, follow_redirects=False, trust_env=False, transport=self.transport) as client:
-                async with client.stream(method, self.base_url + path, headers=self.headers, json=payload, files=files, params=params) as response:
-                    if response.status_code == 404 and allow_missing:
-                        return None
-                    if response.status_code == 404 and method == "GET" and re.fullmatch(r"/knowledge/[a-zA-Z0-9_-]{1,128}", path):
-                        raise AppException("引擎文档已不存在，请从已归档版本恢复或删除 ERP 登记", status_code=404)
-                    if response.status_code == 409 and method == "POST" and path.endswith("/knowledge/file"):
-                        raise AppException("知识库中已存在内容完全相同的文件，无需重复上传", status_code=409)
-                    legacy_vision_error = allow_legacy_vision_type and response.status_code == 400
-                    if response.status_code not in (200, 201) and not legacy_vision_error:
-                        raise AppException("知识引擎调用失败，请管理员检查连接与模型配置", status_code=502)
-                    raw = bytearray()
-                    async for piece in response.aiter_bytes():
-                        raw.extend(piece)
-                        if len(raw) > MAX_RESPONSE_BYTES:
-                            raise AppException("知识引擎响应过大，请缩小查询范围", status_code=502)
-            body = json.loads(raw)
+            if self.transport is None:
+                body, legacy_vision_error = await execute(_get_pooled_client())
+            else:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, transport=self.transport) as client:
+                    body, legacy_vision_error = await execute(client)
         except (httpx.HTTPError, ValueError):
             # 不透传第三方错误正文、URL 或请求头，避免凭据及原始业务内容泄漏。
             raise AppException("知识引擎暂不可用或响应无效，请稍后重试", status_code=502) from None
+        if body is None:
+            return None
         if legacy_vision_error:
             error = body.get("error") if isinstance(body, dict) else None
             if isinstance(error, dict) and error.get("message") == "vlm_config.model_id: model type is KnowledgeQA, want VLLM":

@@ -7,6 +7,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import inspect
 from typing import Any
 from uuid import UUID
 
@@ -202,7 +203,13 @@ class AuthRepository:
                    for name in manifest.module_names}
         extra = {}
         for module in iter_module_attr("auth_grants", only=modules):
-            for key, scope in (await module.permission_scopes(session, user)).items():
+            params = inspect.signature(module.permission_scopes).parameters
+            scopes = (
+                await module.permission_scopes(session, user, enabled_plugin_keys=enabled_plugin_keys)
+                if "enabled_plugin_keys" in params
+                else await module.permission_scopes(session, user)
+            )
+            for key, scope in scopes.items():
                 extra.setdefault(key, []).append(scope)
         if not extra:
             return grants

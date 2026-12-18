@@ -3,7 +3,7 @@ key = "mini"
 name = "经营"
 layer = "L3"
 version = "0.1.3"
-requires = []
+requires = ["knowledge>=0.5.1"]
 module_codes = ["mini"]
 module_names = ["mini"]
 table_prefixes = ["mini_"]

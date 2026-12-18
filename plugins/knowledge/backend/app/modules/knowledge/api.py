@@ -1,5 +1,6 @@
 """知识管理与受控读取入口；请求不接受客户端身份、schema 或外部检索范围。"""
 
+import asyncio
 from uuid import UUID
 from typing import Annotated, Literal
 
@@ -18,7 +19,7 @@ from .sensitive_routes import SensitiveRequestRoute
 from . import service, governance, publication, workflow, configuration, folders, personal  # noqa: F401 注册知识版本的公共审批适配
 from . import collaboration_export, collaboration_service
 from .collaboration_schemas import (
-    CollaborationAuthorRead, CollaborationBrowse, CollaborationCreate, CollaborationExport, CollaborationRead, CollaborationRun, CollaborationSend, CollaborationSync, CollaborationTitle,
+    CollaborationAuthorRead, CollaborationBrowse, CollaborationCreate, CollaborationExport, CollaborationRead, CollaborationRun, CollaborationSend, CollaborationSync, CollaborationTitle, CollaborationUsage,
 )
 from .models import AiKnowledgeConnection, KbDocument, KbKnowledgeBase, KbReadGrant
 from .schemas import (
@@ -211,13 +212,7 @@ async def material_write_markdown(payload: PersonalMarkdownWrite, user: Authenti
 async def material_bases(user: AuthenticatedUser = PersonalUser):
     if not {service.READ, service.AUTHORIZATION, service.CONTRIBUTE}.intersection(user.permissions):
         return success_response([])
-    chat_base_ids = await collaboration_service.active_chat_base_ids(user)
-    return success_response([{
-        "id": row["id"], "knowledge_base_name": row["knowledge_base_name"],
-        "can_contribute": row["can_contribute"] and str(row["org_id"]) == str(user.org_id),
-        "is_review_exempt": row["is_review_exempt"],
-        "has_collaboration_chats": str(row["id"]) in chat_base_ids,
-    } for row in await service.bases(user) if row["is_active"]])
+    return success_response(await service.material_bases(user))
 
 
 @material_router.post("/collaboration-sessions")
@@ -242,6 +237,11 @@ async def collaboration_events(payload: CollaborationRead, user: AuthenticatedUs
 async def collaboration_send(payload: CollaborationSend, user: AuthenticatedUser = LibraryUser):
     service.library_permission(user)
     return success_response(await collaboration_service.send(user, payload))
+
+
+@material_router.post("/collaboration-usage")
+async def collaboration_usage(payload: CollaborationUsage, user: AuthenticatedUser = LibraryUser):
+    return success_response(await collaboration_service.sync_usage(user, payload))
 
 
 @material_router.post("/collaboration-sync")
@@ -289,8 +289,19 @@ async def collaboration_run_status(payload: CollaborationRun, user: Authenticate
 
 @material_router.post("/shared")
 async def material_shared(payload: SharedLibraryBrowse, user: AuthenticatedUser = LibraryUser):
-    directory = await folders.list_folders(payload.base_id, user)
-    documents = await service.document_page(user, payload.base_id, "", payload.page, 20, folder_id=payload.folder_id or "root")
+    directory, documents = await asyncio.gather(
+        folders.list_folders(payload.base_id, user),
+        service.document_page(
+            user,
+            payload.base_id,
+            "",
+            payload.page,
+            20,
+            folder_id=payload.folder_id or "root",
+            include_engine_metadata=False,
+            include_read_access=False,
+        ),
+    )
     documents["items"] = [{key: row.get(key) for key in (
         "id", "document_name", "updated_at", "document_type", "can_edit", "can_replace",
         "replace_unavailable_reason", "base_source_hash_snapshot", "version_status_code",
@@ -369,7 +380,7 @@ async def material_delete_shared(payload: SharedEditorRequest, user: Authenticat
 
 @material_router.post("/read")
 async def material_read(payload: SharedLibraryRead, user: AuthenticatedUser = Reader):
-    return success_response(await service.read_document(payload.document_id, user, payload.page, 8))
+    return success_response(await service.material_read_document(payload.document_id, user, payload.page, 8))
 
 
 @material_router.post("/shared-excel-link")
@@ -387,6 +398,11 @@ async def material_shared_document_link(payload: SharedEditorRequest, user: Auth
     return success_response(await governance.published_document_link(payload.document_id, user))
 
 
+@material_router.post("/shared-file-link")
+async def material_shared_file_link(payload: SharedEditorRequest, user: AuthenticatedUser = Reader):
+    return success_response(await governance.published_file_link(payload.document_id, user))
+
+
 router.include_router(material_router)
 # 私有资料可审计操作，文件正文、搜索词和原件链接不进入通用操作日志。
 for action, audit_action in (
@@ -400,10 +416,11 @@ for action, audit_action in (
     ))
 
 
-register_sensitive_rule(SensitiveAuditRule(
-    f"{router.prefix}{material_router.prefix}/shared-excel-link", frozenset({"POST"}),
-    "knowledge", "kb_document", "共享知识文档", action_code="read",
-))
+for action in ("shared-excel-link", "shared-file-link"):
+    register_sensitive_rule(SensitiveAuditRule(
+        f"{router.prefix}{material_router.prefix}/{action}", frozenset({"POST"}),
+        "knowledge", "kb_document", "共享知识文档", action_code="read",
+    ))
 
 
 @setup_router.get("/connection-setup", summary="人工读取自助接入准备状态与允许来源，不返回密钥")
@@ -852,3 +869,8 @@ async def read_for_harness(payload: ReadRequest, user: AuthenticatedUser = Reade
 async def position_members(item_id: UUID, user: AuthenticatedUser = AuthorizationManager):
     from .positions import members
     return success_response(await members(item_id, user))
+
+
+@router.get("/bases/{item_id}/business-members", summary="人工查看知识库由项目协作等业务动态关联的成员与权限")
+async def business_members(item_id: UUID, user: AuthenticatedUser = AuthorizationManager):
+    return success_response(await service.base_business_members(item_id, user))

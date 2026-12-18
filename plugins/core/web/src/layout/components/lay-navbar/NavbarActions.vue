@@ -21,6 +21,7 @@ const {
   onPanel,
   username,
   userAvatar,
+  onAvatarError,
   avatarsStyle,
   toAccountSettings,
   getDropdownItemStyle,
@@ -102,7 +103,7 @@ onBeforeUnmount(() => {
     <!-- 退出登录 -->
     <el-dropdown trigger="click" @visible-change="userMenuVisible = $event">
       <span class="el-dropdown-link navbar-bg-hover select-none">
-        <img :src="userAvatar" :style="avatarsStyle" />
+        <img :src="userAvatar" :style="avatarsStyle" @error="onAvatarError" />
         <p v-if="username" class="dark:text-white">{{ username }}</p>
       </span>
       <template #dropdown>

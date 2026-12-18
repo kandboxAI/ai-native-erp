@@ -27,7 +27,7 @@ def document_condition(user):
     clauses = [and_(KbDocument.owner_key.is_(None), KbDocument.owner_entity_id.is_(None))]
     for key, provider in providers().items():
         clauses.append(and_(KbDocument.owner_key == key, provider(user, KbDocument.owner_entity_id, KbDocument.org_id)))
-    return or_(*clauses)
+    return and_(or_(*clauses), restrict_project(user, KbDocument.knowledge_base_id, KbDocument.org_id, "BASE_READERS"))
 
 
 def base_member_condition(user, base_id, org_id, *, include_readers=False):
@@ -46,3 +46,26 @@ def base_member_condition(user, base_id, org_id, *, include_readers=False):
             provider(user, base.owner_entity_id, base.org_id))
             for key, provider in members.items())),
     ).correlate_except(base).exists()
+
+
+def project_access(user, base_id, org_id, operation):
+    """项目库只接受业务成员授权，未加载业务插件时不回退到普通授权。"""
+    from sqlalchemy.orm import aliased
+    from sqlmodel import select
+    from .models import KbKnowledgeBase
+    base = aliased(KbKnowledgeBase)
+    provider = providers(operation).get("mini.project")
+    allowed = provider(user, base.owner_entity_id, base.org_id) if provider else False
+    return select(base.id).where(
+        base.id == base_id, base.org_id == org_id, base.owner_key == "mini.project",
+        base.deleted_at.is_(None), base.is_active.is_(True), allowed,
+    ).correlate_except(base).exists()
+
+
+def restrict_project(user, base_id, org_id, operation, ordinary=True):
+    from sqlalchemy.orm import aliased
+    from sqlmodel import select
+    from .models import KbKnowledgeBase
+    base = aliased(KbKnowledgeBase)
+    project = select(base.id).where(base.id == base_id, base.owner_key == "mini.project").correlate_except(base).exists()
+    return or_(and_(~project, ordinary), project_access(user, base_id, org_id, operation))

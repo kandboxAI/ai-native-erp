@@ -728,3 +728,27 @@ class SampleFixedCostCharge(SQLModel, table=True):
 
 
 from .social_models import SocialBasis, SocialBill, SocialBillLine, PayrollPayment  # noqa: E402,F401
+
+
+class ProjectMember(SQLModel, table=True):
+    """项目协作授权独立于任务分派和财务权限。"""
+
+    __tablename__ = "mini_project_member"
+    __table_args__ = (
+        Index("uk_mini_project_member_project_id_user_id", "project_id", "user_id",
+              unique=True, postgresql_where=text("deleted_at is null")),
+        {"comment": "项目协作成员，每个项目和租户用户只保留一条有效授权。"},
+    )
+
+    id: UUID = id_field()
+    org_id: UUID = org_field()
+    project_id: UUID = Field(foreign_key="mini_project.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属经营项目"})
+    user_id: UUID = Field(foreign_key="sys_user.id", index=True, ondelete="RESTRICT", sa_column_kwargs={"comment": "同组织协作账号；敏感：个人"})
+    role_key: str = Field(max_length=16, sa_column_kwargs={"comment": "协作角色 owner 负责人、member 成员、reader 只读"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人")
+    flex_form: dict[str, Any] = flex_form_field()

@@ -1019,7 +1019,7 @@ async def _published_original_link(
     document_id: UUID,
     user,
     *,
-    allowed_extensions: set[str],
+    allowed_extensions: set[str] | None,
     invalid_message: str,
 ):
     """为有共享读取许可的人工用户签发当前正式原件的预览链接。"""
@@ -1041,7 +1041,7 @@ async def _published_original_link(
         attachment = await access.file_service.latest_for_business(session, BUSINESS_TYPE, version.id, scene_code=scene)
         if attachment is None or attachment.id != version.file_id or attachment.org_id != version.org_id:
             raise AppException("暂无可预览的正式原件", status_code=404)
-        if attachment.extension.lower().lstrip(".") not in allowed_extensions:
+        if allowed_extensions is not None and attachment.extension.lower().lstrip(".") not in allowed_extensions:
             raise AppException(invalid_message, status_code=415)
         return {**file_item(attachment), "document_id": str(document.id)}
 
@@ -1067,6 +1067,16 @@ async def published_document_link(document_id: UUID, user):
         user,
         allowed_extensions={"pdf", "doc", "docx", "ppt", "pptx"},
         invalid_message="此原件不是可转 PDF 预览的文档",
+    )
+
+
+async def published_file_link(document_id: UUID, user):
+    """为有共享读取许可的人工用户签发当前正式上传原件的下载链接。"""
+    return await _published_original_link(
+        document_id,
+        user,
+        allowed_extensions=None,
+        invalid_message="",
     )
 
 

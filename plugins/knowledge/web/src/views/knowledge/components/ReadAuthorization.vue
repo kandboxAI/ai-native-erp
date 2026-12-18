@@ -5,7 +5,9 @@ import {
   batchReadGrants,
   deleteGrant,
   listGrants,
+  listBusinessKnowledgeMembers,
   listPositionKnowledgeMembers,
+  type BusinessKnowledgeMember,
   type PositionKnowledgeMember,
   listSubjects,
   setDocumentInheritance,
@@ -30,11 +32,22 @@ const documents = ref<Document[]>([]);
 const grants = ref<Grant[]>([]);
 const operationGrants = ref<BaseOperationGrant[]>([]);
 const positionMembers = ref<PositionKnowledgeMember[]>([]);
+const businessMembers = ref<BusinessKnowledgeMember[]>([]);
+const isManagedByOwner = ref(false);
 const permission = ref<"read" | BaseOperationGrant["operation_key"]>("read");
 const permissionLabel = computed(
   () =>
     ({ read: "读取", contribute: "编辑", manage: "管理" })[permission.value],
 );
+const displayedBusinessMembers = computed(() =>
+  businessMembers.value.filter((row) =>
+    row.permissions.includes(permission.value),
+  ),
+);
+const permissionSummary = (permissions: BusinessKnowledgeMember["permissions"]) =>
+  permissions
+    .map((key) => ({ read: "读取", contribute: "编辑", manage: "管理" })[key])
+    .join(" / ");
 const displayedGrants = computed(() =>
   permission.value === "read"
     ? grants.value
@@ -109,6 +122,22 @@ async function run(action: () => Promise<void>) {
 
 async function refreshGrants() {
   grantsLoaded.value = false;
+  const targetBaseId = base.value?.id || singleDocument.value?.knowledge_base_id;
+  if (targetBaseId) {
+    const businessReply = await listBusinessKnowledgeMembers(targetBaseId);
+    isManagedByOwner.value = businessReply.data.is_managed_by_owner;
+    businessMembers.value = businessReply.data.members;
+  } else {
+    isManagedByOwner.value = false;
+    businessMembers.value = [];
+  }
+  if (isManagedByOwner.value) {
+    grants.value = [];
+    operationGrants.value = [];
+    positionMembers.value = [];
+    grantsLoaded.value = !isBatch.value;
+    return;
+  }
   if (permission.value !== "read" && base.value) {
     operationGrants.value = (
       await getBaseGovernance(base.value.id)
@@ -153,6 +182,8 @@ async function open(
   grants.value = [];
   operationGrants.value = [];
   positionMembers.value = [];
+  businessMembers.value = [];
+  isManagedByOwner.value = false;
   visible.value = true;
   await run(async () => {
     const [subjectReply] = await Promise.all([listSubjects(), refreshGrants()]);
@@ -369,13 +400,20 @@ defineExpose({ open });
         <p class="hint">{{ accessCheck.message }}</p>
       </template>
     </div>
-    <p v-if="base && permission === 'read'" class="hint">
+    <el-alert
+      v-if="isManagedByOwner"
+      title="此知识库已关联项目协作，权限由项目成员角色实时同步（负责人：读取 + 编辑 + 管理；成员：读取 + 编辑；只读：读取），请在「项目管理 -> 协作」中维护。"
+      type="info"
+      :closable="false"
+      class="mb-3"
+    />
+    <p v-if="!isManagedByOwner && base && permission === 'read'" class="hint">
       整库授权覆盖开启继承的现有及后续新增文档。敏感文档可关闭继承并单独授权；读取仍受组织数据范围及文档生效状态限制。
     </p>
-    <p v-else-if="base && permission === 'manage'" class="hint">
+    <p v-else-if="!isManagedByOwner && base && permission === 'manage'" class="hint">
       文件夹沿用所属知识库的管理许可。建库人的管理许可由系统保留。
     </p>
-    <div v-if="singleDocument" class="inheritance">
+    <div v-if="singleDocument && !isManagedByOwner" class="inheritance">
       <span>继承知识库授权</span>
       <el-switch
         :model-value="singleDocument.is_base_permissions_inherited"
@@ -392,7 +430,7 @@ defineExpose({ open });
       仅操作本次勾选的 {{ documents.length }}
       份文档。批量撤销只处理文档直接授权，继承授权需关闭继承或在整库授权中调整。
     </p>
-    <el-form label-width="80px" :disabled="loading">
+    <el-form v-if="!isManagedByOwner" label-width="80px" :disabled="loading">
       <el-form-item v-if="isBatch" label="操作">
         <el-radio-group v-model="operation"
           ><el-radio-button value="grant">批量授权</el-radio-button
@@ -448,94 +486,120 @@ defineExpose({ open });
       ></el-form-item>
     </el-form>
     <template v-if="!isBatch">
-      <el-alert
-        v-if="
-          permission === 'read' &&
-          grantsLoaded &&
-          !loading &&
-          !grants.length &&
-          !positionMembers.length
-        "
-        :title="
-          base
-            ? '尚未单独配置整库读取许可（库管理员与建库人默认具备读取权限）。如需开放给其他人，请选择用户、角色或部门授权。'
-            : '暂无可用的读取许可。请添加文档直接授权，或在知识库权限设置中配置读取权限。'
-        "
-        type="warning"
-        :closable="false"
-      />
-      <template
-        v-if="base && permission !== 'manage' && positionMembers.length"
-      >
-        <p>岗位继承的{{ permissionLabel }}账号</p>
+      <template v-if="isManagedByOwner || displayedBusinessMembers.length">
+        <p>项目协作同步的{{ permissionLabel }}账号</p>
         <ReListTable
-          list-key="ReadAuthorization-position-members"
+          list-key="ReadAuthorization-business-members"
           :list-controls="false"
-          :data="positionMembers"
+          :list-refresh="() => run(refreshGrants)"
+          v-loading="loading"
+          :data="displayedBusinessMembers"
           row-key="user_id"
-          max-height="240"
+          max-height="320"
+          :empty-text="`暂无项目协作${permissionLabel}成员`"
         >
-          <el-table-column prop="display_name" label="账号" />
-          <el-table-column prop="position_name" label="岗位" />
-          <el-table-column label="授权来源"
-            ><template #default>岗位继承</template></el-table-column
+          <el-table-column prop="display_name" label="账号" min-width="110" />
+          <el-table-column prop="role_label" label="项目角色" width="100" />
+          <el-table-column label="同步权限" width="150"
+            ><template #default="{ row }">{{
+              permissionSummary((row as BusinessKnowledgeMember).permissions)
+            }}</template></el-table-column
           >
-          <el-table-column label="维护方式"
-            ><template #default
-              >在用户岗位或任职中维护</template
+          <el-table-column prop="source_label" label="授权来源" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="maintain_hint" label="维护方式" width="140" />
+        </ReListTable>
+      </template>
+      <template v-if="!isManagedByOwner">
+        <el-alert
+          v-if="
+            permission === 'read' &&
+            grantsLoaded &&
+            !loading &&
+            !grants.length &&
+            !positionMembers.length &&
+            !displayedBusinessMembers.length
+          "
+          :title="
+            base
+              ? '尚未单独配置整库读取许可（库管理员与建库人默认具备读取权限）。如需开放给其他人，请选择用户、角色或部门授权。'
+              : '暂无可用的读取许可。请添加文档直接授权，或在知识库权限设置中配置读取权限。'
+          "
+          type="warning"
+          :closable="false"
+        />
+        <template
+          v-if="base && permission !== 'manage' && positionMembers.length"
+        >
+          <p>岗位继承的{{ permissionLabel }}账号</p>
+          <ReListTable
+            list-key="ReadAuthorization-position-members"
+            :list-controls="false"
+            :data="positionMembers"
+            row-key="user_id"
+            max-height="240"
+          >
+            <el-table-column prop="display_name" label="账号" />
+            <el-table-column prop="position_name" label="岗位" />
+            <el-table-column label="授权来源"
+              ><template #default>岗位继承</template></el-table-column
+            >
+            <el-table-column label="维护方式"
+              ><template #default
+                >在用户岗位或任职中维护</template
+              ></el-table-column
+            >
+          </ReListTable>
+        </template>
+        <p>{{ base ? "手动配置" : "已配置" }}{{ permissionLabel }}权限</p>
+        <ReListTable
+          list-key="ReadAuthorization-0"
+          :list-controls="false"
+          :list-refresh="() => run(refreshGrants)"
+          v-loading="loading"
+          :data="displayedGrants"
+          max-height="320"
+          :empty-text="`暂无${permissionLabel}授权`"
+        >
+          <el-table-column prop="user_id" label="类型" width="70"
+            ><template #default="{ row }">{{
+              row.user_id ? "用户" : row.department_id ? "部门" : "角色"
+            }}</template></el-table-column
+          >
+          <el-table-column label="授权对象"
+            ><template #default="{ row }">{{
+              subjectLabel(row as Grant | BaseOperationGrant)
+            }}</template></el-table-column
+          >
+          <el-table-column
+            v-if="permission === 'read'"
+            prop="is_inherited"
+            label="授权来源"
+            width="130"
+            ><template #default="{ row }">{{
+              row.is_inherited
+                ? "继承知识库"
+                : base
+                  ? "知识库授权"
+                  : "文档直接授权"
+            }}</template></el-table-column
+          >
+          <el-table-column label="操作" width="145"
+            ><template #default="{ row }"
+              ><span v-if="row.is_creator_grant" class="hint">建库人 · 系统保留</span
+              ><span v-else-if="row.is_inherited" class="hint">在整库授权中管理</span
+              ><el-button
+                data-action="warning"
+                v-else
+                link
+                type="danger"
+                :disabled="loading"
+                @click="revoke(row as Grant | BaseOperationGrant)"
+                >撤销</el-button
+              ></template
             ></el-table-column
           >
         </ReListTable>
       </template>
-      <p>{{ base ? "手动配置" : "已配置" }}{{ permissionLabel }}权限</p>
-      <ReListTable
-        list-key="ReadAuthorization-0"
-        :list-controls="false"
-        :list-refresh="() => run(refreshGrants)"
-        v-loading="loading"
-        :data="displayedGrants"
-        max-height="320"
-        :empty-text="`暂无${permissionLabel}授权`"
-      >
-        <el-table-column prop="user_id" label="类型" width="70"
-          ><template #default="{ row }">{{
-            row.user_id ? "用户" : row.department_id ? "部门" : "角色"
-          }}</template></el-table-column
-        >
-        <el-table-column label="授权对象"
-          ><template #default="{ row }">{{
-            subjectLabel(row as Grant | BaseOperationGrant)
-          }}</template></el-table-column
-        >
-        <el-table-column
-          v-if="permission === 'read'"
-          prop="is_inherited"
-          label="授权来源"
-          width="130"
-          ><template #default="{ row }">{{
-            row.is_inherited
-              ? "继承知识库"
-              : base
-                ? "知识库授权"
-                : "文档直接授权"
-          }}</template></el-table-column
-        >
-        <el-table-column label="操作" width="145"
-          ><template #default="{ row }"
-            ><span v-if="row.is_creator_grant" class="hint">建库人 · 系统保留</span
-            ><span v-else-if="row.is_inherited" class="hint">在整库授权中管理</span
-            ><el-button
-              data-action="warning"
-              v-else
-              link
-              type="danger"
-              :disabled="loading"
-              @click="revoke(row as Grant | BaseOperationGrant)"
-              >撤销</el-button
-            ></template
-          ></el-table-column
-        >
-      </ReListTable>
     </template>
     <template #footer
       ><el-button
@@ -544,6 +608,7 @@ defineExpose({ open });
         @click="visible = false"
         >关闭</el-button
       ><el-button
+        v-if="!isManagedByOwner"
         :data-action="isBatch && operation === 'revoke' ? 'warning' : 'primary'"
         type="primary"
         :loading="loading"

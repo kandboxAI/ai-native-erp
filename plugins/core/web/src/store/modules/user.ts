@@ -95,10 +95,20 @@ export const useUserStore = defineStore("pure-user", {
           throw new Error(response.message || "读取当前权限失败");
         const user = response.data;
         const cached = storageLocal().getItem<DataInfo<number>>(userKey);
+        const avatar = user.avatar_url ?? user.profile?.avatar_url ?? "";
+        const nickname =
+          user.display_name ??
+          user.profile?.full_name ??
+          cached?.nickname ??
+          this.nickname;
+        this.SET_AVATAR(avatar);
+        this.SET_NICKNAME(nickname);
         this.SET_PERMS(user.permissions ?? []);
         this.SET_ROLES(user.role_nos ?? []);
         storageLocal().setItem(userKey, {
           ...cached,
+          avatar: this.avatar,
+          nickname: this.nickname,
           permissions: this.permissions,
           roles: this.roles
         });
@@ -154,7 +164,9 @@ export const useUserStore = defineStore("pure-user", {
     },
     /** 前端登出（不调用接口） */
     logOut() {
+      this.avatar = "";
       this.username = "";
+      this.nickname = "";
       this.roles = [];
       this.permissions = [];
       removeToken();
