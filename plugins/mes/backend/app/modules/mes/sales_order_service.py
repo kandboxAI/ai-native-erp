@@ -7,7 +7,6 @@ from uuid import UUID
 
 from app.auth.scope_filters import resolve_write_org_id
 from app.core.exceptions import AppException
-from app.modules.user_profile.public import require_same_department, same_department_ids
 from app.framework.db.models import utc_now, uuid7
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
@@ -131,12 +130,11 @@ class SalesOrderService:
             row["unit_name"] = names.get(row["unit_code"], row["unit_code"])
         return dict(lines=results, unit_names=names)
 
-    async def data(self, session, order, user, *, detail=True, local=None):
+    async def data(self, session, order, user, *, detail=True, approvable=None):
         result = order.model_dump(mode="json", exclude={"request_hash", "idempotency_key", "flex_form", "deleted_at", "deleted_by"})
-        submitter = order.updated_by or order.created_by
-        if local is None:
-            local = await same_department_ids(session, user.user_id, [submitter] if submitter else [])
-        result["can_approve"] = order.status_code == "confirmed" and submitter in local and "mes:sales_order:approve" in user.permissions
+        if approvable is None:
+            approvable = await repo.approvable_ids(session, [order], user)
+        result["can_approve"] = order.id in approvable
         lines = await repo.lines(session, order)
         allocation_rows = await repo.allocations(session, order)
         assigned = allocated(allocation_rows)
@@ -161,8 +159,8 @@ class SalesOrderService:
         require(user, "mes:sales_order:list")
         async with get_session_context() as session:
             rows, total = await repo.page(session, user, query)
-            local = await same_department_ids(session, user.user_id, {row.updated_by or row.created_by for row in rows} - {None})
-            return dict(items=[await self.data(session, row, user, detail=False, local=local) for row in rows], total=total, page=query.page, page_size=query.page_size)
+            approvable = await repo.approvable_ids(session, rows, user)
+            return dict(items=[await self.data(session, row, user, detail=False, approvable=approvable) for row in rows], total=total, page=query.page, page_size=query.page_size)
 
     async def detail(self, identifier, user):
         require(user, "mes:sales_order:list")
@@ -254,14 +252,16 @@ class SalesOrderService:
             return result
 
     async def approve(self, identifier, body, user):
-        permission = "mes:sales_order:approve"
+        permission = "mes:sales_order:final_approve"
         require(user, "mes:sales_order:list", permission)
         async with get_session_context() as session:
             order = await repo.get(session, identifier, user, permission, lock=True)
             if order.status_code != "confirmed" or order.version_no != body.version_no:
                 raise AppException("客户订单状态或版本已变化，请刷新后审核", 409)
             # 确认和修改均提交当前版本待审，修改者可能与最初建单人不同。
-            await require_same_department(session, order.updated_by or order.created_by, user.user_id)
+            submitter = order.updated_by or order.created_by
+            if not submitter or submitter == user.user_id:
+                raise AppException("客户订单须由提交人以外的终审人员审核", 403)
             resolve_write_org_id(user, order.org_id, permission)
             lines = await repo.lines(session, order)
             if not lines:

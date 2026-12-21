@@ -75,6 +75,17 @@ class SalesOrderRepository:
             raise AppException("客户订单不存在或无权访问", 404)
         return row
 
+    async def approvable_ids(self, session, orders, user):
+        permission = "mes:sales_order:final_approve"
+        ids = [row.id for row in orders if row.status_code == "confirmed"]
+        if not ids or permission not in user.permissions:
+            return set()
+        query = select(Order.id).where(Order.id.in_(ids), Order.status_code == "confirmed",
+            func.coalesce(Order.updated_by, Order.created_by) != user.user_id,
+            *scoped_conditions(Order, user, "mes:sales_order:list"),
+            *scoped_conditions(Order, user, permission))
+        return set((await session.execute(query)).scalars())
+
     async def page(self, session, user, query):
         statement = select(Order).where(*scoped_conditions(Order, user, "mes:sales_order:list"))
         if query.keyword:

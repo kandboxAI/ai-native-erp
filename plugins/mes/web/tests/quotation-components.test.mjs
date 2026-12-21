@@ -1247,6 +1247,11 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
     assert.equal(f.page.draft.status_code, "final_review");
     assert.equal(f.page.review, false);
     f.page.mode = "final_review";
+    assert.equal(f.page.finalReview, false);
+    f.principal.permissions = ["mes:quotation:list", "mes:quotation:final_approve"];
+    f.page.mode = "review";
+    assert.equal(f.page.finalReview, false);
+    f.page.mode = "final_review";
     assert.equal(f.page.finalReview, true);
     const beforeFinalReview = clone(f.page.draft.lines);
     await f.page.action("final_approve");

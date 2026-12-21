@@ -131,22 +131,40 @@ class QuotationRepository:
         total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
         rows = (await session.execute(statement.order_by(Quote.updated_at.desc(), Quote.id.desc(), Line.sequence_no).offset((page-1)*size).limit(size))).all()
         return rows, total
-    async def todos(self, session, user, limit, *, keyword=""):
+    def review_stages(self, user):
         stages = []
-        if "mes:quotation:price" in user.permissions:
-            # 工程是共享待办池；保存不完成交接，提交审核后所有候选人的待办同步消失。
-            stages.append(and_(Quote.status_code.in_(("pending", "pricing")),
-                *scoped_conditions(Quote, user, "mes:quotation:price")))
         if "mes:quotation:approve" in user.permissions:
             reviewers = [or_(Quote.engineer_user_id.is_(None), Quote.engineer_user_id != user.user_id)]
             if "mes:quotation:approve_self" in user.permissions:
                 reviewers.append(and_(Quote.engineer_user_id == user.user_id,
                     *scoped_conditions(Quote, user, "mes:quotation:approve_self")))
-            stages.append(and_(Quote.status_code.in_(("review", "final_review")),
-                same_department_condition(case((Quote.status_code == "final_review", Quote.updated_by),
-                                               else_=Quote.engineer_user_id), user.user_id),
+            stages.append(and_(Quote.status_code == "review",
+                same_department_condition(Quote.engineer_user_id, user.user_id),
                 or_(*reviewers),
                 *scoped_conditions(Quote, user, "mes:quotation:approve")))
+        if "mes:quotation:final_approve" in user.permissions:
+            stages.append(and_(Quote.status_code == "final_review",
+                Quote.updated_by != user.user_id, Quote.engineer_user_id != user.user_id,
+                *scoped_conditions(Quote, user, "mes:quotation:final_approve")))
+        return stages
+
+    async def approvable_ids(self, session, rows, user):
+        ids = [row.id for row in rows if row.status_code in ("review", "final_review")]
+        if not ids:
+            return set()
+        stages = self.review_stages(user)
+        if not stages:
+            return set()
+        query = select(Quote.id).where(Quote.id.in_(ids),
+            *scoped_conditions(Quote, user, "mes:quotation:list"), or_(*stages))
+        return set((await session.execute(query)).scalars())
+
+    async def todos(self, session, user, limit, *, keyword=""):
+        stages = self.review_stages(user)
+        if "mes:quotation:price" in user.permissions:
+            # 工程是共享待办池；保存不完成交接，提交审核后所有候选人的待办同步消失。
+            stages.append(and_(Quote.status_code.in_(("pending", "pricing")),
+                *scoped_conditions(Quote, user, "mes:quotation:price")))
         if "mes:quotation:manage" in user.permissions:
             stages.append(and_(Quote.status_code == "draft", Quote.return_reason != "",
                 or_(Quote.owner_user_id == user.user_id,

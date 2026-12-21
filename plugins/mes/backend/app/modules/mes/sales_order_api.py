@@ -56,7 +56,7 @@ async def update(identifier: UUID, body: SalesOrderEdit, user=Depends(require_pe
 
 @router.post("/{identifier}/approve")
 async def approve(identifier: UUID, body: SalesOrderApproval,
-        user=Depends(require_permissions([LIST, "mes:sales_order:approve"]))):
+        user=Depends(require_permissions([LIST, "mes:sales_order:final_approve"]))):
     try:
         result = await service.approve(identifier, body, user)
     except IntegrityError as error:

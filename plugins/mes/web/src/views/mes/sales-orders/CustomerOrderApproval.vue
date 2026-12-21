@@ -17,7 +17,7 @@ const emit = defineEmits<{ approve: [] }>();
   <el-dialog
     v-model="open"
     class="mes-customer-order-approval"
-    title="审核客户订单"
+    title="客户订单终审"
     width="min(548px, calc(100vw - 32px))"
     align-center
     :show-close="!busy"
@@ -30,7 +30,7 @@ const emit = defineEmits<{ approve: [] }>();
           <el-icon><DocumentChecked /></el-icon>
         </span>
         <div class="approval-heading-text">
-          <h2 :id="titleId" :class="titleClass">审核客户订单</h2>
+          <h2 :id="titleId" :class="titleClass">客户订单终审</h2>
           <p v-if="orderNo || customerName" class="approval-order">
             <span v-if="orderNo">{{ orderNo }}</span>
             <span v-if="orderNo && customerName" aria-hidden="true">·</span>
@@ -56,11 +56,11 @@ const emit = defineEmits<{ approve: [] }>();
         >
           <span class="approval-option-title">整单自动生成工单</span>
           <span class="approval-option-description">
-            {{ unavailableReason || "审核通过后按待安排数量生成工单，交由工程复核。" }}
+            {{ unavailableReason || "终审通过后按待安排数量生成工单，交由工程复核。" }}
           </span>
         </el-radio>
         <el-radio :value="false" class="approval-option">
-          <span class="approval-option-title">审核后手动安排</span>
+          <span class="approval-option-title">终审后手动安排</span>
           <span class="approval-option-description">
             适用于分批生产，或需要手动选择货品和生产方式的订单。
           </span>
@@ -77,7 +77,7 @@ const emit = defineEmits<{ approve: [] }>();
             :loading="busy"
             :disabled="autoGenerate && !!unavailableReason"
             @click="emit('approve')"
-          >审核通过</el-button>
+          >终审通过</el-button>
         </div>
       </div>
     </template>
