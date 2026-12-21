@@ -6,6 +6,8 @@ import {
 } from "@plugins/mini/web/src/api/mini";
 import { reportHtml } from "./dailyReportContent";
 import ProjectSchedule from "./ProjectSchedule.vue";
+import ProjectProgress from "./ProjectProgress.vue";
+const progress = ref<InstanceType<typeof ProjectProgress>>();
 import type {
   ProjectTaskPage,
   ProjectTaskRow,
@@ -103,7 +105,11 @@ const members = computed(() => {
       </dl>
     </section>
     <section>
-      <h3>任务进度</h3>
+      <div class="analysis-heading">
+        <h3>任务进度</h3>
+        <el-button v-if="profile?.can_analyze" type="primary" plain @click="progress?.open(project)">AI 分析与周报</el-button>
+      </div>
+      <ProjectProgress :key="project.id" ref="progress" />
       <div class="progress">
         <el-progress
           type="circle"
@@ -219,6 +225,7 @@ const members = computed(() => {
   margin-bottom: 12px;
   white-space: pre-wrap;
 }
+.analysis-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
 .overview {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);

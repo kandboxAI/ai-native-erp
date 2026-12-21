@@ -575,10 +575,6 @@ async def projects(org_id: UUID, *, include_financial: bool = True) -> list[dict
         ], members)
 
 
-<<<<<<< Updated upstream
-async def save_project(org_id: UUID, user_id: UUID | None, project_id: UUID | None, payload: dict, *, actor=None) -> dict:
-    if payload["status_code"] not in PROJECT_STATUSES:
-=======
 def project_plan(current, payload):
     fields = ("phase_name", "goal", "description", "manager_employee_id", "planned_start_date",
               "planned_end_date", "actual_start_date", "actual_end_date")
@@ -586,7 +582,6 @@ def project_plan(current, payload):
     values["status_code"] = payload.get("status_code", current.status_code if current else "active")
     values["priority_code"] = payload.get("priority_code", current.priority_code if current else "normal")
     if values["status_code"] not in PROJECT_STATUSES:
->>>>>>> Stashed changes
         raise AppException(message="项目状态不正确", status_code=422)
     if values["priority_code"] not in {item["value"] for item in task_choices("mini_project_task_priority")}:
         raise AppException(message="项目优先级不正确", status_code=422)
@@ -597,68 +592,67 @@ def project_plan(current, payload):
     return values
 
 
-async def save_project(org_id: UUID, user_id: UUID | None, project_id: UUID | None, payload: dict) -> dict:
+async def save_project(org_id: UUID, user_id: UUID | None, project_id: UUID | None, payload: dict, *, actor=None) -> dict:
     async with get_session_context() as session:
-        current = await repository.get_project(session, org_id, project_id, lock=True) if project_id is not None else None
-        if project_id is not None and current is None:
-            raise AppException(message="项目不存在", status_code=404)
-<<<<<<< Updated upstream
-        previous_name = current.project_name if current else None
-=======
-        plan = project_plan(current, payload)
-        template = None
-        if payload.get("template_id"):
-            if current:
-                raise AppException(message="仅新建项目可使用模板", status_code=422)
-            template = await project_template_service.prepare(session, org_id, payload, plan)
-        member_ids = payload.get("member_employee_ids")
-        manager = plan["manager_employee_id"]
-        if manager:
-            if member_ids is None:
-                members = await repository.project_member_map(session, [project_id]) if project_id else {}
-                allowed = members.get(str(project_id), {}).get("member_employee_ids", [])
-            else:
-                allowed = member_ids
-            if str(manager) not in {str(identity) for identity in allowed}:
-                raise AppException(message="负责人必须是项目成员，请先选择成员或更换负责人", status_code=422)
->>>>>>> Stashed changes
-        same_name = [row for row in await repository.list_projects(session, org_id) if row.project_name == payload["project_name"] and row.id != project_id]
-        if same_name:
-            raise AppException(message="已有同名项目", status_code=409)
-        flex_form = normalize_flex_form(await repository.list_flex_fields(session, "project"), payload.get("flex_form"), current.flex_form if current else {})
-        row = await repository.save_project(session, org_id, project_id, {
-            **plan,
-            "project_name": payload["project_name"],
-            "customer_name": payload.get("customer_name", current.customer_name if current else None) or None,
-            "pipeline_amount": Decimal(str(payload.get("pipeline_amount", current.pipeline_amount if current else 0) or 0)),
-            "flex_form": flex_form,
-        }, user_id)
-<<<<<<< Updated upstream
-        if payload.get("create_knowledge_base") or "knowledge_base_id" in payload:
-            from .project_collaboration import enable
-            if payload.get("create_knowledge_base") and payload.get("knowledge_base_id"):
-                raise AppException("新建和关联已有知识库只能选择一项", status_code=422)
-            await enable(session, row, actor, payload.get("knowledge_base_id"),
-                         create=payload.get("create_knowledge_base", False),
-                         review=payload.get("is_knowledge_review_exempt"))
-        elif current and previous_name != row.project_name:
-            from .project_collaboration import project_base
-            base = await project_base(session, row)
-            if base and base.knowledge_base_name == previous_name:
-                base.knowledge_base_name = row.project_name
-                base.updated_by = user_id
-                session.add(base)
-        member_ids = payload.get("member_employee_ids")
-=======
->>>>>>> Stashed changes
-        if member_ids is not None and not await repository.replace_project_members(session, row, member_ids, user_id):
-            raise AppException(message="项目成员必须是本组织的人员名册成员", status_code=422)
-        if template:
-            await project_template_service.generate(session, row, template, user_id)
+        row = await save_project_in_session(session, org_id, user_id, project_id, payload, actor=actor)
         data = repository.dump_model(row)
         data.update((await repository.project_member_map(session, [row.id])).get(str(row.id), {"member_employee_ids": [], "member_names": []}))
         await session.commit()
         return data
+
+
+async def save_project_in_session(session, org_id, user_id, project_id, payload, *, actor=None):
+    """由调用方提交，便于在同一事务内生成完整项目计划。"""
+    current = await repository.get_project(session, org_id, project_id, lock=True) if project_id is not None else None
+    if project_id is not None and current is None:
+        raise AppException(message="项目不存在", status_code=404)
+    previous_name = current.project_name if current else None
+    plan = project_plan(current, payload)
+    template = None
+    if payload.get("template_id"):
+        if current:
+            raise AppException(message="仅新建项目可使用模板", status_code=422)
+        template = await project_template_service.prepare(session, org_id, payload, plan)
+    member_ids = payload.get("member_employee_ids")
+    manager = plan["manager_employee_id"]
+    if manager:
+        if member_ids is None:
+            members = await repository.project_member_map(session, [project_id]) if project_id else {}
+            allowed = members.get(str(project_id), {}).get("member_employee_ids", [])
+        else:
+            allowed = member_ids
+        if str(manager) not in {str(identity) for identity in allowed}:
+            raise AppException(message="负责人必须是项目成员，请先选择成员或更换负责人", status_code=422)
+    same_name = [row for row in await repository.list_projects(session, org_id) if row.project_name == payload["project_name"] and row.id != project_id]
+    if same_name:
+        raise AppException(message="已有同名项目", status_code=409)
+    flex_form = normalize_flex_form(await repository.list_flex_fields(session, "project"), payload.get("flex_form"), current.flex_form if current else {})
+    row = await repository.save_project(session, org_id, project_id, {
+        **plan,
+        "project_name": payload["project_name"],
+        "customer_name": payload.get("customer_name", current.customer_name if current else None) or None,
+        "pipeline_amount": Decimal(str(payload.get("pipeline_amount", current.pipeline_amount if current else 0) or 0)),
+        "flex_form": flex_form,
+    }, user_id)
+    if payload.get("create_knowledge_base") or "knowledge_base_id" in payload:
+        from .project_collaboration import enable
+        if payload.get("create_knowledge_base") and payload.get("knowledge_base_id"):
+            raise AppException("新建和关联已有知识库只能选择一项", status_code=422)
+        await enable(session, row, actor, payload.get("knowledge_base_id"),
+                     create=payload.get("create_knowledge_base", False),
+                     review=payload.get("is_knowledge_review_exempt"))
+    elif current and previous_name != row.project_name:
+        from .project_collaboration import project_base
+        base = await project_base(session, row)
+        if base and base.knowledge_base_name == previous_name:
+            base.knowledge_base_name = row.project_name
+            base.updated_by = user_id
+            session.add(base)
+    if member_ids is not None and not await repository.replace_project_members(session, row, member_ids, user_id):
+        raise AppException(message="项目成员必须是本组织的人员名册成员", status_code=422)
+    if template:
+        await project_template_service.generate(session, row, template, user_id)
+    return row
 
 
 async def project_detail(org_id: UUID, project_id: UUID) -> dict:

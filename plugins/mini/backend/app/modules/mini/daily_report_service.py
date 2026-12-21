@@ -75,7 +75,27 @@ class ReportAnalysis:
 
 def _public_links(items):
     return [{"id": str(item["id"]), "task_name": item.get("task_name") or "",
-             "project_name": item.get("project_name") or "", "status_code": item.get("status_code") or ""} for item in items]
+             "project_name": item.get("project_name") or "", "status_code": item.get("status_code") or "",
+             "sections": item.get("sections", []), "priority_code": item.get("priority_code"),
+             "planned_end_at": item.get("planned_end_at"), "estimated_hours": item.get("estimated_hours"),
+             "pending_predecessors": item.get("pending_predecessors", 0)} for item in items]
+
+
+async def previous_plan(user, report_date, exclude_id=None):
+    authorize(user)
+    async with get_session_context() as session:
+        employee = await identity(session, user)
+        row = await repo.previous_report(session, user, employee, report_date, exclude_id)
+        if row is None:
+            return None
+        links = await repo.links_for_reports(session, [row.id], employee=employee, planned_only=True)
+        # 旧分析只存关联，不存栏目。只对已有且仍获授权的关联做正文匹配，不回写历史数据。
+        linked = links[row.id]["linked_tasks"]
+        planned = [item for item in linked if "next_plan" in item["sections"]]
+        legacy = [item for item in linked if not item["sections"]]
+        recovered, _ = match_tasks(legacy, [], "", row.next_plan, "")
+        return {"report_date": row.report_date, "next_plan": row.next_plan,
+                "tasks": planned + recovered}
 
 
 def dump(row, labels, user, employee, review=None, links=None):
@@ -117,7 +137,8 @@ async def get_report(user, report_id):
         labels = await repo.labels(session, [row])
         review = await repo.latest_review(session, row.id)
         matched = review is not None and review.content_hash == content_hash(row.model_dump())
-        link_map = await repo.links_for_reports(session, [row.id]) if matched else {}
+        owner = employee if employee and row.user_id == user.user_id and row.employee_id == employee.id else None
+        link_map = await repo.links_for_reports(session, [row.id], employee=owner) if matched else {}
         return dump(row, labels.get(row.id, {}), user, employee, review, link_map.get(row.id))
 
 
@@ -159,8 +180,10 @@ async def complete_review(user, report: dict) -> ReportAnalysis:
         "priority_code": priority,
         "planned_end_at": planned.isoformat() if planned else None,
         "actual_hours": str(hours),
-    } for task_id, project_name, task_name, status, priority, planned, hours in tasks]
-    review_text, mentioned = await review_daily_report(user, visible, list(projects), prepared)
+        "estimated_hours": str(estimated),
+        "pending_predecessors": pending,
+    } for task_id, project_name, task_name, status, priority, planned, hours, estimated, pending in tasks]
+    review_text, mentioned = await review_daily_report(user, visible, list(projects), prepared[:60])
     linked, unreported = match_tasks(prepared, mentioned, report.get("work_content"), report.get("next_plan"), report.get("blockers"))
     return ReportAnalysis(review_text, linked, unreported)
 

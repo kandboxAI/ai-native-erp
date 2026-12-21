@@ -10,12 +10,7 @@ from app.modules.masterdata.models import MdPerson
 from app.modules.organization.models import SysOrg
 
 from .employee_mcp_models import EmployeeUser
-<<<<<<< Updated upstream
-from .models import ProjectEmployee, ProjectTask, ProjectTaskTag, ProjectTaskParticipant, SampleEmployee, SampleProject
-=======
-from .models import ProjectSubtask, ProjectTaskActivity
-from .models import ProjectMember, ProjectTask, ProjectTaskTag, ProjectTaskParticipant, SampleEmployee, SampleProject
->>>>>>> Stashed changes
+from .models import ProjectEmployee, ProjectSubtask, ProjectTask, ProjectTaskActivity, ProjectTaskTag, ProjectTaskParticipant, SampleEmployee, SampleProject
 
 
 def manages_projects(user) -> bool:
@@ -72,17 +67,12 @@ async def member_ids_for_projects(session, projects):
     project_ids = [row.id for row in projects]
     if not project_ids:
         return {}
-<<<<<<< Updated upstream
-    rows = (await session.exec(select(ProjectEmployee.project_id, ProjectEmployee.employee_id).where(
-        ProjectEmployee.deleted_at.is_(None), ProjectEmployee.project_id.in_(project_ids)))).all()
-=======
-    rows = (await session.exec(select(ProjectMember.project_id, ProjectMember.employee_id).join(
-        SampleProject, SampleProject.id == ProjectMember.project_id).join(
-        SampleEmployee, SampleEmployee.id == ProjectMember.employee_id).where(
-        ProjectMember.deleted_at.is_(None), ProjectMember.project_id.in_(project_ids),
-        ProjectMember.org_id == SampleProject.org_id, SampleProject.deleted_at.is_(None),
-        ProjectMember.org_id == SampleEmployee.org_id, SampleEmployee.deleted_at.is_(None)))).all()
->>>>>>> Stashed changes
+    rows = (await session.exec(select(ProjectEmployee.project_id, ProjectEmployee.employee_id).join(
+        SampleProject, SampleProject.id == ProjectEmployee.project_id).join(
+        SampleEmployee, SampleEmployee.id == ProjectEmployee.employee_id).where(
+        ProjectEmployee.deleted_at.is_(None), ProjectEmployee.project_id.in_(project_ids),
+        ProjectEmployee.org_id == SampleProject.org_id, SampleProject.deleted_at.is_(None),
+        ProjectEmployee.org_id == SampleEmployee.org_id, SampleEmployee.deleted_at.is_(None)))).all()
     grouped = {project_id: [] for project_id in project_ids}
     for project_id, employee_id in rows:
         grouped[project_id].append(str(employee_id))

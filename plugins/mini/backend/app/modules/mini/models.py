@@ -472,6 +472,60 @@ class RequirementTask(SQLModel, table=True):
     flex_form: dict[str, Any] = flex_form_field()
 
 
+class ProjectPlanDraft(SQLModel, table=True):
+    __tablename__ = "mini_project_plan_draft"
+    __table_args__ = (
+        Index("idx_mini_project_plan_draft_org_id_created_by", "org_id", "created_by",
+              postgresql_where=text("deleted_at is null")),
+        Index("uk_mini_project_plan_draft_created_by_request_no", "created_by", "request_no", unique=True,
+              postgresql_where=text("request_no is not null")),
+        CheckConstraint("revision > 0", name="positive_revision"),
+        {"comment": "项目计划草案：一行为创建人私有的新项目计划，确认后保留当次定义与生成的项目。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    project_name: str = Field(max_length=128, nullable=False, sa_column_kwargs={"comment": "拟建项目名称；敏感：内部"})
+    request_no: str | None = Field(default=None, max_length=40,
+        sa_column_kwargs={"comment": "外部创建请求编号，创建人内唯一，放弃后不复用；敏感：内部，禁止填个人或合同信息"})
+    project_id: UUID | None = Field(default=None, foreign_key="mini_project.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "确认生成的同组织项目，引用 mini_project.id；空表示尚未生效"})
+    revision: int = Field(default=1, nullable=False, sa_column_kwargs={"comment": "计划内容版本，从 1 开始，每次编辑递增"})
+    plan_config: dict[str, Any] = Field(sa_type=JSONB, nullable=False, sa_column_kwargs={
+        "comment": "新项目计划定义 v1，含项目参数、需求、任务、节点和待确认项，仅用草案内临时编号，不含业务主键；敏感：内部自由文本，禁止默认发送给模型"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectDraftMember(SQLModel, table=True):
+    __tablename__ = "mini_project_draft_member"
+    __table_args__ = (
+        Index("uk_mini_project_draft_member_draft_id_member_no", "draft_id", "member_no",
+              unique=True, postgresql_where=text("valid_to is null")),
+        CheckConstraint("valid_to > valid_from", name="valid_range"),
+        {"comment": "项目草案成员：一行为一个草案内临时成员编号与同组织员工的一段有效绑定。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    draft_id: UUID = Field(foreign_key="mini_project_plan_draft.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "所属草案，引用同组织 mini_project_plan_draft.id"})
+    member_no: str = Field(max_length=40, sa_column_kwargs={"comment": "草案内临时成员编号；敏感：内部"})
+    employee_id: UUID = Field(foreign_key="mini_employee.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "拟加入项目的员工，引用同组织 mini_employee.id；敏感：个人"})
+    valid_from: datetime = Field(sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "绑定生效时间，含"})
+    valid_to: datetime | None = Field(default=None, sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"comment": "绑定失效时间，不含，空表示仍有效"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
 class ProjectTemplate(SQLModel, table=True):
     __tablename__ = "mini_project_template"
     __table_args__ = (
@@ -766,6 +820,9 @@ class DailyReportTask(SQLModel, table=True):
     report_id: UUID = Field(foreign_key="mini_daily_report.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属日报；引用 mini_daily_report.id；组织与日报一致"})
     task_id: UUID = Field(foreign_key="mini_project_task.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "关联任务；引用 mini_project_task.id；须是汇报人负责任务或参与任务"})
     relation_code: str = Field(max_length=64, nullable=False, sa_column_kwargs={"comment": "关联方式；字典 mini_daily_report_task_relation。linked 表示正文已写到，unreported 表示未开始或进行中但未写到"})
+    is_work: bool = bool_field("是否在今日工作中提及；不表示已完成，历史未分类记录为否")
+    is_plan: bool = bool_field("是否在明日计划中提及；不计为实际执行，历史未分类记录为否")
+    is_blocker: bool = bool_field("是否在问题阻碍中提及；不自动修改任务状态，历史未分类记录为否")
     created_at: datetime = created_at_field()
     created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
     updated_at: datetime = updated_at_field()

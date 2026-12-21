@@ -11,6 +11,7 @@ from app.auth.schemas import AuthenticatedUser
 from app.auth.scope_filters import ensure_org_access, resolve_effective_data_scope
 from app.core.exceptions import AppException
 from app.core.response import success_response
+from app.framework.harness_context import is_model_request
 
 from . import scoped_service as service
 from . import import_service
@@ -22,6 +23,8 @@ from . import project_task_service, project_collaboration
 from . import project_spec_service as spec
 from .project_spec_schemas import MaterialBatch, VersionBody, RequirementBody
 from . import project_template_service
+from . import project_plan_service as plans
+from .project_plan_schemas import ApplyDraft, CreateDraft, PatchDraft, Ref, ReviseDraft
 from .project_template_schemas import TemplateBody
 from .project_task_schemas import TaskMove, ScheduleShift
 from . import milestone_service
@@ -59,6 +62,11 @@ async def daily_reports(
 @router.post("/daily-reports", dependencies=_daily_guard)
 async def create_daily_report(body: DailyReportBody, user=Depends(get_current_user)):
     return success_response(await daily_report_service.analyze_report(user, None, body))
+
+
+@router.get("/daily-reports/previous-plan", dependencies=_daily_guard, summary="上一份本人已提交日报中的明日计划")
+async def previous_daily_plan(report_date: date, exclude_id: UUID | None = None, user=Depends(get_current_user)):
+    return success_response(await daily_report_service.previous_plan(user, report_date, exclude_id))
 
 
 @router.get("/daily-reports/{report_id}", dependencies=_daily_guard)
@@ -358,6 +366,7 @@ async def export_payroll(period_month: str, user: AuthenticatedUser = Depends(bu
 
 
 class ProgressQuestion(BaseModel):
+    period: Literal["recent", "this_week", "last_week"] = "recent"
     question: str | None = Field(default=None, max_length=200)
 
 
@@ -437,6 +446,82 @@ class ProjectCostBody(OrganizationBody):
     cost_name: str
     amount: float
     occurred_on: str
+
+
+@router.get("/project-plan-drafts", dependencies=_guard)
+async def draft_list(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+                     user=Depends(business_user)):
+    return success_response(await plans.catalog(user, page, page_size))
+
+
+@router.post("/project-plan-drafts", dependencies=_guard,
+             summary="根据合同、需求文档创建新项目计划草案，含任务分解 WBS、排期、里程碑和验收标准")
+async def create_draft(body: CreateDraft, user=Depends(business_user)):
+    """用户确认保存后只创建草案。每次使用新的 request_no，重试沿用原编号。
+    plan.project.project_name 必填。requirements 用 ref、title、acceptance_criteria，tasks 用 ref、
+    task_name、requirement_refs、predecessor_refs、estimated_hours，时间带时区。至少一项任务。
+    仅传业务摘要，不上传原文或个人信息。关键疑问先向用户核实。成功或结果不确定时用
+    GET /api/mini/project-plan-drafts/receipt 查询 request_no，用返回的 id 打开 MiniProject 的 draft_id。
+    已有草案调整时请用原 draft_id 调用 review 和 revise，不要再次创建。正式创建只能由用户在预览页面确认。"""
+    if is_model_request() and not body.request_no:
+        raise AppException(message="智能体创建草案必须指定唯一的 request_no", status_code=422)
+    return success_response(await plans.save(user, body))
+
+
+@router.get("/project-plan-drafts/receipt", dependencies=_guard, summary="用请求编号查询本人项目计划草案回执，打开草案预览")
+async def draft_receipt(request_no: Ref, user=Depends(business_user)):
+    """先查 GET /api/auth/menus，再 erp_open_page 打开 MiniProject，query 传 draft_id 为回执中的 id。"""
+    return success_response(await plans.receipt(user, request_no))
+
+
+@router.get("/project-plan-drafts/{draft_id}/version", dependencies=_guard)
+async def draft_version(draft_id: UUID, user=Depends(business_user)):
+    return success_response(await plans.version(user, draft_id))
+
+
+@router.get("/project-plan-drafts/{draft_id}/review", dependencies=_guard,
+            summary="对话修订前读取本人项目计划草案的版本、计划检查、工时和任务关联")
+async def review_draft(draft_id: UUID, section: Literal["summary", "tasks", "requirements", "milestones"] = "summary",
+                       page: int = Query(1, ge=1, le=400), user=Depends(business_user)):
+    """从当前页面 draft_id 或原 request_no 回执获取草案编号。summary 返回 revision、错误、提醒和待确认数。
+    其他 section 每页五项，按 has_more 翻页。仅含计划结构，正文和人员不返回。用原对话或用户提供的编号定位，
+    信息不足先询问，不猜测。is_applied 为真时停止。修改调用同一草案 PATCH revise，之后重读校验。"""
+    return success_response(await plans.review(user, draft_id, section, page))
+
+
+@router.patch("/project-plan-drafts/{draft_id}/revise", dependencies=_guard,
+              summary="对话修改原项目计划草案，调整需求和验收标准、任务工时及排期，解决待确认事项")
+async def revise_draft(draft_id: UUID, body: ReviseDraft, user=Depends(business_user)):
+    """先 GET 同一草案的 review，传其 revision。按 ref 局部合并，只传变更字段；新 ref 须提供完整新行。
+    例如 requirements 传 [{"ref":"R1","acceptance_criteria":"用户确认的完整标准"}]，resolved_questions 传 [1]
+    表示解决当前版本第 1 项。仅移除已回答事项，未决项不阻止创建。合并任务时显式 remove_tasks 并同步修正所有引用。
+    必须经用户确认写入，之后重读 review 核对版本和错误。冲突时重新核对，不新建草案，不直接创建项目。"""
+    return success_response(await plans.save(user, body, draft_id))
+
+
+@router.get("/project-plan-drafts/{draft_id}", dependencies=_guard)
+async def get_draft(draft_id: UUID, user=Depends(business_user)):
+    return success_response(await plans.detail(user, draft_id))
+
+
+@router.patch("/project-plan-drafts/{draft_id}", dependencies=_guard, summary="按内容版本替换指定完整区块，省略的区块不变")
+async def patch_draft(draft_id: UUID, body: PatchDraft, user=Depends(business_user)):
+    return success_response(await plans.save(user, body, draft_id))
+
+
+@router.post("/project-plan-drafts/{draft_id}/validate", dependencies=_guard)
+async def validate_draft(draft_id: UUID, user=Depends(business_user)):
+    return success_response(await plans.detail(user, draft_id, validate_only=True))
+
+
+@router.post("/project-plan-drafts/{draft_id}/apply", dependencies=_guard, summary="人工确认指定版本并一次性创建项目")
+async def apply_draft(draft_id: UUID, body: ApplyDraft, user=Depends(business_user)):
+    return success_response(await plans.apply(user, draft_id, body))
+
+
+@router.delete("/project-plan-drafts/{draft_id}", dependencies=_guard)
+async def discard_draft(draft_id: UUID, revision: int = Query(..., ge=1), user=Depends(business_user)):
+    return success_response(await plans.discard(user, draft_id, revision))
 
 
 @router.get("/project-templates", dependencies=_guard)
@@ -608,9 +693,9 @@ async def project_profile(project_id: UUID, user=Depends(task_user)):
     return success_response(await project_task_service.project_profile(user, project_id))
 
 
-@router.post("/projects/{project_id}/progress-brief", dependencies=_guard)
-async def project_progress_brief(project_id: UUID, body: ProgressQuestion, user=Depends(business_user)):
-    return success_response(await project_progress_service.brief(user, project_id, body.question))
+@router.post("/projects/{project_id}/progress-brief", dependencies=_task_guard)
+async def project_progress_brief(project_id: UUID, body: ProgressQuestion, user=Depends(task_user)):
+    return success_response(await project_progress_service.brief(user, project_id, body.question, body.period))
 
 
 @router.get("/projects/{project_id}", dependencies=_project_finance_guard)

@@ -12,7 +12,7 @@ from . import project_task_repository as repo
 from . import milestone_repository
 from . import project_spec_repository as spec_repo
 from . import project_spec_service as spec_service
-from .project_access_service import require_project
+from .project_access_service import can_analyze_project, require_project
 from . import dependency_repository as dependencies
 from .task_outline import TaskOutline, MAX_DEPTH
 from . import access_repository
@@ -55,10 +55,12 @@ async def _options(session, scope, project_id=None):
 async def project_profile(scope, project_id):
     async with get_session_context() as session:
         project = await require_project(session, scope, project_id)
-        return project.model_dump(mode="json", include={
+        profile = project.model_dump(mode="json", include={
             "project_no", "status_code", "phase_name", "priority_code", "manager_employee_id",
             "description", "goal", "planned_start_date", "planned_end_date", "actual_start_date", "actual_end_date",
         })
+        profile["can_analyze"] = await can_analyze_project(session, scope, project)
+        return profile
 
 
 async def task_options(scope, project_id=None):

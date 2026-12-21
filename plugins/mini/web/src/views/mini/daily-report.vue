@@ -11,6 +11,7 @@ import {
   dailyReportApi,
   type DailyReportOptions,
   type DailyReportRow,
+  type DailyReportTaskLink,
 } from "@plugins/mini/web/src/api/miniDailyReport";
 
 const route = useRoute();
@@ -37,6 +38,9 @@ const sections = [
   { key: "next_plan", label: "明日计划" },
   { key: "blockers", label: "问题阻碍" },
 ] as const;
+function taskSections(task: DailyReportTaskLink) {
+  return sections.filter(s => task.sections?.includes(s.key)).map(s => s.label).join("、") || "未分类";
+}
 function linkNames(row: DailyReportRow, field: "project_name" | "task_name") {
   const values = (row.linked_tasks || [])
     .map((item) => item[field])
@@ -291,10 +295,13 @@ onMounted(async () => {
               >{{ selectedRow.employee_name }} ·
               {{ selectedRow.org_name }}</el-descriptions-item
             >
-            <el-descriptions-item label="关联任务" :span="2">{{
-              linkNames(selectedRow, "task_name")
-            }}</el-descriptions-item>
-            <el-descriptions-item label="未报告任务" :span="2">{{
+            <el-descriptions-item label="关联任务" :span="2">
+              <div v-for="item in selectedRow.linked_tasks" :key="item.id">
+                {{ item.project_name }} · {{ item.task_name }}（{{ taskSections(item) }}）
+              </div>
+              <template v-if="!selectedRow.linked_tasks?.length">{{ selectedRow.task_name || "无" }}</template>
+            </el-descriptions-item>
+            <el-descriptions-item label="其他待办任务" :span="2">{{
               selectedRow.unreported_tasks?.map((item) => item.task_name).join("、") || "无"
             }}</el-descriptions-item>
             <el-descriptions-item label="最后修改">{{

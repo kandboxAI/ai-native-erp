@@ -1,7 +1,8 @@
 """日报持久化与授权查询；仅联查组织名、员工姓名、项目名和任务名。"""
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, case, func, or_
+from sqlalchemy.orm import aliased, load_only
 from sqlmodel import select
 
 from app.auth.scope_filters import alive_condition, scoped_conditions
@@ -11,7 +12,7 @@ from app.modules.organization.models import SysOrg
 from .project_task_repository import leaf_condition, participant_condition
 from .models import (
     DailyReport, DailyReportReview, DailyReportTask, ProjectProgressBrief, ProjectProgressSource,
-    SampleEmployee, SampleProject, ProjectTask, ProjectTaskParticipant,
+    SampleEmployee, SampleProject, ProjectTask, ProjectTaskParticipant, TaskDependency,
 )
 
 
@@ -170,6 +171,27 @@ async def add_review(session, report, content_hash, review_text, user_id):
     return row
 
 
+def pending_predecessors():
+    """仅返回同项目尚未完成的前置数量，不披露他人的任务内容。"""
+    prev = aliased(ProjectTask)
+    return select(func.count()).select_from(TaskDependency).join(
+        prev, prev.id == TaskDependency.predecessor_task_id,
+    ).where(TaskDependency.org_id == ProjectTask.org_id, TaskDependency.task_id == ProjectTask.id,
+            TaskDependency.valid_from <= utc_now(), TaskDependency.valid_to.is_(None),
+            prev.org_id == ProjectTask.org_id, prev.project_id == ProjectTask.project_id,
+            alive_condition(prev), prev.status_code != "done").correlate(ProjectTask).scalar_subquery()
+
+
+async def previous_report(session, user, employee, report_date, exclude_id):
+    query = select(DailyReport.id, DailyReport.report_date, DailyReport.next_plan).where(
+        DailyReport.user_id == user.user_id, DailyReport.employee_id == employee.id,
+        DailyReport.org_id == employee.org_id, DailyReport.status_code == "submitted",
+        DailyReport.report_date < report_date, alive_condition(DailyReport))
+    if exclude_id:
+        query = query.where(DailyReport.id != exclude_id)
+    return (await session.exec(query.order_by(DailyReport.report_date.desc()).limit(1))).first()
+
+
 async def review_context(session, employee):
     related = associated_project_ids(employee.id, employee.org_id)
     projects = list((await session.exec(select(SampleProject.project_name).where(
@@ -178,33 +200,45 @@ async def review_context(session, employee):
     rows = list((await session.exec(select(
         ProjectTask.id, SampleProject.project_name, ProjectTask.task_name, ProjectTask.status_code,
         ProjectTask.priority_code, ProjectTask.planned_end_at, ProjectTask.actual_hours,
+        ProjectTask.estimated_hours, pending_predecessors(),
     ).join(SampleProject, SampleProject.id == ProjectTask.project_id).where(
         ProjectTask.org_id == employee.org_id, SampleProject.org_id == employee.org_id,
         alive_condition(ProjectTask), alive_condition(SampleProject), leaf_condition(), ProjectTask.project_id.in_(related),
         or_(ProjectTask.assignee_employee_id == employee.id, participant_condition(employee.id)),
-    ).order_by(ProjectTask.status_code.in_(("done", "cancelled")), ProjectTask.planned_end_at, ProjectTask.id).limit(60))).all())
+    ).order_by(ProjectTask.status_code.in_(("done", "cancelled")), ProjectTask.planned_end_at, ProjectTask.id))).all())
     return projects, rows
 
 
-def _link_item(task_id, task_name, status, project_name):
-    return {"id": str(task_id), "task_name": task_name or "", "project_name": project_name or "", "status_code": status or ""}
-
-
-async def links_for_reports(session, report_ids):
+async def links_for_reports(session, report_ids, *, employee=None, planned_only=False):
     result = {report_id: {"linked_tasks": [], "unreported_tasks": []} for report_id in report_ids}
     if not report_ids:
         return result
-    rows = (await session.exec(select(
+    query = select(
         DailyReportTask.report_id, DailyReportTask.relation_code, DailyReportTask.task_id,
         ProjectTask.task_name, ProjectTask.status_code, SampleProject.project_name,
+        DailyReportTask.is_work, DailyReportTask.is_plan, DailyReportTask.is_blocker,
+        ProjectTask.priority_code, ProjectTask.planned_end_at, ProjectTask.estimated_hours, pending_predecessors(),
     ).join(ProjectTask, and_(ProjectTask.id == DailyReportTask.task_id, ProjectTask.org_id == DailyReportTask.org_id, alive_condition(ProjectTask))
     ).join(SampleProject, and_(SampleProject.id == ProjectTask.project_id, SampleProject.org_id == ProjectTask.org_id, alive_condition(SampleProject))
-    ).where(DailyReportTask.report_id.in_(report_ids), alive_condition(DailyReportTask)
-    ).order_by(SampleProject.project_name, ProjectTask.task_name, DailyReportTask.id))).all()
-    for report_id, code, task_id, task_name, status, project_name in rows:
+    ).where(DailyReportTask.report_id.in_(report_ids), alive_condition(DailyReportTask))
+    if employee is not None:
+        query = query.where(ProjectTask.org_id == employee.org_id, leaf_condition(),
+            or_(ProjectTask.assignee_employee_id == employee.id, participant_condition(employee.id)))
+    if planned_only:
+        query = query.where(DailyReportTask.relation_code == "linked", or_(
+            DailyReportTask.is_plan.is_(True),
+            and_(DailyReportTask.is_work.is_(False), DailyReportTask.is_blocker.is_(False))))
+    rows = (await session.exec(query.order_by(SampleProject.project_name, ProjectTask.task_name, DailyReportTask.id))).all()
+    for report_id, code, task_id, task_name, status, project_name, work, plan, blocker, priority, end, hours, pending in rows:
         bucket = {"linked": "linked_tasks", "unreported": "unreported_tasks"}.get(code)
         if bucket:
-            result[report_id][bucket].append(_link_item(task_id, task_name, status, project_name))
+            result[report_id][bucket].append({
+                "id": str(task_id), "task_name": task_name, "project_name": project_name, "status_code": status,
+                "priority_code": priority, "planned_end_at": end.isoformat() if end else None,
+                "estimated_hours": str(hours), "pending_predecessors": pending,
+                "sections": [key for key, present in (("work_content", work), ("next_plan", plan),
+                                                      ("blockers", blocker)) if present],
+            })
     return result
 
 
@@ -220,6 +254,7 @@ async def clear_task_links(session, report_id, user_id):
 
 async def replace_task_links(session, report, linked, unreported, user_id):
     await clear_task_links(session, report.id, user_id)
+    await session.flush()
     seen = set()
     for code, items in (("linked", linked), ("unreported", unreported)):
         for item in items:
@@ -227,39 +262,51 @@ async def replace_task_links(session, report, linked, unreported, user_id):
             if task_id in seen:
                 continue
             seen.add(task_id)
+            sections = item.get("sections", []) if code == "linked" else []
             session.add(DailyReportTask(
                 org_id=report.org_id, report_id=report.id, task_id=task_id, relation_code=code,
+                is_work="work_content" in sections, is_plan="next_plan" in sections, is_blocker="blockers" in sections,
                 created_by=user_id, updated_by=user_id,
             ))
     await session.flush()
 
 
-async def project_evidence(session, project, *, since):
-    tasks = list((await session.exec(select(ProjectTask).where(
-        ProjectTask.project_id == project.id, ProjectTask.org_id == project.org_id, alive_condition(ProjectTask),
-        leaf_condition(),
-    ).order_by(ProjectTask.status_code.in_(("done", "cancelled")), ProjectTask.planned_end_at, ProjectTask.id).limit(80))).all())
-    task_ids = [row.id for row in tasks]
-    reports = []
-    if task_ids:
-        linked_task = select(DailyReportTask.id).where(
-            DailyReportTask.report_id == DailyReport.id, DailyReportTask.task_id == ProjectTask.id,
-            DailyReportTask.relation_code == "linked", DailyReportTask.org_id == DailyReport.org_id,
-            alive_condition(DailyReportTask)).exists()
-        reports = list((await session.exec(select(DailyReport, MdPerson.full_name, ProjectTask.task_name).select_from(DailyReport).join(
-            ProjectTask, and_(ProjectTask.id.in_(task_ids), ProjectTask.org_id == project.org_id,
-                               or_(DailyReport.task_id == ProjectTask.id, linked_task))).outerjoin(
-            SampleEmployee, and_(SampleEmployee.id == DailyReport.employee_id, alive_condition(SampleEmployee))).outerjoin(
-            MdPerson, and_(MdPerson.party_id == SampleEmployee.party_id, alive_condition(MdPerson))).where(
-            DailyReport.org_id == project.org_id,
-            DailyReport.status_code == "submitted", DailyReport.report_date >= since,
-            alive_condition(DailyReport), alive_condition(ProjectTask),
-            or_(
+async def project_evidence(session, project, *, since, until=None, report_viewer=None):
+    task_filters = (ProjectTask.project_id == project.id, ProjectTask.org_id == project.org_id,
+                    alive_condition(ProjectTask), leaf_condition())
+    tasks = list((await session.exec(select(ProjectTask).options(load_only(
+        ProjectTask.id, ProjectTask.task_name, ProjectTask.status_code, ProjectTask.planned_end_at,
+        ProjectTask.completed_at)).where(*task_filters).order_by(
+        ProjectTask.status_code.in_(("done", "cancelled")), ProjectTask.planned_end_at, ProjectTask.id))).all())
+    if not tasks:
+        return [], []
+    # 仅有项目负责人身份时不读取日报正文。可看团队日报时也排除关联到其他项目或已失效任务的日报正文。
+    fields = [DailyReport.id, DailyReport.report_date, ProjectTask.task_name, ProjectTask.id.label("task_id"),
+              DailyReportTask.is_work, DailyReportTask.is_blocker]
+    if report_viewer is not None:
+        other = aliased(DailyReportTask)
+        local_tasks = select(ProjectTask.id).where(ProjectTask.project_id == project.id,
+            ProjectTask.org_id == project.org_id, alive_condition(ProjectTask)).correlate(None)
+        mixed = select(other.id).where(other.report_id == DailyReport.id, other.relation_code == "linked",
+            alive_condition(other), ~other.task_id.in_(local_tasks)).exists()
+        allowed = and_(~mixed, or_(DailyReport.project_id.is_(None), DailyReport.project_id == project.id),
+                       *scoped_conditions(DailyReport, report_viewer, "mini:access"))
+        fields += [case((and_(allowed, DailyReportTask.is_work.is_(True)), DailyReport.work_content)).label("work_content"),
+                   case((and_(allowed, DailyReportTask.is_blocker.is_(True)), DailyReport.blockers)).label("blockers")]
+    query = select(*fields).select_from(DailyReport).outerjoin(DailyReportTask, and_(
+        DailyReportTask.report_id == DailyReport.id, DailyReportTask.org_id == DailyReport.org_id,
+        DailyReportTask.relation_code == "linked", alive_condition(DailyReportTask))).join(ProjectTask, or_(
+            and_(DailyReportTask.task_id == ProjectTask.id,
+                 or_(DailyReportTask.is_work.is_(True), DailyReportTask.is_blocker.is_(True))),
+            and_(DailyReportTask.id.is_(None), DailyReport.task_id == ProjectTask.id),
+        )).where(*task_filters, DailyReport.org_id == project.org_id, DailyReport.status_code == "submitted",
+            DailyReport.report_date >= since, DailyReport.report_date <= (until or utc_now().date()),
+            alive_condition(DailyReport), or_(
                 ProjectTask.assignee_employee_id == DailyReport.employee_id,
                 select(ProjectTaskParticipant.id).where(
                     ProjectTaskParticipant.task_id == ProjectTask.id, ProjectTaskParticipant.org_id == ProjectTask.org_id,
                     ProjectTaskParticipant.employee_id == DailyReport.employee_id,
                     alive_condition(ProjectTaskParticipant)).exists(),
-            ),
-        ).order_by(DailyReport.report_date.desc(), DailyReport.id.desc()).limit(40))).all())
-    return tasks, reports
+            )).order_by(DailyReport.report_date.desc(), DailyReport.id.desc(), ProjectTask.id)
+    rows = (await session.exec(query)).all()
+    return tasks, rows

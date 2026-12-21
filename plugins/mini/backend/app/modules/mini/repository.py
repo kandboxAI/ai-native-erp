@@ -381,22 +381,14 @@ async def project_member_map(session, project_ids: list[UUID]) -> dict[str, dict
     if not project_ids:
         return result
     rows = (await session.exec(select(
-<<<<<<< Updated upstream
         ProjectEmployee.project_id, ProjectEmployee.employee_id, SampleEmployee.employee_no, MdPerson.full_name,
-    ).join(SampleEmployee, SampleEmployee.id == ProjectEmployee.employee_id).join(
+    ).join(SampleProject, SampleProject.id == ProjectEmployee.project_id).join(
+        SampleEmployee, SampleEmployee.id == ProjectEmployee.employee_id).join(
         MdPerson, MdPerson.party_id == SampleEmployee.party_id,
     ).where(
         ProjectEmployee.project_id.in_(project_ids), ProjectEmployee.deleted_at.is_(None),
-=======
-        ProjectMember.project_id, ProjectMember.employee_id, SampleEmployee.employee_no, MdPerson.full_name,
-    ).join(SampleProject, SampleProject.id == ProjectMember.project_id).join(
-        SampleEmployee, SampleEmployee.id == ProjectMember.employee_id).join(
-        MdPerson, MdPerson.party_id == SampleEmployee.party_id,
-    ).where(
-        ProjectMember.project_id.in_(project_ids), ProjectMember.deleted_at.is_(None),
-        ProjectMember.org_id == SampleEmployee.org_id,
-        ProjectMember.org_id == SampleProject.org_id, SampleProject.deleted_at.is_(None),
->>>>>>> Stashed changes
+        ProjectEmployee.org_id == SampleEmployee.org_id,
+        ProjectEmployee.org_id == SampleProject.org_id, SampleProject.deleted_at.is_(None),
         SampleEmployee.deleted_at.is_(None), MdPerson.deleted_at.is_(None),
     ).order_by(MdPerson.full_name, SampleEmployee.employee_no))).all()
     for project_id, employee_id, _employee_no, full_name in rows:

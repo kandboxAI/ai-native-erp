@@ -17,7 +17,7 @@ from app.modules.mini import daily_report_repository as repo, daily_report_servi
 from app.modules.mini.catalog import MENUS
 from app.modules.mini.models import DailyReport, DailyReportReview, ProjectTask
 from app.modules.mini.daily_report_schemas import DailyReportBody, LinkedTaskStatusBody
-from app.modules.mini.progress_ai import content_hash, match_tasks, parse_review
+from app.modules.mini.progress_ai import content_hash, match_tasks, parse_review, parse_review_result
 
 
 def run(coro):
@@ -247,14 +247,85 @@ def test_project_progress_reports_require_task_role():
     compiled = sql_text(session.exec.call_args_list[1].args[0])
     assert "assignee_employee_id" in compiled and "mini_project_task_participant" in compiled
     assert "mini_project_employee" not in compiled
+    assert "is_work IS true" in compiled and "is_blocker IS true" in compiled
+
+
+def test_three_sections_merge_model_and_exact_matches_without_false_completion():
+    _, mentions = parse_review_result('{"review":"核对","work_content":["A","invalid"],'
+                                      '"next_plan":["B"],"blockers":["A"]}')
+    rows = [{"id": key, "task_name": name, "status_code": "todo", "project_name": "试点"}
+            for key, name in [("A", "订单导出"), ("B", "验收"), ("C", "报表")]]
+    linked, other = match_tasks(rows, mentions, "做了一部分", "继续订单导出和检查", "客户未确认")
+    assert [(r["id"], r["sections"]) for r in linked] == [
+        ("A", ["work_content", "next_plan", "blockers"]), ("B", ["next_plan"])]
+    assert other == [rows[2]]
+    linked, _ = match_tasks(rows, mentions, "", "", "")
+    assert linked == []
+
+
+def test_task_insert_disambiguates_projects_with_identical_names():
+    rows = [{"id": p, "task_name": "导出", "status_code": "todo", "project_name": p} for p in ["甲", "乙"]]
+    linked, pending = match_tasks(rows, [], "", "<p>【甲】导出</p>", "")
+    assert linked == [{**rows[0], "sections": ["next_plan"]}] and pending == rows[1:]
+
+
+def test_previous_plan_authorization_and_legacy_recovery(env, monkeypatch):
+    row = NS(id=uuid4(), report_date=date(2025, 12, 31), next_plan="<p>验收登录</p>")
+    previous = AsyncMock(return_value=row)
+    monkeypatch.setattr(repo, "previous_report", previous)
+    linked = [{"id": str(uuid4()), "project_name": "试点", "task_name": title, "sections": sections}
+              for title, sections in [("开发", ["next_plan"]), ("登录", []), ("无关", [])]]
+    repo.links_for_reports.return_value = {row.id: {"linked_tasks": linked}}
+    exclude = uuid4()
+    result = run(service.previous_plan(env.user, env.body.report_date, exclude))
+    assert [item["task_name"] for item in result["tasks"]] == ["开发", "登录"]
+    previous.assert_awaited_once_with(env.session, env.user, env.employee, env.body.report_date, exclude)
+    repo.links_for_reports.assert_awaited_once_with(env.session, [row.id], employee=env.employee, planned_only=True)
+    previous.return_value = None
+    assert run(service.previous_plan(env.user, env.body.report_date)) is None
+    env.user.permissions = ["mini:access"]
+    env.user.permission_scopes["mini:access"] = "organization"
+    with pytest.raises(AppException):
+        run(service.previous_plan(env.user, env.body.report_date))
+
+
+def test_previous_plan_sql_and_scoped_dependencies():
+    session = NS(exec=AsyncMock(return_value=NS(first=lambda: None, all=lambda: [])))
+    user, employee = NS(user_id=uuid4()), NS(id=uuid4(), org_id=uuid4())
+    run(repo.previous_report(session, user, employee, date(2026, 2, 2), uuid4()))
+    statement = sql_text(session.exec.call_args.args[0])
+    assert all(text in statement for text in ["user_id =", "employee_id =", "org_id =", "deleted_at IS NULL",
+               "report_date <", "status_code =", "ORDER BY mini_daily_report.report_date DESC"])
+    run(repo.links_for_reports(session, [uuid4()], employee=employee, planned_only=True))
+    statement = sql_text(session.exec.call_args.args[0])
+    assert "is_plan IS true" in statement and "mini_project_task_participant" in statement
+    assert "valid_to IS NULL" in statement and "assignee_employee_id" in statement
+    run(repo.review_context(session, employee))
+    statement = sql_text(session.exec.call_args.args[0])
+    assert "estimated_hours" in statement and "predecessor_task_id" in statement
+
+
+def test_link_flags_persist_once_and_restore_multiple_sections():
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: [])), add=Mock(), flush=AsyncMock())
+    report, task_id = NS(id=uuid4(), org_id=uuid4()), uuid4()
+    task = {"id": task_id, "sections": ["work_content", "next_plan"]}
+    run(repo.replace_task_links(session, report, [task], [task], uuid4()))
+    session.add.assert_called_once()
+    row = session.add.call_args.args[0]
+    assert row.is_work and row.is_plan and not row.is_blocker
+    session.exec.return_value = NS(all=lambda: [(report.id, "linked", task_id, "开发", "todo", "项目",
+                                                True, True, False, "normal", None, 4, 2)])
+    item = run(repo.links_for_reports(session, [report.id]))[report.id]["linked_tasks"][0]
+    assert item["sections"] == task["sections"] and item["pending_predecessors"] == 2
+    assert item["estimated_hours"] == "4"
 
 
 def test_analysis_matches_written_tasks_and_leaves_open_tasks_unreported(env, monkeypatch):
     task_id, quiet_id, done_id = uuid4(), uuid4(), uuid4()
     rows = [
-        (task_id, "甲项目", "登录接口", "in_progress", "normal", None, 0),
-        (quiet_id, "甲项目", "支付对账", "in_progress", "normal", None, 0),
-        (done_id, "甲项目", "已完成需求", "done", "normal", None, 0),
+        (task_id, "甲项目", "登录接口", "in_progress", "normal", None, 0, 3, 0),
+        (quiet_id, "甲项目", "支付对账", "in_progress", "normal", None, 0, 5, 1),
+        (done_id, "甲项目", "已完成需求", "done", "normal", None, 0, 2, 0),
     ]
     monkeypatch.setattr(repo, "review_context", AsyncMock(return_value=([], rows)))
 
@@ -270,6 +341,8 @@ def test_analysis_matches_written_tasks_and_leaves_open_tasks_unreported(env, mo
     assert outcome.review == "请核对计划"
     assert [item["id"] for item in outcome.linked] == [str(task_id)]
     assert [item["task_name"] for item in outcome.unreported] == ["支付对账"]
+    assert outcome.linked[0]["sections"] == ["next_plan"]
+    assert outcome.unreported[0]["pending_predecessors"] == 1
 
 
 def test_plan_mention_counts_as_reported_and_closed_tasks_stay_out():

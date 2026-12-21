@@ -6,6 +6,7 @@ import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 import BusinessTable from "../components/BusinessTable.vue";
 import TaskDescriptionEditor from "../components/TaskDescriptionEditor.vue";
 import ProjectSchedule from "../components/ProjectSchedule.vue";
+import ProjectProgress from "../components/ProjectProgress.vue";
 import ProjectTemplates from "../components/ProjectTemplates.vue";
 import { getHttpErrorMessage } from "@/utils/http";
 import { useRouter } from "vue-router";
@@ -35,7 +36,6 @@ const {
   listEmployees,
   listFlexFields,
   listProjects,
-  projectProgress,
   saveProject,
   projectKnowledgeOptions,
   templates,
@@ -113,35 +113,9 @@ const visibleProjects = computed(() => projectStatus.value
 function openTasks(row: ProjectRow, view = "board") {
   void router.push(projectLocation(router, row.id, view));
 }
-const progressVisible = ref(false);
-const progressLoading = ref(false);
-const progressProjectId = ref("");
-const progressQuestion = ref("请总结当前项目整体进展，并指出有卡点的任务。");
-const progressText = ref("");
+const progress = ref<InstanceType<typeof ProjectProgress>>();
 function openProgress(row: ProjectRow) {
-  progressProjectId.value = row.id;
-  progressQuestion.value = "请总结当前项目整体进展，并指出有卡点的任务。";
-  progressText.value = "";
-  progressVisible.value = true;
-}
-async function askProgress() {
-  if (progressLoading.value || !progressProjectId.value) return;
-  progressLoading.value = true;
-  try {
-    const response = await projectProgress(
-      progressProjectId.value,
-      progressQuestion.value.trim(),
-    );
-    if (response.code !== 0) {
-      ElMessage.error(response.message);
-      return;
-    }
-    progressText.value = response.data.summary_text;
-  } catch {
-    ElMessage.error("项目进展生成失败，请稍后重试");
-  } finally {
-    progressLoading.value = false;
-  }
+  progress.value?.open(row);
 }
 const visible = ref(false);
 const ledger = ref(false);
@@ -404,19 +378,13 @@ async function openEdit(row: ProjectRow) {
   void loadMemberOptions();
 }
 
-const saving = ref(false);
 async function submitProject() {
   if (saving.value || loadingBases.value) return;
-  saving.value = true;
-  try {
-    await persistProject();
-  } finally {
-    saving.value = false;
-  }
+  await persistProject();
 }
 
 async function persistProject() {
-  if (saving.value) return;
+  if (saving.value || loadingBases.value) return;
   const template = form.id ? undefined : chosen.value;
   if (!form.id && templateId.value && !template) {
     ElMessage.warning("请等待模板加载或重新选择可用模板");
@@ -677,7 +645,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
             <footer>
               <el-button link type="primary" @click="openTasks(project, 'overview')">概览</el-button>
               <el-button link type="primary" @click="openTasks(project)">看板</el-button>
-              <el-button link type="primary" @click="openProgress(project)">项目进展</el-button>
+              <el-button link type="primary" @click="openProgress(project)">分析与周报</el-button>
               <el-button link @click="openEdit(project)">编辑</el-button>
               <el-button link @click="templateManager?.open(project)">存为模板</el-button>
             </footer>
@@ -688,6 +656,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
         <el-button link type="primary" @click="openTasks(row, 'overview')">{{ row.project_name }}</el-button>
       </template>
       <template #buttons>
+        <el-button @click="router.push({ name: 'MiniProject', query: { drafts: '1' } })">计划草案</el-button>
         <el-button @click="templateManager?.open()">项目模板</el-button>
         <ActionButton intent="create" @click="openCreate"
           >新建项目</ActionButton
@@ -723,7 +692,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
           >项目看板</el-button
         >
         <el-button link type="primary" @click="openProgress(row as ProjectRow)"
-          >项目进展</el-button
+          >分析与周报</el-button
         >
         <el-button link type="primary" @click="openEdit(row as ProjectRow)"
           >编辑</el-button
@@ -749,23 +718,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
     </p>
 
     <ProjectTemplates ref="templateManager" :projects="rows" @use="useTemplate" />
-    <el-dialog v-model="progressVisible" title="项目进展" width="640px">
-      <el-input
-        v-model="progressQuestion"
-        type="textarea"
-        :rows="3"
-        maxlength="200"
-        show-word-limit
-        placeholder="想了解的进展"
-      />
-      <p v-if="progressText" class="progress-text">{{ progressText }}</p>
-      <template #footer>
-        <el-button @click="progressVisible = false">关闭</el-button>
-        <el-button type="primary" :loading="progressLoading" @click="askProgress"
-          >生成进展</el-button
-        >
-      </template>
-    </el-dialog>
+    <ProjectProgress ref="progress" />
     <el-dialog v-model="visible" :title="form.id ? '编辑项目 · ' + projectNumber : '新建项目'"
       width="min(760px, 96vw)" top="5vh" destroy-on-close :close-on-click-modal="false"
       :show-close="!saving" :close-on-press-escape="!saving">
@@ -858,7 +811,7 @@ const tableColumns2 = computed<TableColumnList>(() => [
       <template #footer
         ><div class="erp-form-actions">
           <el-button :disabled="saving" @click="visible = false">取消</el-button>
-          <el-button type="primary" :loading="saving" :disabled="loadingBases" :loading="saving" @click="submitProject">保存</el-button>
+          <el-button type="primary" :loading="saving" :disabled="loadingBases" @click="submitProject">保存</el-button>
         </div></template
       >
     </el-dialog>
@@ -1132,11 +1085,6 @@ const tableColumns2 = computed<TableColumnList>(() => [
   row-gap: 8px;
 }
 .project-grid footer .el-button:last-child { margin-left: auto; }
-.progress-text {
-  margin-top: 16px;
-  white-space: pre-wrap;
-  line-height: 1.7;
-}
 .late-text {
   color: var(--el-color-danger);
 }

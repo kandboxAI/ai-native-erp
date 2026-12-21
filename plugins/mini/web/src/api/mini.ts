@@ -306,10 +306,6 @@ export type ImportSourceRow = {
   handling_note: string;
 } & OrganizationRow;
 
-<<<<<<< Updated upstream
-export type ProjectRow = {
-  knowledge_base_name?: string | null;
-=======
 export const projectPriorities = [
   { value: "low", label: "低" },
   { value: "normal", label: "普通" },
@@ -423,7 +419,22 @@ export type ProjectPlan = {
   actual_end_date: string | null;
 };
 
+export type ProgressPeriod = "recent" | "this_week" | "last_week";
+export type ProgressBrief = {
+  summary_text: string;
+  generated_at: string;
+  warning: string;
+  task_count: number;
+  report_count: number;
+  since: string;
+  until: string;
+  facts: { total: number; done: number; completed: number; overdue: number; blocked: number; report_days: number; reports: number };
+  risks: Array<{ task_id: string; task_name: string; status: string; planned_end_on: string | null; overdue: boolean }>;
+  sources: Array<{ report_date: string; work_tasks: string[]; blocked_tasks: string[] }>;
+};
+
 export type ProjectProfile = ProjectPlan & {
+  can_analyze?: boolean;
   project_no: string;
   status_code: string;
   description: string | null;
@@ -434,7 +445,7 @@ export type ProjectRow = ProjectPlan & {
   project_no: string;
   task_count?: number;
   completed_task_count?: number;
->>>>>>> Stashed changes
+  knowledge_base_name?: string | null;
   id: string;
   project_name: string;
   remark?: string | null;
@@ -636,6 +647,53 @@ export type PaymentInput = OrganizationRow & {
   cash_entry_id?: string | null;
 };
 
+export type DraftSummary = {
+  id: string;
+  org_id: string;
+  project_name: string;
+  project_id: string | null;
+  updated_at: string;
+  revision: number;
+};
+export type DraftTask = {
+  ref: string;
+  task_name: string;
+  parent_ref: string | null;
+  assignee_ref: string | null;
+  priority_code: string;
+  estimated_hours: string;
+  planned_start_at: string | null;
+  planned_end_at: string | null;
+  requirement_refs: string[];
+  predecessor_refs: string[];
+};
+export type DraftPreview = Omit<DraftSummary, "project_name"> & {
+  member_labels: Record<string, string>;
+  plan: {
+    project: {
+      project_name: string;
+      goal: string | null;
+      planned_start_date: string | null;
+      planned_end_date: string | null;
+      manager_ref: string | null;
+      priority_code: string;
+      flex_form: Record<string, unknown>;
+    };
+    questions: string[];
+    requirements: { ref: string; title: string; description: string | null; acceptance_criteria: string | null; milestone_ref: string | null }[];
+    tasks: DraftTask[];
+    milestones: { ref: string; title: string; due_date: string; acceptance_criteria: string; task_refs: string[] }[];
+  };
+  validation?: {
+    errors: string[];
+    warnings: string[];
+    task_count: number;
+    estimated_hours: number;
+    requirement_count: number;
+    milestone_count: number;
+  };
+};
+
 export function createSampleApi(filterOrganization: () => string = () => "") {
   const get = <T>(url: string, params?: object) =>
     http.request<Envelope<T>>("get", url, {
@@ -820,13 +878,8 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     );
 
   const listProjects = () => get<ProjectRow[]>("/api/mini/projects");
-  const projectProgress = (id: string, question: string) =>
-    send<{
-      summary_text: string;
-      generated_at: string;
-      task_count: number;
-      report_count: number;
-    }>("post", `/api/mini/projects/${id}/progress-brief`, { question });
+  const projectProgress = (id: string, question: string, period: ProgressPeriod = "recent") =>
+    send<ProgressBrief>("post", `/api/mini/projects/${id}/progress-brief`, { question, period });
 
   const listProjectTasks = (projectId: string, query: ProjectTaskQuery) =>
     get<ProjectTaskPage>(`/api/mini/projects/${projectId}/tasks`, query);
@@ -883,13 +936,17 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
   const patchProjectTask = (projectId: string, taskId: string, changes: ProjectTaskPatch) =>
     send<ProjectTaskRow>("patch", `/api/mini/projects/${projectId}/tasks/${taskId}`, changes);
 
-<<<<<<< Updated upstream
-  const saveProject = (data: {
-    member_employee_ids?: string[];
-    create_knowledge_base?: boolean;
-    knowledge_base_id?: string | null;
-    is_knowledge_review_exempt?: boolean;
-=======
+  const draftsPath = "/api/mini/project-plan-drafts";
+  const projectDrafts = {
+    list: (page: number, page_size: number) =>
+      get<{ items: DraftSummary[]; total: number }>(draftsPath, { page, page_size }),
+    detail: (id: string) => get<DraftPreview>(`${draftsPath}/${id}`),
+    version: (id: string) => get<{ revision: number; is_applied: boolean }>(`${draftsPath}/${id}/version`),
+    apply: (id: string, revision: number) =>
+      send<{ project_id: string }>("post", `${draftsPath}/${id}/apply`, { revision, confirmed: true }),
+    discard: (id: string, revision: number) =>
+      send<{ id: string }>("delete", `${draftsPath}/${id}?revision=${revision}`),
+  };
   const projectSpec = (projectId: string) => {
     const path = `/api/mini/projects/${projectId}`;
     return {
@@ -929,7 +986,6 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
       id ? "put" : "post", id ? `/api/mini/project-templates/${id}` : "/api/mini/project-templates", body),
   };
   const saveProject = (data: Partial<Omit<ProjectProfile, "project_no">> & {
->>>>>>> Stashed changes
     id?: string;
     project_name: string;
     member_employee_ids?: string[];
@@ -937,6 +993,9 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     status_code: string;
     pipeline_amount?: number;
     flex_form?: FlexValues;
+    create_knowledge_base?: boolean;
+    knowledge_base_id?: string | null;
+    is_knowledge_review_exempt?: boolean;
   }, template?: TemplateSummary) => {
     if (data.id) return send<ProjectRow>("put", `/api/mini/projects/${data.id}`, data);
     if (template) return send<ProjectRow>("post", `/api/mini/project-templates/${template.id}/projects`, {
@@ -1144,6 +1203,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     patchProjectTask,
     getTaskOutline,
     projectSpec,
+    projectDrafts,
     getGantt,
     shiftSchedule,
     moveProjectTask,

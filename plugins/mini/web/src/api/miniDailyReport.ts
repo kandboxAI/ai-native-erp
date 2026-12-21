@@ -8,10 +8,20 @@ export type DailyReportInput = {
   blockers: string | null;
 };
 export type DailyReportTaskLink = {
+  sections: ("work_content" | "next_plan" | "blockers")[];
+  priority_code: string;
+  planned_end_at: string | null;
+  estimated_hours: string;
+  pending_predecessors: number;
   id: string;
   task_name: string;
   project_name: string;
   status_code: string;
+};
+export type PreviousPlan = {
+  report_date: string;
+  next_plan: string | null;
+  tasks: DailyReportTaskLink[];
 };
 export type DailyReportRow = DailyReportInput & {
   id: string;
@@ -41,6 +51,10 @@ export type DailyReportOptions = {
   tasks: Array<{ id: string; project_id: string; task_name: string }>;
 };
 export const dailyReportApi = {
+  previousPlan: (report_date: string, exclude_id?: string) =>
+    http.request<Envelope<PreviousPlan | null>>("get", "/api/mini/daily-reports/previous-plan", {
+      params: { report_date, exclude_id },
+    }),
   detail: (id: string) =>
     http.request<Envelope<DailyReportRow>>(
       "get",
