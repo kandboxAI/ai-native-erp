@@ -191,7 +191,7 @@ const finalReview = computed(
   () =>
     mode.value === "final_review" &&
     draft.value?.status_code === "final_review" &&
-    draft.value?.can_approve && hasPerms("mes:quotation:approve"),
+    draft.value?.can_approve && hasPerms("mes:quotation:final_approve"),
 );
 const canCnc = computed(
   () =>
@@ -628,7 +628,7 @@ async function exportQuote(zip = false) {
           >初审报价</el-button
         >
         <el-button
-          v-if="draft?.status_code === 'final_review' && !finalReview && draft.can_approve && hasPerms('mes:quotation:approve')"
+          v-if="draft?.status_code === 'final_review' && !finalReview && draft.can_approve && hasPerms('mes:quotation:final_approve')"
           type="primary"
           @click="draft && show(draft, 'final_review')"
           >复审报价</el-button
@@ -751,7 +751,7 @@ async function exportQuote(zip = false) {
                 @click="show(row as Quote, 'review')"
                 >初审报价</el-button
               ><el-button
-                v-if="row.status_code === 'final_review' && row.can_approve && hasPerms('mes:quotation:approve')"
+                v-if="row.status_code === 'final_review' && row.can_approve && hasPerms('mes:quotation:final_approve')"
                 link
                 type="primary"
                 @click="show(row as Quote, 'final_review')"

@@ -59,7 +59,7 @@ def sales(store, monkeypatch):
     metadata.create_all(store.engine)
     permissions = [*store.user.permissions, "mes:sales_order:list", "mes:sales_order:manage", "mes:sales_order:release", "mes:work_order:create", "mes:work_order:list"]
     store.actor = NS(**{**vars(store.user), "display_name": "生产安排人员", "permissions": permissions, "permission_scopes": {p: "organization" for p in permissions}})
-    review_permissions = ["mes:sales_order:list", "mes:sales_order:approve"]
+    review_permissions = ["mes:sales_order:list", "mes:sales_order:final_approve"]
     store.order_reviewer = NS(**{**vars(store.actor), "user_id": store.reviewer.user_id,
         "permissions": review_permissions, "permission_scopes": {p: "organization" for p in review_permissions}})
     monkeypatch.setattr(module, "get_session_context", store.sessions)
@@ -121,7 +121,7 @@ def approved(store):
     quote = price(store, submit(store))
     quote = run(quote_service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
     first_review = run(quote_service.approve(quote["id"], approval(quote), store.reviewer))
-    return final_approval(first_review, store.reviewer)
+    return final_approval(first_review, store.final)
 
 
 def body(quote, **changes):
@@ -139,7 +139,7 @@ def approve_order(order, sales):
     return run(service.approve(order["id"], SalesOrderApproval(version_no=order["version_no"]), sales.order_reviewer))
 
 
-def test_customer_order_approval_follows_last_submitter(sales):
+def test_customer_order_final_approval_cross_department_excludes_last_submitter(sales):
     order = run(service.create(body(approved(sales)), sales.actor))
     assert run(service.detail(order["id"], sales.order_reviewer))["can_approve"]
     dept, uid = uuid4(), uuid4()
@@ -153,9 +153,15 @@ def test_customer_order_approval_follows_last_submitter(sales):
         dict(id=line["id"], quantity=line["quantity"], unit_price=line["unit_price"], due_date="2026-12-03")
         for line in order["lines"]])
     updated = run(service.update(order["id"], edit, editor))
-    assert not run(service.detail(order["id"], sales.order_reviewer))["can_approve"]
-    with pytest.raises(AppException, match="部门"):
-        approve_order(updated, sales)
+    assert run(service.detail(order["id"], sales.order_reviewer))["can_approve"]
+    own = NS(**{**vars(sales.order_reviewer), "user_id": uid})
+    assert not run(service.detail(order["id"], own))["can_approve"]
+    with pytest.raises(AppException, match="提交人"):
+        run(service.approve(updated["id"], SalesOrderApproval(version_no=updated["version_no"]), own))
+    legacy = NS(**{**vars(sales.order_reviewer), "permissions": ["mes:sales_order:list", "mes:sales_order:approve"]})
+    with pytest.raises(AppException, match="权限"):
+        run(service.approve(updated["id"], SalesOrderApproval(version_no=updated["version_no"]), legacy))
+    assert approve_order(updated, sales)["status_code"] == "approved"
 
 
 def test_customer_order_requires_scoped_review_before_any_production(sales):
@@ -173,7 +179,7 @@ def test_customer_order_requires_scoped_review_before_any_production(sales):
     with pytest.raises(AppException, match="权限"):
         run(service.approve(order["id"], command, sales.actor))
     restricted = NS(**{**vars(sales.order_reviewer), "permission_scopes": {
-        **sales.order_reviewer.permission_scopes, "mes:sales_order:approve": "self"}})
+        **sales.order_reviewer.permission_scopes, "mes:sales_order:final_approve": "self"}})
     with pytest.raises(AppException, match="无权"):
         run(service.approve(order["id"], command, restricted))
     with pytest.raises(AppException, match="版本"):
@@ -224,6 +230,7 @@ def test_approved_quote_creates_durable_order_with_original_price_and_idempotenc
 def test_void_approved_quote_retains_audit_and_closes_order_source(sales):
     quote = approved(sales)
     quote_id = quote["id"]
+    quote = run(quote_service.detail(quote_id, sales.user))
     with pytest.raises(AppException, match="请填写作废原因"):
         run(quote_service.command(quote_id, "void", QuotationCommand(version_no=quote["version_no"]), sales.user))
     with pytest.raises(AppException, match="其他人员修改"):
@@ -273,7 +280,7 @@ def test_customer_order_source_opens_only_after_final_review(sales):
     assert run(service.sources(sales.actor, quotation_id=quote_id))["total"] == 0
     with pytest.raises(AppException, match="审核通过"):
         run(service.create(body(quote), sales.actor))
-    quote = final_approval(quote, sales.reviewer)
+    quote = final_approval(quote, sales.final)
     assert run(service.sources(sales.actor, quotation_id=quote_id))["total"] == 1
     assert run(service.create(body(quote), sales.actor))["amount"] == "128.00"
 
@@ -627,8 +634,8 @@ def test_whole_order_approval_creates_one_draft_batch_and_cannot_duplicate_it(sa
 def test_whole_order_approval_rolls_back_and_allows_manual_arrangement(sales, monkeypatch):
     order = run(service.create(body(approved(sales)), sales.actor))
     sales.catalogue[sales.item_id].item_no = "P1"
-    reviewer = NS(**{**vars(sales.actor), "permissions": [*sales.actor.permissions, "mes:sales_order:approve"],
-        "permission_scopes": {**sales.actor.permission_scopes, "mes:sales_order:approve": "organization"}})
+    reviewer = NS(**{**vars(sales.actor), "user_id": sales.order_reviewer.user_id, "permissions": [*sales.actor.permissions, "mes:sales_order:final_approve"],
+        "permission_scopes": {**sales.actor.permission_scopes, "mes:sales_order:final_approve": "organization"}})
     review = SalesOrderApproval(version_no=order["version_no"], is_auto_generate=True)
     original = module.production.create_production_in_session
 
@@ -817,7 +824,7 @@ def test_reorders_reuse_engineering_history_route_through_work_order_creation(sa
     saved = run(quote_service.engineering(current["id"], EngineeringBody(version_no=saved["version_no"], lines=[selected]), sales.user, submit=True))
     assert saved["lines"][0]["adopted_cnc_quote_id"] == str(snapshot_id)
     reviewed = run(quote_service.approve(saved["id"], approval(saved), sales.reviewer))
-    quoted = final_approval(reviewed, sales.reviewer)
+    quoted = final_approval(reviewed, sales.final)
     order_body = body(quoted)
     order_body.lines[0].quantity = Decimal("20")
     order_body.lines[0].unit_price = Decimal("13.20")
@@ -957,7 +964,7 @@ def tier_quote(sales):
             for tier in line["quantity_tiers"]])])
     quote = run(quote_service.engineering(quote["id"], engineering, sales.user, submit=True))
     first_review = run(quote_service.approve(quote["id"], approval(quote), sales.reviewer))
-    return final_approval(first_review, sales.reviewer)
+    return final_approval(first_review, sales.final)
 
 
 def test_quantity_tiers_are_individually_priced_and_selected_for_customer_order(sales):

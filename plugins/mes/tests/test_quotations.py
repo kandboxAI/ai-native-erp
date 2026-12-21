@@ -35,6 +35,9 @@ def store(monkeypatch):
     user = NS(user_id=uuid4(), auth_user_id=uuid4(), org_id=uuid4(), org_ids=[], department_id=None, enabled_plugin_keys=["mes"],
         org_access_mode_code="selected", permissions=perms, permission_scopes={key: "organization" for key in perms})
     reviewer = NS(**{**vars(user), "user_id": uuid4()})
+    final_keys = ["mes:quotation:list", "mes:quotation:final_approve"]
+    final = NS(**{**vars(user), "user_id": uuid4(), "permissions": final_keys,
+                  "permission_scopes": {key: "organization" for key in final_keys}})
     engine = create_engine("sqlite:///:memory:")
     @event.listens_for(engine, "connect")
     def foreign_keys(connection, _):
@@ -66,9 +69,11 @@ def store(monkeypatch):
         connection.execute(department)
         for identifier in (user.org_id, foreign_org):
             connection.execute(metadata.tables["sys_org"].insert().values(id=identifier))
-        for identifier in (user.user_id, reviewer.user_id, foreign_user):
+        for identifier in (user.user_id, reviewer.user_id, foreign_user, final.user_id):
             connection.execute(metadata.tables["sys_user"].insert().values(id=identifier))
         connection.execute(metadata.tables["file_attachment"].insert().values(id=attachment_id))
+        account = metadata.tables["sys_user"]
+        connection.execute(account.update().where(account.c.id == final.user_id).values(department_id=None))
     customer = MesCustomer(org_id=user.org_id, customer_no="C01", customer_name="客户代号", created_by=user.user_id)
     outside = MesCustomer(org_id=foreign_org, customer_no="C02", customer_name="其他组织", created_by=foreign_user)
     with Session(engine) as session:
@@ -94,7 +99,7 @@ def store(monkeypatch):
     monkeypatch.setattr(module.files, "download_url", download)
     body = QuotationBody(title="真实询价", customer_id=customer_id, currency="EUR", lines=[dict(
         drawing_no="P1", description="零件", quantity=10, customer_material="6082", unit_name="件")])
-    return NS(user=user, reviewer=reviewer, engine=engine, body=body, customer_id=customer_id,
+    return NS(user=user, reviewer=reviewer, final=final, engine=engine, body=body, customer_id=customer_id,
         outside_id=outside_id, attachment_id=attachment_id, foreign_org=foreign_org, sessions=sessions)
 
 
@@ -169,10 +174,10 @@ def test_quotation_todos_follow_handoffs_without_notifications_or_workflow(store
     quote = price(NS(**{**vars(store), "user": engineer}), quote)
     quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), engineer))
     quote = run(service.approve(quote["id"], approval(quote), boss))
-    assert tasks(boss).items[0].description == "待报价复审"
-    assert "mode=final_review" in tasks(boss).items[0].path
+    assert tasks(boss).total == 0 and tasks(store.final).items[0].description == "待报价复审"
+    assert "mode=final_review" in tasks(store.final).items[0].path
     assert tasks(engineer).total == tasks(admin).total == 0
-    final_approval(quote, boss)
+    final_approval(quote, store.final)
     assert tasks(sales).total == tasks(engineer).total == tasks(boss).total == 0
 
 
@@ -317,23 +322,30 @@ def test_engineering_and_independent_approval(store):
     with pytest.raises(AppException, match="本人审核"):
         run(service.approve(quote["id"], approval(quote), store.user))
     with pytest.raises(AppException, match="当前询价状态"):
-        final_approval(quote, store.reviewer)
+        final_approval(quote, store.final)
     approved = run(service.approve(quote["id"], approval(quote), store.reviewer))
     assert approved["status_code"] == "final_review"
     assert approved["lines"][0]["unit_price"] == "12.80"
     assert approved["lines"][0]["lead_days"] == 14
     assert [row["action_key"] for row in approved["events"]][-1] == "approve"
     with pytest.raises(AppException, match="其他人员修改"):
-        final_approval(quote, store.reviewer)
-    with pytest.raises(AppException, match="本人审核"):
-        final_approval(approved, store.user)
-    persisted = run(service.detail(quote["id"], store.reviewer))
-    completed = final_approval(approved, store.reviewer)
+        final_approval(quote, store.final)
+    with pytest.raises(AppException, match="权限"):
+        final_approval(approved, store.reviewer)
+    for identity in (store.user, store.reviewer):
+        reviewer = NS(**{**vars(store.final), "user_id": identity.user_id})
+        assert not run(service.detail(quote["id"], reviewer))["can_approve"]
+        with pytest.raises(AppException, match="不能复审"):
+            final_approval(approved, reviewer)
+    assert run(service.detail(quote["id"], store.final))["can_approve"]
+    persisted = run(service.detail(quote["id"], store.final))
+    assert "engineering_note" not in persisted["lines"][0]
+    completed = final_approval(approved, store.final)
     assert completed["status_code"] == "quoted" and completed["lines"] == persisted["lines"]
     assert completed["events"][-1]["action_key"] == "final_approve"
-    assert completed["events"][-1]["created_by"] == str(store.reviewer.user_id)
+    assert completed["events"][-1]["created_by"] == str(store.final.user_id)
     with pytest.raises(AppException, match="当前询价状态"):
-        final_approval(completed, store.reviewer)
+        final_approval(completed, store.final)
 
 
 def test_final_review_can_return_to_first_review_and_requires_new_approval(store):
@@ -341,16 +353,16 @@ def test_final_review_can_return_to_first_review_and_requires_new_approval(store
     quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
     quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
     with pytest.raises(AppException, match="退回初审的原因"):
-        run(service.command(quote["id"], "final_reject", QuotationCommand(version_no=quote["version_no"]), store.reviewer))
+        run(service.command(quote["id"], "final_reject", QuotationCommand(version_no=quote["version_no"]), store.final))
     body = QuotationCommand(version_no=quote["version_no"], note="请重新核对交期")
-    returned = run(service.command(quote["id"], "final_reject", body, store.reviewer))
+    returned = run(service.command(quote["id"], "final_reject", body, store.final))
     assert returned["status_code"] == "review" and returned["return_reason"] == body.note
     assert returned["events"][-1]["action_key"] == "final_reject"
     with pytest.raises(AppException, match="当前询价状态"):
-        final_approval(returned, store.reviewer)
+        final_approval(returned, store.final)
     resubmitted = run(service.approve(quote["id"], approval(returned, days=20), store.reviewer))
     assert resubmitted["status_code"] == "final_review" and resubmitted["return_reason"] == ""
-    completed = final_approval(resubmitted, store.reviewer)
+    completed = final_approval(resubmitted, store.final)
     assert completed["lines"][0]["lead_days"] == 20
 
 
@@ -362,8 +374,10 @@ def test_explicit_self_review_permission_allows_own_quotation_and_records_actor(
     approved = run(service.approve(quote["id"], approval(quote), actor))
     assert approved["status_code"] == "final_review" and approved["lines"][0]["lead_days"] == 14
     assert approved["events"][-1]["note"] == "经授权审核本人提交的报价"
-    completed = final_approval(approved, actor)
-    assert completed["events"][-1]["note"] == "经授权复审本人提交的报价"
+    with pytest.raises(AppException, match="权限"):
+        final_approval(approved, actor)
+    completed = final_approval(approved, store.final)
+    assert completed["status_code"] == "quoted"
     with Session(store.engine) as session:
         event = session.execute(select(MesQuotationEvent).where(
             MesQuotationEvent.quotation_id == UUID(quote["id"]), MesQuotationEvent.action_key == "approve")).scalar_one()
@@ -691,7 +705,7 @@ def test_revision_preserves_approved_source_and_prevents_two_open_revisions(stor
     quote = price(store, submit(store))
     quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
     quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
-    quote = final_approval(quote, store.reviewer)
+    quote = final_approval(quote, store.final)
     revised = run(service.revise(quote["id"], QuotationCommand(version_no=quote["version_no"]), store.user))
     assert revised["revision"] == 2 and revised["status_code"] == "draft"
     assert revised["lines"][0]["files"][0]["attachment_id"] == str(store.attachment_id)
@@ -1022,7 +1036,7 @@ def test_engineer_adopts_unreviewed_ai_results_then_boss_approves_final_quotatio
     assert all(row["lead_days"] == 14 for row in approved["lines"])
     assert all(snapshot.approved_by is None for snapshot in case.snapshots.values())
     assert [row["action_key"] for row in approved["events"]][-3:] == ["adopt", "finish", "approve"]
-    assert final_approval(approved, store.reviewer)["status_code"] == "quoted"
+    assert final_approval(approved, store.final)["status_code"] == "quoted"
 
 
 @pytest.mark.parametrize("status", ["queued", "running", "failed"])
@@ -1258,3 +1272,25 @@ def test_invalid_fx_reference_rolls_back_batch_prices_and_version(store, monkeyp
     current = run(service.detail(case.quote["id"], case.user))
     assert current["version_no"] == case.quote["version_no"]
     assert all(line["adopted_cnc_quote_id"] is None for line in current["lines"])
+
+
+def test_final_permission_does_not_grant_initial_review_or_expand_data_scope(store):
+    quote = price(store, submit(store))
+    quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
+    assert not run(service.detail(quote["id"], store.final))["can_approve"]
+    with pytest.raises(AppException, match="权限"):
+        run(service.approve(quote["id"], approval(quote), store.final))
+    outsider = NS(**{**vars(store.reviewer), "user_id": store.final.user_id})
+    with pytest.raises(AppException, match="部门"):
+        run(service.approve(quote["id"], approval(quote), outsider))
+    approved = run(service.approve(quote["id"], approval(quote), store.reviewer))
+    restricted = NS(**{**vars(store.final), "permission_scopes": {
+        **store.final.permission_scopes, "mes:quotation:final_approve": "self"}})
+    assert not run(service.detail(quote["id"], restricted))["can_approve"]
+    with pytest.raises(AppException, match="无权"):
+        final_approval(approved, restricted)
+    for actor in (store.user, store.reviewer):
+        both = NS(**{**vars(store.final), "user_id": actor.user_id})
+        with pytest.raises(AppException, match="不能复审"):
+            run(service.command(quote["id"], "final_reject",
+                QuotationCommand(version_no=approved["version_no"], note="调整价格"), both))

@@ -11,7 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.auth.scope_filters import resolve_write_org_id, ensure_org_access
 from app.core.exceptions import AppException
-from app.modules.user_profile.public import require_same_department, same_department_ids
+from app.modules.user_profile.public import require_same_department
 from app.framework.db.models import utc_now, uuid7
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files, register_file_scene, register_file_access
@@ -173,21 +173,11 @@ class QuotationService:
         repo.add(session, MesQuotationEvent(org_id=quote.org_id, quotation_id=quote.id,
             action_key=action, version_no_snapshot=quote.version_no, note=note, created_by=user.user_id))
 
-    @staticmethod
-    def review_submitter(quote):
-        if quote.status_code == "final_review":
-            return quote.updated_by
-        if quote.status_code == "review":
-            return quote.engineer_user_id
-        return None
-
-    async def data(self, session, quote, user, *, detail=True, local=None):
+    async def data(self, session, quote, user, *, detail=True, approvable=None):
         result = quote.model_dump(mode="json", exclude={"flex_form", "deleted_at", "deleted_by"})
-        submitter = self.review_submitter(quote)
-        if local is None:
-            local = await same_department_ids(session, user.user_id, [submitter] if submitter else [])
-        result["can_approve"] = (submitter in local and "mes:quotation:approve" in user.permissions
-                                 and (quote.engineer_user_id != user.user_id or "mes:quotation:approve_self" in user.permissions))
+        if approvable is None:
+            approvable = await repo.approvable_ids(session, [quote], user)
+        result["can_approve"] = quote.id in approvable
         if "mes:sales_order:list" in user.permissions:
             result["customer_order_count"] = await repo.customer_order_count(session, quote.id, user)
         if not detail:
@@ -232,8 +222,8 @@ class QuotationService:
     async def page(self, user, keyword="", status="", page=1, size=50):
         async with get_session_context() as session:
             rows, total = await repo.page(session, user, keyword, status, page, size)
-            local = await same_department_ids(session, user.user_id, {self.review_submitter(row) for row in rows} - {None})
-            return dict(items=[await self.data(session, row, user, detail=False, local=local) for row in rows], total=total, page=page, page_size=size)
+            approvable = await repo.approvable_ids(session, rows, user)
+            return dict(items=[await self.data(session, row, user, detail=False, approvable=approvable) for row in rows], total=total, page=page, page_size=size)
 
     async def detail(self, identifier, user):
         async with get_session_context() as session:
@@ -377,7 +367,7 @@ class QuotationService:
             return result
 
     async def check_quotation_reviewer(self, session, quote, user):
-        await require_same_department(session, self.review_submitter(quote), user.user_id)
+        await require_same_department(session, quote.engineer_user_id, user.user_id)
         if quote.engineer_user_id != user.user_id:
             return False
         if "mes:quotation:approve_self" not in user.permissions:
@@ -486,7 +476,7 @@ class QuotationService:
         permission = {
             "submit": "manage", "finish": "price", "return": "price",
             "approve": "approve", "reject": "approve",
-            "final_approve": "approve", "final_reject": "approve", "void": "manage",
+            "final_approve": "final_approve", "final_reject": "final_approve", "void": "manage",
         }.get(action)
         if permission is None:
             raise AppException("不支持的询价动作", 422)
@@ -521,7 +511,11 @@ class QuotationService:
                 quote.return_reason = body.note
             elif action in {"final_approve", "final_reject"}:
                 check_status(quote, {"final_review"})
-                is_self_review = await self.check_quotation_reviewer(session, quote, user)
+                # 初审通过时 touch 记录当前版本的初审人，复审中不允许编辑。
+                if not quote.updated_by or not quote.engineer_user_id:
+                    raise AppException("缺少报价人或初审人，无法复审", 409)
+                if user.user_id in (quote.updated_by, quote.engineer_user_id):
+                    raise AppException("报价人和初审人不能复审同一份报价", 403)
                 if action == "final_approve":
                     lines = await repo.lines(session, quote)
                     check_engineering(lines)
@@ -534,7 +528,6 @@ class QuotationService:
                     if not body.note:
                         raise AppException("请填写退回初审的原因", 422)
                     quote.status_code, quote.return_reason = "review", body.note
-                note = "；".join(filter(None, [body.note, "经授权复审本人提交的报价" if is_self_review else ""]))
             elif action == "void":
                 check_status(quote, {"pending", "pricing", "review", "final_review", "quoted"})
                 if not note:

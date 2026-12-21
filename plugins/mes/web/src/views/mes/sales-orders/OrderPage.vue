@@ -124,7 +124,7 @@ const isNew = computed(() => route.query.new === "1");
 const canCreate = computed(
   () => hasPerms("mes:sales_order:manage") && hasPerms("mes:quotation:list"),
 );
-const canApprove = computed(() => hasPerms("mes:sales_order:approve"));
+const canApprove = computed(() => hasPerms("mes:sales_order:final_approve"));
 const PRODUCTION_BATCH_LIMIT = 100;
 const canArrangeProduction = computed(
   () => hasPerms("mes:sales_order:release") && hasPerms("mes:work_order:create"),
@@ -611,7 +611,7 @@ async function back() {
           {{
             isNew
               ? "先选择客户，再从该客户的已审核报价中选货，确认成交与交付日期。"
-              : "审核时可选择整单生成生产工单，或审核后分批安排。"
+              : "终审时可选择整单生成生产工单，或终审后分批安排。"
           }}
         </p>
       </div>
@@ -1127,7 +1127,7 @@ async function back() {
             v-if="order.status_code === 'confirmed' && order.can_approve && canApprove"
             type="primary"
             @click="openApproval"
-            >审核</el-button
+            >终审</el-button
           >
           <el-button
             v-if="canRelease"
@@ -1222,11 +1222,11 @@ async function back() {
           <el-table-column v-if="canApprove" label="操作" width="88" fixed="right">
             <template #default="{ row }">
               <el-button
-                v-if="row.status_code === 'confirmed' && row.can_approve"
+                v-if="row.status_code === 'confirmed' && row.can_approve && canApprove"
                 link
                 type="primary"
                 @click="openOrder(row.id)"
-              >审核</el-button>
+              >终审</el-button>
             </template>
           </el-table-column>
         </el-table
