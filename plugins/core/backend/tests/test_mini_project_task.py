@@ -1,6 +1,6 @@
 """项目任务输入、组织隔离、任务归属和完成/重开事务；不访问真实数据库。"""
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
@@ -15,7 +15,11 @@ from app.core.exceptions import AppException
 from app.modules.mini import project_task_repository as repo, project_task_service as service
 from app.modules.mini.catalog import MENUS
 from app.modules.mini.models import ProjectTask, ProjectTaskTag, ProjectTaskParticipant
+from app.modules.mini.models import ProjectSubtask, ProjectTaskActivity
+from app.modules.mini.project_task_schemas import TaskComment, SubtaskCompletion, SubtaskCreate
 from app.modules.mini.project_task_schemas import ProjectTaskBody, ProjectTaskPatch
+from app.modules.mini.project_task_schemas import TaskMove, ScheduleShift
+from app.modules.mini.task_outline import TaskOutline
 from app.modules.mini.scoped_service import BusinessScope
 
 
@@ -70,7 +74,69 @@ def env(monkeypatch):
     monkeypatch.setattr(repo, "tags_for_tasks", AsyncMock(return_value=[]))
     monkeypatch.setattr(repo, "participants_for_tasks", AsyncMock(return_value=[]))
     monkeypatch.setattr(repo, "task", AsyncMock(return_value=None))
+    monkeypatch.setattr(repo, "has_children", AsyncMock(return_value=False))
+    monkeypatch.setattr(service.dependencies, "neighbors", AsyncMock(return_value=[]))
+    monkeypatch.setattr(service.dependencies, "linked", AsyncMock(return_value=False))
+    monkeypatch.setattr(service.spec_repo, "task_in_use", AsyncMock(return_value=False))
     return NS(org=org, project=project, scope=BusinessScope(user), session=session)
+
+
+def test_comment_uses_authorized_task_and_authenticated_actor(env):
+    task = ProjectTask(project_id=env.project.id, org_id=env.org, task_name="核对")
+    body = TaskComment(content="  确认完成  ")
+    with pytest.raises(AppException) as error:
+        run(service.comment(env.scope, env.project.id, task.id, body))
+    assert error.value.status_code == 404
+    env.session.add.assert_not_called()
+    repo.task.return_value = task
+    run(service.comment(env.scope, env.project.id, task.id, body))
+    event = env.session.add.call_args.args[0]
+    assert isinstance(event, ProjectTaskActivity)
+    assert event.task_id == task.id and event.org_id == env.org
+    assert event.created_by == env.scope.user_id and event.content == "确认完成"
+    env.session.commit.assert_awaited_once()
+
+
+def test_collaboration_rejects_empty_or_spoofed_inputs():
+    with pytest.raises(ValidationError):
+        TaskComment(content="  ")
+    with pytest.raises(ValidationError):
+        TaskComment(content="确认", created_by=uuid4())
+    with pytest.raises(ValidationError):
+        SubtaskCreate(title="  ")
+    with pytest.raises(ValidationError):
+        SubtaskCompletion(is_done="false")
+
+
+def test_subtask_complete_once_and_restrict_member_deletion(env, monkeypatch):
+    task = ProjectTask(project_id=env.project.id, org_id=env.org, task_name="联调")
+    item = ProjectSubtask(task_id=task.id, org_id=env.org, title="确认账号")
+    repo.task.return_value = task
+    monkeypatch.setattr(repo, "subtask", AsyncMock(return_value=item))
+    monkeypatch.setattr(repo, "manages_projects", lambda user: False)
+    args = (env.scope, env.project.id, task.id, item.id)
+    for _ in range(2):
+        run(service.change_subtask(*args, SubtaskCompletion(is_done=True)))
+    assert item.is_done and item.updated_by == env.scope.user_id
+    events = [call.args[0] for call in env.session.add.call_args_list if isinstance(call.args[0], ProjectTaskActivity)]
+    assert len(events) == 1 and item.title in events[0].content
+    with pytest.raises(AppException) as error:
+        run(service.change_subtask(*args, None))
+    assert error.value.status_code == 403 and item.deleted_at is None
+    env.session.commit.assert_awaited_once()
+
+
+def test_collaboration_queries_keep_parent_and_organization(env):
+    task = ProjectTask(project_id=env.project.id, org_id=env.org, task_name="测试")
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: [], first=lambda: None)))
+    run(repo.subtask(session, task, uuid4()))
+    run(repo.subtasks(session, task))
+    cursor = uuid4()
+    run(repo.activities(session, task, cursor, 31))
+    queries = [sql(call.args[0]) for call in session.exec.call_args_list]
+    assert all(str(task.id) in query and str(env.org) in query for query in queries)
+    assert all("deleted_at IS NULL" in query for query in queries[:2])
+    assert str(cursor) in queries[2] and "LIMIT 31" in queries[2]
 
 
 def test_unauthorized_project_stops_reads_and_writes(env):
@@ -268,6 +334,11 @@ def test_project_menu_moves_known_defaults_into_project_management_and_preserves
 
 def test_task_menu_and_independent_form_routes_are_declared():
     menus = {item.key: item for item in MENUS}
+    assert menus["MiniProject"].name == "项目中心"
+    assert menus["MiniTask"].name == "我的任务"
+    space = menus["MiniProjectSpace"]
+    assert not space.is_visible and space.permission_key == "mini:access"
+    assert space.flex_form["route"]["meta"]["activePath"] == "/mini/project"
     assert menus["MiniProjectManagement"].parent_key is None
     assert {menus[key].parent_key for key in ["MiniProject", "MiniTask"]} == {"MiniProjectManagement"}
     assert menus["MiniTask"].component == "mini/task"
@@ -276,6 +347,41 @@ def test_task_menu_and_independent_form_routes_are_declared():
         assert menus[key].permission_key == "mini:access"
         assert not menus[key].is_visible
         assert menus[key].flex_form["route"]["meta"]["activePath"] == "/mini/task"
+
+
+def test_create_from_requirement_preserves_links_and_rejects_stale_version(env, monkeypatch):
+    from app.modules.mini.models import RequirementTask
+    env.scope.user.permissions = ["mini:access"]
+    version = datetime.now(UTC)
+    requirement = NS(id=uuid4(), org_id=env.org, updated_at=version, source_version_id=None)
+    previous = NS(task_id=uuid4(), valid_to=None)
+    monkeypatch.setattr(service.spec_repo, "requirement", AsyncMock(return_value=requirement))
+    monkeypatch.setattr(service.spec_repo, "task_links", AsyncMock(return_value=[previous]))
+    body = ProjectTaskBody(task_name="验证交付物")
+    with pytest.raises(AppException) as error:
+        run(service.save_task(env.scope, env.project.id, None, body, requirement_id=requirement.id,
+                              requirement_version=version - timedelta(seconds=1)))
+    assert error.value.status_code == 409
+    env.session.add.assert_not_called()
+    result = run(service.save_task(env.scope, env.project.id, None, body,
+                                   requirement_id=requirement.id, requirement_version=version))
+    links = [c.args[0] for c in env.session.add.call_args_list if isinstance(c.args[0], RequirementTask)]
+    assert len(links) == 1 and links[0].requirement_id == requirement.id
+    assert str(links[0].task_id) == result["id"] and previous.valid_to is None
+    env.session.commit.assert_awaited_once()
+
+
+def test_task_requirement_visibility_and_scope(env):
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: [])))
+    task = ProjectTask(project_id=env.project.id, org_id=env.org, task_name="交付")
+    for manager, contracts in [(False, False), (True, False), (True, True)]:
+        run(service.spec_repo.task_requirements(session, task, manager, contracts))
+        query = sql(session.exec.call_args.args[0])
+        assert "is_shared IS true" in query
+        assert ("EXISTS" in query) == manager
+        assert ("kind_code != 'contract'" in query) == (manager and not contracts)
+        assert "deleted_at IS NULL" in query and "valid_to IS NULL" in query
+        assert "project_id =" in query and "org_id =" in query and "task_id =" in query
 
 
 def test_global_task_page_filters_both_task_and_project_scope_and_soft_delete(env):
@@ -291,6 +397,308 @@ def test_global_task_page_filters_both_task_and_project_scope_and_soft_delete(en
         assert str(env.org) in query and str(project_id) in query and str(employee_id) in query
         assert "mini_project_task_tag.deleted_at IS NULL" in query
     assert "LIMIT 20 OFFSET 20" in queries[1]
+
+
+def test_my_work_requires_current_employee_binding(env, monkeypatch):
+    monkeypatch.setattr(service.employees, "current_binding", AsyncMock(return_value=[]))
+    with pytest.raises(AppException) as error:
+        run(service.list_tasks(env.scope, work_view="mine", page=1, page_size=20))
+    assert error.value.status_code == 403
+    service.employees.current_binding.assert_awaited_once_with(env.session, env.scope.user_id)
+
+
+def test_today_list_and_summary_apply_same_person_and_deadline(env, monkeypatch):
+    employee = NS(id=uuid4(), org_id=env.org, employment_status_code="active")
+    binding = NS(employee_id=employee.id, org_id=env.org)
+    monkeypatch.setattr(service.employees, "current_binding", AsyncMock(return_value=[binding]))
+    monkeypatch.setattr(service.employees, "active_employee", AsyncMock(return_value=employee))
+    from app.framework.datetime_local import LOCAL_TIMEZONE
+    monkeypatch.setattr(service, "local_now", lambda: datetime(2026, 12, 31, 23, 55, tzinfo=LOCAL_TIMEZONE))
+    personal = run(service.work_scope(env.session, env.scope, "today"))
+    assert personal["due_before"] == datetime(2027, 1, 1, tzinfo=LOCAL_TIMEZONE)
+    session = NS(exec=AsyncMock(side_effect=[NS(one=lambda: 0), NS(all=lambda: []), NS(all=lambda: [])]))
+    run(repo.page_tasks(session, env.scope, page=1, page_size=20, **personal))
+    run(repo.summary(session, env.scope, **personal))
+    for call in session.exec.call_args_list:
+        query = sql(call.args[0])
+        assert str(employee.id) in query and str(env.org) in query
+        assert "assignee_employee_id" in query and "mini_project_task_participant.deleted_at IS NULL" in query
+        assert "planned_end_at <" in query and "2027-01-01" in query
+        assert "done" in query and "cancelled" in query
+
+
+def test_task_insights_exclude_free_text_and_identity(env):
+    row = ProjectTask(org_id=env.org, project_id=env.project.id, task_name="内部标题",
+                      description="内部正文", assignee_employee_id=uuid4())
+    repo.task.return_value = row
+    result = run(service.task_insights(env.scope, env.project.id, row.id, "all"))
+    assert result["id"] == str(row.id)
+    assert not {"task_name", "description", "assignee_employee_id", "created_by", "flex_form"} & result.keys()
+    repo.project.return_value = None
+    with pytest.raises(AppException) as error:
+        run(service.task_insights(env.scope, env.project.id, row.id, "all"))
+    assert error.value.status_code == 404
+
+
+def test_project_summary_counts_all_scoped_statuses(env):
+    rows = [("done", 4, 10, 8), ("blocked", 2, 5, 3), ("cancelled", 1, 1, 0)]
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: rows)))
+    project_id = uuid4()
+    result = run(repo.summary(session, env.scope, project_id))
+    assert result == {
+        "total": 7, "done": 4, "estimated_hours": 16, "actual_hours": 11,
+        "status_counts": {"done": 4, "blocked": 2, "cancelled": 1},
+    }
+    query = sql(session.exec.call_args.args[0])
+    assert str(project_id) in query and str(env.org) in query
+    assert "mini_project_task.deleted_at IS NULL" in query
+    assert "mini_project.deleted_at IS NULL" in query
+    assert "GROUP BY mini_project_task.status_code" in query
+    assert "parent_task_id = mini_project_task.id" in query
+    assert "mini_project_task_1.deleted_at IS NULL" in query
+
+
+def outline_task(env, parent=None, **values):
+    return ProjectTask(org_id=env.org, project_id=env.project.id, task_name="任务",
+                       parent_task_id=parent.id if parent else None, **values)
+
+
+def test_gantt_exposes_only_leaf_schedules_scoped_edges_and_milestone_labels(env, monkeypatch):
+    from app.modules.mini.models import ProjectMilestone
+    from app.modules.mini.ai_catalog import PROVIDER
+    parent = outline_task(env)
+    first = outline_task(env, parent, planned_start_at=datetime(2027, 1, 1, tzinfo=UTC))
+    other = outline_task(env)
+    mark = ProjectMilestone(org_id=env.org, project_id=env.project.id, title="验收",
+                            due_date=datetime(2027, 2, 1).date(), acceptance_criteria="内部说明")
+    monkeypatch.setattr(repo, "outline_rows", AsyncMock(return_value=[parent, first, other]))
+    monkeypatch.setattr(service.dependencies, "graph", AsyncMock(return_value=[(first.id, other.id), (uuid4(), other.id)]))
+    monkeypatch.setattr(service.milestone_repository, "milestones", AsyncMock(return_value=[mark]))
+    data = run(service.gantt(env.scope, env.project.id))
+    assert set(data["schedule"]) == {str(first.id), str(other.id)}
+    assert data["dependencies"] == [{"from_id": first.id, "to_id": other.id}]
+    assert data["milestones"][0]["due_date"] == "2027-02-01"
+    assert "acceptance_criteria" not in data["milestones"][0]
+    assert ("GET", "/api/mini/projects/{project_id}/gantt") in PROVIDER.deny_routes
+    assert ("PATCH", "/api/mini/projects/{project_id}/gantt/{task_id}") in PROVIDER.deny_routes
+
+
+def test_gantt_shift_lock_duration_history_and_stale_write(env):
+    start = datetime(2028, 2, 28, 16, 35, 4, 123456, tzinfo=UTC)
+    duration = timedelta(hours=32, minutes=10)
+    row = outline_task(env, planned_start_at=start, planned_end_at=start + duration,
+                       updated_at=datetime(2026, 1, 1, tzinfo=UTC))
+    repo.task.return_value = row
+    shift = ScheduleShift(days=2, updated_at=row.updated_at)
+    run(service.shift_schedule(env.scope, env.project.id, row.id, shift))
+    repo.project.assert_awaited_once_with(env.session, env.scope, env.project.id, lock=True)
+    assert row.planned_start_at == start + timedelta(days=2)
+    assert row.planned_end_at - row.planned_start_at == duration
+    assert row.updated_by == env.scope.user_id and row.status_code == "todo"
+    assert env.session.add.call_args.args[0].event_key == "rescheduled"
+    with pytest.raises(AppException) as error:
+        run(service.shift_schedule(env.scope, env.project.id, row.id, shift))
+    assert error.value.status_code == 409
+    env.session.commit.assert_awaited_once()
+
+
+def test_gantt_shift_rejects_parent_incomplete_foreign_and_readonly(env, monkeypatch):
+    row = outline_task(env)
+    shift = ScheduleShift(days=-1, updated_at=row.updated_at)
+    args = env.scope, env.project.id, row.id, shift
+    repo.task.side_effect = [None, row, row]
+    repo.has_children.side_effect = [True, False]
+    for code in (404, 409, 422):
+        with pytest.raises(AppException) as error:
+            run(service.shift_schedule(*args))
+        assert error.value.status_code == code
+    monkeypatch.setattr(repo, "manages_projects", lambda user: False)
+    with pytest.raises(AppException) as error:
+        run(service.shift_schedule(*args))
+    assert error.value.status_code == 403
+    env.session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("days", [0, 0.5, True, -3661, 3661])
+def test_gantt_invalid_shift(days):
+    with pytest.raises(ValidationError):
+        ScheduleShift(days=days, updated_at="2027-01-01T00:00:00Z")
+
+
+def test_dependency_graph_rejects_direct_indirect_and_duplicate_edges():
+    edges = [(1, 2), (2, 3), (1, 4), (4, 3)]
+    for first, last in [(2, 2), (3, 1), (2, 1), (1, 4)]:
+        with pytest.raises(AppException):
+            service.check_dependency_graph(edges, first, last)
+    service.check_dependency_graph(edges, 4, 2)
+    service.check_dependency_graph([(i, i + 1) for i in range(1500)], 2000, 0)
+
+
+def test_dependency_queries_scope_both_ends_and_omit_deleted(env):
+    from app.modules.mini.models import TaskDependency
+    for fields in [(), (TaskDependency.predecessor_task_id, TaskDependency.task_id)]:
+        query = sql(service.dependencies.active_pairs(env.org, env.project.id, *fields))
+        assert query.count(str(env.org)) == 3 and query.count(str(env.project.id)) == 2
+        assert query.count("deleted_at IS NULL") == 2 and "valid_to IS NULL" in query
+    table = TaskDependency.__table__
+    assert table.comment and all(c.comment for c in table.columns)
+    assert all(fk.ondelete == "RESTRICT" for fk in table.foreign_keys)
+    assert any(i.unique and i.dialect_options["postgresql"]["where"] is not None for i in table.indexes)
+
+
+def test_dependency_create_remove_and_reverse_view(env, monkeypatch):
+    from app.modules.mini.models import TaskDependency
+    a, b = outline_task(env), outline_task(env)
+    repo.task.side_effect = [b, a, b, a]
+    monkeypatch.setattr(service.dependencies, "graph", AsyncMock(return_value=[]))
+    args = (env.scope, env.project.id, b.id, a.id)
+    run(service.change_dependency(*args))
+    link, source_event, target_event = [call.args[0] for call in env.session.add.call_args_list]
+    assert isinstance(link, TaskDependency) and link.org_id == env.org
+    assert link.task_id == b.id and link.predecessor_task_id == a.id
+    assert {source_event.task_id, target_event.task_id} == {a.id, b.id}
+    service.dependencies.neighbors.return_value = [(link, "设计", "todo", "开发", "todo")]
+    assert run(service.task_links(env.session, b))["predecessors"][0]["id"] == str(a.id)
+    assert run(service.task_links(env.session, a))["successors"][0]["id"] == str(b.id)
+    run(service.change_dependency(*args, remove=True))
+    assert link.valid_to >= link.valid_from and env.session.commit.await_count == 2
+    repo.project.assert_called_with(env.session, env.scope, env.project.id, lock=True)
+
+
+@pytest.mark.parametrize("first_status", ["todo", "blocked", "cancelled", "in_progress"])
+def test_dependency_blocks_start_finish_split_and_delete(env, first_status):
+    a, b = outline_task(env, status_code=first_status), outline_task(env)
+    repo.task.return_value = b
+    link = NS(task_id=b.id, predecessor_task_id=a.id)
+    service.dependencies.neighbors.return_value = [(link, "设计", first_status, "开发", "todo")]
+    service.dependencies.linked.return_value = True
+    for status in ["in_progress", "done"]:
+        with pytest.raises(AppException) as error:
+            run(service.save_task(env.scope, env.project.id, b.id, ProjectTaskPatch(status_code=status)))
+        assert error.value.status_code == 409
+    with pytest.raises(AppException):
+        run(service.delete_task(env.scope, env.project.id, b.id))
+    with pytest.raises(AppException):
+        run(service.check_split(env.session, env.project, a.id))
+    env.session.commit.assert_not_awaited()
+    service.dependencies.neighbors.return_value = [(link, "设计", "done", "开发", "in_progress")]
+    run(service.check_dependency_status(env.session, b, "in_progress"))
+    a.status_code = "done"
+    with pytest.raises(AppException):
+        run(service.check_dependency_status(env.session, a, "todo"))
+
+
+def test_dependency_rejects_foreign_parent_and_retroactive_block(env, monkeypatch):
+    a, b = outline_task(env), outline_task(env, status_code="done")
+    repo.task.side_effect = [b, None, b, a, b, a]
+    repo.has_children.side_effect = [True, False, False]
+    monkeypatch.setattr(service.dependencies, "graph", AsyncMock(return_value=[]))
+    for code in (404, 422, 409):
+        with pytest.raises(AppException) as error:
+            run(service.change_dependency(env.scope, env.project.id, b.id, a.id))
+        assert error.value.status_code == code
+    env.session.commit.assert_not_awaited()
+
+
+def test_outline_leaf_totals_and_original_hours(env):
+    root = outline_task(env, estimated_hours=Decimal("100"), status_code="done")
+    group = outline_task(env, root, actual_hours=Decimal("80"))
+    a = outline_task(env, group, estimated_hours=Decimal("0.11"), status_code="done")
+    b = outline_task(env, root, estimated_hours=Decimal("0.22"), actual_hours=Decimal("1.5"))
+    item = TaskOutline([root, group, a, b]).items[0]
+    assert item["children"][0]["children"][0]["number"] == "1.1.1"
+    assert item["children"][1]["number"] == "1.2"
+    assert item["done"] == 1 and item["total"] == 2 and item["status_code"] is None
+    assert item["estimated_hours"] == Decimal("0.33") and item["actual_hours"] == Decimal("1.5")
+    assert root.estimated_hours == 100 and group.actual_hours == 80
+    restored = TaskOutline([root]).items[0]
+    assert restored["estimated_hours"] == 100 and restored["done"] == restored["total"] == 1
+
+
+def test_outline_query_scopes_project_and_loads_both_parents_and_leaves(env):
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: [])))
+    run(repo.outline_rows(session, env.scope, env.project))
+    query = sql(session.exec.call_args.args[0])
+    assert str(env.project.id) in query and str(env.org) in query
+    assert "mini_project_task.deleted_at IS NULL" in query and "mini_project.deleted_at IS NULL" in query
+    assert "mini_project_task.description" not in query and "NOT (EXISTS" not in query
+    assert "ORDER BY mini_project_task.sort_order, mini_project_task.id" in query
+
+
+def test_outline_model_and_ai_boundary():
+    from app.modules.mini.ai_catalog import PROVIDER
+    table = ProjectTask.__table__
+    parent = table.c.parent_task_id
+    fk = next(iter(parent.foreign_keys))
+    assert parent.nullable and fk.column is table.c.id and fk.ondelete == "RESTRICT"
+    assert table.c.sort_order.server_default is not None and not table.c.sort_order.nullable
+    assert parent.comment and table.c.sort_order.comment
+    path = "/api/mini/projects/{project_id}/wbs"
+    assert {("GET", path), ("POST", path + "/{parent_id}/children"),
+            ("PATCH", path + "/{task_id}")} <= PROVIDER.deny_routes
+
+
+def test_outline_rejects_cycles_foreign_ids_stale_order_and_deep_subtree(env):
+    chain = [outline_task(env)]
+    for _ in range(4):
+        chain.append(outline_task(env, chain[-1]))
+    other = outline_task(env)
+    child = outline_task(env, other)
+    tree = TaskOutline([*chain, other, child])
+    tree.check_parent(chain[2].id, other.id)
+    for parent, identity in [(chain[0].id, chain[0].id), (child.id, other.id),
+                             (chain[3].id, other.id), (uuid4(), other.id), (chain[4].id, None)]:
+        with pytest.raises(AppException):
+            tree.check_parent(parent, identity)
+    with pytest.raises(AppException):
+        tree.move_order(other.id, TaskMove(parent_task_id=None, before_task_id=child.id, revision=tree.revision))
+    with pytest.raises(AppException) as error:
+        tree.move_order(other.id, TaskMove(parent_task_id=None, revision="0" * 64))
+    assert error.value.status_code == 409
+    with pytest.raises(AppException):
+        TaskOutline([child])
+
+
+def test_outline_move_reorders_under_project_lock(env, monkeypatch):
+    a, b = outline_task(env), outline_task(env)
+    c = outline_task(env, a)
+    rows = [a, b, c]
+    monkeypatch.setattr(repo, "outline_rows", AsyncMock(return_value=rows))
+    body = TaskMove(parent_task_id=None, before_task_id=b.id, revision=TaskOutline(rows).revision)
+    run(service.move_task(env.scope, env.project.id, c.id, body))
+    assert c.parent_task_id is None and [a.sort_order, c.sort_order, b.sort_order] == [1, 2, 3]
+    repo.project.assert_awaited_once_with(env.session, env.scope, env.project.id, lock=True)
+    env.session.commit.assert_awaited_once()
+    assert TaskOutline(rows).revision != body.revision
+
+
+def test_child_creation_reuses_save_and_respects_milestones(env, monkeypatch):
+    parent = outline_task(env)
+    monkeypatch.setattr(repo, "outline_rows", AsyncMock(return_value=[parent]))
+    linked = AsyncMock(return_value=True)
+    monkeypatch.setattr(service.milestone_repository, "linked_task", linked)
+    body = ProjectTaskBody(task_name="下级")
+    with pytest.raises(AppException) as error:
+        run(service.save_task(env.scope, env.project.id, None, body, parent_id=parent.id))
+    assert error.value.status_code == 409
+    env.session.commit.assert_not_awaited()
+    linked.return_value = False
+    result = run(service.save_task(env.scope, env.project.id, None, body, parent_id=parent.id))
+    assert result["parent_task_id"] == str(parent.id)
+    env.session.commit.assert_awaited_once()
+
+
+def test_parent_cannot_be_deleted_or_have_hours_or_status_overwritten(env):
+    row = outline_task(env)
+    repo.task.return_value = row
+    repo.has_children.return_value = True
+    for action in [service.delete_task(env.scope, env.project.id, row.id),
+                   service.save_task(env.scope, env.project.id, row.id, ProjectTaskPatch(actual_hours=4)),
+                   service.save_task(env.scope, env.project.id, row.id, ProjectTaskPatch(status_code="done"))]:
+        with pytest.raises(AppException) as error:
+            run(action)
+        assert error.value.status_code == 409
+    env.session.commit.assert_not_awaited()
 
 
 def test_task_options_only_publish_authorized_project_org_rosters(env, monkeypatch):

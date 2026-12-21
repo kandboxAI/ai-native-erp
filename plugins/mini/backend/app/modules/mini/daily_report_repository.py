@@ -8,6 +8,7 @@ from app.auth.scope_filters import alive_condition, scoped_conditions
 from app.framework.db.models import utc_now
 from app.modules.masterdata.models import MdPerson
 from app.modules.organization.models import SysOrg
+from .project_task_repository import leaf_condition, participant_condition
 from .models import (
     DailyReport, DailyReportReview, DailyReportTask, ProjectProgressBrief, ProjectProgressSource,
     SampleEmployee, SampleProject, ProjectTask, ProjectTaskParticipant,
@@ -93,20 +94,20 @@ async def managed_projects(session, user):
     ).order_by(SampleProject.project_name, SampleProject.id))).all())
 
 
-def participant_condition(employee_id):
-    return select(ProjectTaskParticipant.id).where(
-        ProjectTaskParticipant.task_id == ProjectTask.id,
-        ProjectTaskParticipant.org_id == ProjectTask.org_id,
-        ProjectTaskParticipant.employee_id == employee_id,
-        alive_condition(ProjectTaskParticipant)).exists()
-
-
 async def assigned_task(session, employee, task_id):
     """本人当前担任负责人或参与者、且所属项目仍有效的任务。"""
+    # 与任务编辑、依赖变动、WBS 调整统一先锁项目，等待后重新校验任务。
+    project = select(SampleProject.id).join(ProjectTask, ProjectTask.project_id == SampleProject.id).where(
+        SampleProject.org_id == employee.org_id, ProjectTask.org_id == employee.org_id,
+        alive_condition(SampleProject), alive_condition(ProjectTask), ProjectTask.id == task_id,
+        or_(ProjectTask.assignee_employee_id == employee.id, participant_condition(employee.id)),
+    ).with_for_update(of=SampleProject)
+    if (await session.exec(project)).first() is None:
+        return None
     query = select(ProjectTask).where(
         ProjectTask.id == task_id,
         ProjectTask.org_id == employee.org_id,
-        alive_condition(ProjectTask),
+        alive_condition(ProjectTask), leaf_condition(),
         select(SampleProject.id).where(
             SampleProject.id == ProjectTask.project_id,
             SampleProject.org_id == employee.org_id,
@@ -121,7 +122,7 @@ async def employee_tasks(session, employee):
     return list((await session.exec(select(ProjectTask.id, ProjectTask.project_id, ProjectTask.task_name).join(
         SampleProject, SampleProject.id == ProjectTask.project_id).where(
         ProjectTask.org_id == employee.org_id, SampleProject.org_id == employee.org_id,
-        alive_condition(ProjectTask), alive_condition(SampleProject),
+        alive_condition(ProjectTask), alive_condition(SampleProject), leaf_condition(),
         or_(ProjectTask.assignee_employee_id == employee.id, participant_condition(employee.id))
     ).order_by(ProjectTask.task_name, ProjectTask.id))).all())
 
@@ -179,7 +180,7 @@ async def review_context(session, employee):
         ProjectTask.priority_code, ProjectTask.planned_end_at, ProjectTask.actual_hours,
     ).join(SampleProject, SampleProject.id == ProjectTask.project_id).where(
         ProjectTask.org_id == employee.org_id, SampleProject.org_id == employee.org_id,
-        alive_condition(ProjectTask), alive_condition(SampleProject), ProjectTask.project_id.in_(related),
+        alive_condition(ProjectTask), alive_condition(SampleProject), leaf_condition(), ProjectTask.project_id.in_(related),
         or_(ProjectTask.assignee_employee_id == employee.id, participant_condition(employee.id)),
     ).order_by(ProjectTask.status_code.in_(("done", "cancelled")), ProjectTask.planned_end_at, ProjectTask.id).limit(60))).all())
     return projects, rows
@@ -236,6 +237,7 @@ async def replace_task_links(session, report, linked, unreported, user_id):
 async def project_evidence(session, project, *, since):
     tasks = list((await session.exec(select(ProjectTask).where(
         ProjectTask.project_id == project.id, ProjectTask.org_id == project.org_id, alive_condition(ProjectTask),
+        leaf_condition(),
     ).order_by(ProjectTask.status_code.in_(("done", "cancelled")), ProjectTask.planned_end_at, ProjectTask.id).limit(80))).all())
     task_ids = [row.id for row in tasks]
     reports = []

@@ -187,6 +187,8 @@ def test_report_task_status_requires_owner_or_participant():
 
 
 def test_report_status_change_records_completion_and_reopen(env, monkeypatch):
+    from app.modules.mini import dependency_repository
+    monkeypatch.setattr(dependency_repository, "neighbors", AsyncMock(return_value=[]))
     row = ProjectTask(org_id=env.employee.org_id, project_id=uuid4(), task_name="登录接口", status_code="in_progress")
     monkeypatch.setattr(repo, "assigned_task", AsyncMock(return_value=row))
     result = run(service.update_task_status(env.user, row.id, "done"))
@@ -195,6 +197,19 @@ def test_report_status_change_records_completion_and_reopen(env, monkeypatch):
     run(service.update_task_status(env.user, row.id, "in_progress"))
     assert row.status_code == "in_progress" and row.completed_at is None
     assert env.session.commit.await_count == 2
+
+
+def test_report_cannot_skip_unfinished_predecessor(env, monkeypatch):
+    from app.modules.mini import dependency_repository
+    row = ProjectTask(org_id=env.employee.org_id, project_id=uuid4(), task_name="开发")
+    monkeypatch.setattr(repo, "assigned_task", AsyncMock(return_value=row))
+    link = NS(task_id=row.id, predecessor_task_id=uuid4())
+    monkeypatch.setattr(dependency_repository, "neighbors",
+                        AsyncMock(return_value=[(link, "设计", "todo", "开发", "todo")]))
+    with pytest.raises(AppException) as error:
+        run(service.update_task_status(env.user, row.id, "done"))
+    assert error.value.status_code == 409 and row.status_code == "todo"
+    env.session.commit.assert_not_awaited()
 
 
 def test_report_status_change_rejects_unrelated_task(env, monkeypatch):

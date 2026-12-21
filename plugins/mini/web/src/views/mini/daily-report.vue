@@ -226,7 +226,7 @@ onMounted(async () => {
         <template #filters>
           <el-form-item
             v-if="options?.can_view_all && options.can_write"
-            label="查看范围"
+            label="查看范围："
           >
             <el-select
               v-model="mine"
@@ -237,7 +237,7 @@ onMounted(async () => {
                 :value="true"
             /></el-select>
           </el-form-item>
-          <el-form-item label="日期"
+          <el-form-item label="日期："
             ><el-date-picker
               v-model="dates"
               type="daterange"
@@ -245,7 +245,7 @@ onMounted(async () => {
               start-placeholder="开始日期"
               end-placeholder="结束日期"
           /></el-form-item>
-          <el-form-item label="项目"
+          <el-form-item label="项目："
             ><el-select
               v-model="projectFilter"
               clearable

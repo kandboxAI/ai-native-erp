@@ -16,6 +16,41 @@ def task_choices(dict_code: str) -> list[dict]:
 Hours = Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2, allow_inf_nan=False)]
 
 
+class TaskComment(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class SubtaskCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=200)
+
+
+class SubtaskCompletion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_done: bool = Field(strict=True)
+
+
+class ScheduleShift(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    days: int = Field(strict=True, ge=-3660, le=3660)
+    updated_at: AwareDatetime
+
+    @field_validator("days")
+    @classmethod
+    def nonzero(cls, days):
+        if not days:
+            raise ValueError("请选择新的计划日期")
+        return days
+
+
+class TaskMove(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    parent_task_id: UUID | None
+    before_task_id: UUID | None = None
+    revision: str = Field(min_length=64, max_length=64)
+
+
 class ProjectTaskBody(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 

@@ -1,4 +1,9 @@
 DICTIONARIES = [
+    {"dict_code": "mini_material_kind", "dict_name": "项目资料分类", "scope": "global",
+     "items": [("contract", "合同"), ("requirement", "需求文档"), ("features", "功能清单"),
+               ("proposal", "实施方案"), ("meeting", "会议纪要"), ("other", "其他")]},
+    {"dict_code": "mini_milestone_status", "dict_name": "里程碑状态", "scope": "global",
+     "items": [("active", "进行中"), ("submitted", "待验收"), ("accepted", "已验收")]},
     {"dict_code": "mini_project_task_status", "dict_name": "项目任务状态", "scope": "global", "items": [("todo", "待开始"), ("in_progress", "进行中"), ("blocked", "已阻塞"), ("done", "已完成"), ("cancelled", "已取消")]},
     {"dict_code": "mini_daily_report_status", "dict_name": "日报状态", "scope": "global", "items": [("draft", "草稿"), ("submitted", "已提交")]},
     {"dict_code": "mini_daily_report_task_relation", "dict_name": "日报任务关联", "scope": "global", "items": [("linked", "已关联"), ("unreported", "未报告")]},

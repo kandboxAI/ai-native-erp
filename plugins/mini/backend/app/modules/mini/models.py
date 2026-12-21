@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import CheckConstraint, DateTime, Index, Numeric, Text, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
 from app.framework.db.models import (
@@ -295,12 +296,29 @@ class SampleProject(SQLModel, table=True):
     __tablename__ = "mini_project"
     __table_args__ = (
         Index("uk_mini_project_org_name", "org_id", "project_name", unique=True, postgresql_where=text("deleted_at is null")),
+        Index("uk_mini_project_org_id_project_no", "org_id", "project_no", unique=True),
+        CheckConstraint("planned_end_date >= planned_start_date", name="planned_date_order"),
+        CheckConstraint("actual_end_date >= actual_start_date", name="actual_date_order"),
         {"comment": "项目：一行为一个客户项目。管道金额是尚未确认的潜在金额，不计入应收。"},
     )
 
     id: UUID = id_field()
     org_id: UUID = org_field(index=False)
     project_name: str = Field(max_length=128, nullable=False, sa_column_kwargs={"comment": "项目名称"})
+    project_no: str = Field(max_length=18, nullable=False, sa_column_kwargs={
+        "server_default": text("('P-'::text || upper(\"right\"(replace((uuidv7())::text, '-'::text, ''::text), 16)))"),
+        "comment": "项目编号；数据库自动生成，组织内唯一，归档后保留"})
+    manager_employee_id: UUID | None = Field(default=None, foreign_key="mini_employee.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "项目负责人；引用 mini_employee.id，必须为同组织项目成员；敏感：个人"})
+    phase_name: str | None = Field(default=None, max_length=64, sa_column_kwargs={"comment": "当前项目阶段名称；内部"})
+    priority_code: str = Field(default="normal", max_length=64, nullable=False, sa_column_kwargs={
+        "server_default": text("'normal'"), "comment": "项目优先级；字典 mini_project_task_priority，与任务共用优先级"})
+    description: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "项目描述富文本；敏感：内部自由文本，不默认提供给 AI"})
+    goal: str | None = Field(default=None, max_length=2000, sa_column_kwargs={"comment": "项目目标和预期交付成果；敏感：内部自由文本，不默认提供给 AI"})
+    planned_start_date: date | None = Field(default=None, sa_column_kwargs={"comment": "项目计划开始日期"})
+    planned_end_date: date | None = Field(default=None, sa_column_kwargs={"comment": "项目计划结束日期，含当日"})
+    actual_start_date: date | None = Field(default=None, sa_column_kwargs={"comment": "项目实际开始日期"})
+    actual_end_date: date | None = Field(default=None, sa_column_kwargs={"comment": "项目实际完成日期，含当日"})
     customer_name: str | None = Field(default=None, max_length=128, sa_column_kwargs={"comment": "客户名称"})
     status_code: str = Field(max_length=64, nullable=False, sa_column_kwargs={"comment": "状态；字典 mini_project_status"})
     pipeline_amount: Decimal = _money("管道金额（元）；尚未确认收入")
@@ -352,12 +370,139 @@ class ProjectEmployee(SQLModel, table=True):
     flex_form: dict[str, Any] = flex_form_field()
 
 
+class ProjectMaterial(SQLModel, table=True):
+    __tablename__ = "mini_project_material"
+    __table_args__ = (
+        Index("uk_mini_project_material_project_id_title", "project_id", "title", unique=True,
+              postgresql_where=text("deleted_at is null")),
+        {"comment": "项目资料：一行为同一项目内一份可持续上传新版本的资料。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    project_id: UUID = Field(foreign_key="mini_project.id", nullable=False, ondelete="RESTRICT",
+                             sa_column_kwargs={"comment": "所属项目；引用同组织 mini_project.id"})
+    title: str = Field(max_length=255, sa_column_kwargs={"comment": "项目内唯一标题；敏感：内部自由文本"})
+    kind_code: str = Field(max_length=64, sa_column_kwargs={"comment": "资料分类；字典 mini_material_kind"})
+    is_shared: bool = bool_field("是否允许项目成员读取全部版本；合同禁止共享", default=False)
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+
+
+class MaterialVersion(SQLModel, table=True):
+    __tablename__ = "mini_material_version"
+    __table_args__ = (
+        Index("uk_mini_material_version_material_id_version_no", "material_id", "version_no", unique=True),
+        CheckConstraint("version_no > 0", name="positive_version"),
+        {"comment": "项目资料版本：一行为一次上传，原件通过文件服务按本版本主键绑定，历史版本不覆盖。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    material_id: UUID = Field(foreign_key="mini_project_material.id", ondelete="RESTRICT",
+                              sa_column_kwargs={"comment": "所属资料；引用同组织 mini_project_material.id"})
+    version_no: int = Field(sa_column_kwargs={"comment": "资料版本号，从 1 开始递增"})
+    change_note: str | None = Field(default=None, max_length=500,
+        sa_column_kwargs={"comment": "本版本变更说明；敏感：内部自由文本"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectRequirement(SQLModel, table=True):
+    __tablename__ = "mini_project_requirement"
+    __table_args__ = (
+        Index("uk_mini_project_requirement_project_id_requirement_no", "project_id", "requirement_no", unique=True),
+        Index("idx_mini_project_requirement_source_version_id", "source_version_id"),
+        Index("idx_mini_project_requirement_milestone_id", "milestone_id"),
+        {"comment": "项目需求：一行为一条可追溯到资料版本的项目交付要求。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    project_id: UUID = Field(foreign_key="mini_project.id", nullable=False, ondelete="RESTRICT",
+                             sa_column_kwargs={"comment": "所属项目；引用同组织 mini_project.id"})
+    requirement_no: str = Field(max_length=32, sa_column_kwargs={"comment": "项目内唯一需求编号，删除后不复用"})
+    title: str = Field(max_length=200, sa_column_kwargs={"comment": "需求标题；敏感：内部自由文本"})
+    description: str | None = Field(default=None, max_length=5000, sa_column_kwargs={"comment": "需求范围；敏感：内部自由文本"})
+    acceptance_criteria: str | None = Field(default=None, max_length=2000,
+        sa_column_kwargs={"comment": "需求验收标准；空表示待补充；敏感：内部自由文本"})
+    source_version_id: UUID | None = Field(default=None, foreign_key="mini_material_version.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "来源版本；引用同项目 mini_material_version.id；空表示手工录入"})
+    source_location: str | None = Field(default=None, max_length=200,
+        sa_column_kwargs={"comment": "版本内的页码、章节、工作表或行号；敏感：随原件授权"})
+    milestone_id: UUID | None = Field(default=None, foreign_key="mini_project_milestone.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "验收节点；引用同项目 mini_project_milestone.id；不代表已验收"})
+    is_shared: bool = bool_field("是否将需求正文和验收标准分享给项目成员；不授予原件权限", default=False)
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+
+
+class RequirementTask(SQLModel, table=True):
+    __tablename__ = "mini_requirement_task"
+    __table_args__ = (
+        Index("uk_mini_requirement_task_requirement_id_task_id", "requirement_id", "task_id", unique=True,
+              postgresql_where=text("valid_to is null")),
+        Index("idx_mini_requirement_task_task_id", "task_id"),
+        CheckConstraint("valid_to > valid_from", name="valid_period"),
+        {"comment": "需求任务关联：一行为同项目内一条需求与最末级任务的一段有效关系。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    requirement_id: UUID = Field(foreign_key="mini_project_requirement.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "需求；引用同组织 mini_project_requirement.id"})
+    task_id: UUID = Field(foreign_key="mini_project_task.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "最末级任务；引用同项目 mini_project_task.id"})
+    valid_from: datetime = Field(sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "关联生效时间，含该时刻"})
+    valid_to: datetime | None = Field(default=None, sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"comment": "关联结束时间，不含该时刻；空为持续有效"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectTemplate(SQLModel, table=True):
+    __tablename__ = "mini_project_template"
+    __table_args__ = (
+        Index("uk_mini_project_template_org_id_template_name", "org_id", "template_name", unique=True,
+              postgresql_where=text("deleted_at is null")),
+        {"comment": "项目模板：一行为组织内一份可复用的独立计划定义，实例化时生成新的任务及关联。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    template_name: str = Field(max_length=128, nullable=False,
+        sa_column_kwargs={"comment": "模板名称；组织内唯一；敏感：内部自由文本"})
+    is_active: bool = bool_field("是否可用于新建项目；停用不影响已创建项目", default=True)
+    plan_config: dict[str, Any] = Field(sa_type=JSONB, nullable=False, sa_column_kwargs={
+        "comment": "计划定义 v1；tasks 为 WBS 编号、标题、优先级、预计工时及相对排期和前置编号，milestones 为节点、验收标准、偏移天数和任务编号；仅模板内编号，无业务记录 ID；敏感：内部自由文本，不提供给 AI"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
 class ProjectTask(SQLModel, table=True):
     """项目任务：项目内一个可独立分配和跟踪的工作项。"""
 
     __tablename__ = "mini_project_task"
     __table_args__ = (
         Index("idx_mini_project_task_org_id_project_id", "org_id", "project_id"),
+        Index("idx_mini_project_task_parent_task_id", "parent_task_id"),
+        CheckConstraint("parent_task_id <> id", name="distinct_parent"),
         CheckConstraint("estimated_hours >= 0 AND actual_hours >= 0", name="hours_nonnegative"),
         CheckConstraint("planned_end_at >= planned_start_at", name="planned_time_order"),
         {"comment": "项目任务：一行为一个项目内的工作项；工时为人工登记的累计小时，不参与工资或成本核算。"},
@@ -366,6 +511,10 @@ class ProjectTask(SQLModel, table=True):
     id: UUID = id_field()
     org_id: UUID = org_field(index=False, ondelete="RESTRICT")
     project_id: UUID = Field(foreign_key="mini_project.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属项目；引用 mini_project.id；归属组织须与项目一致"})
+    parent_task_id: UUID | None = Field(default=None, foreign_key="mini_project_task.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "上级任务；引用同组织同项目 mini_project_task.id；空为顶层；内部"})
+    sort_order: int = Field(default=2147483647, nullable=False, sa_column_kwargs={
+        "server_default": text("2147483647"), "comment": "同级显示顺序；升序，同值按任务主键排序；内部"})
     task_name: str = Field(max_length=200, nullable=False, sa_column_kwargs={"comment": "任务名称；敏感：内部自由文本，不默认提供给 AI"})
     description: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "任务说明与验收要求；敏感：内部自由文本，不默认提供给 AI"})
     status_code: str = Field(default="todo", max_length=64, nullable=False, sa_column_kwargs={"comment": "任务状态；字典 mini_project_task_status"})
@@ -382,6 +531,131 @@ class ProjectTask(SQLModel, table=True):
     updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
     deleted_at: datetime | None = deleted_at_field()
     deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectMilestone(SQLModel, table=True):
+    __tablename__ = "mini_project_milestone"
+    __table_args__ = (
+        Index("idx_mini_project_milestone_project_id_due_date", "project_id", "due_date"),
+        Index("uk_mini_project_milestone_project_id_title", "project_id", "title",
+              unique=True, postgresql_where=text("deleted_at is null")),
+        {"comment": "项目里程碑：一行为项目的一个计划交付及验收节点。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    project_id: UUID = Field(foreign_key="mini_project.id", ondelete="RESTRICT",
+                             sa_column_kwargs={"comment": "所属项目；引用 mini_project.id，与项目同组织"})
+    title: str = Field(max_length=128, sa_column_kwargs={"comment": "里程碑名称；内部自由文本，不默认提供给 AI"})
+    due_date: date = Field(sa_column_kwargs={"comment": "计划完成日期，含当日，按北京时间判断延期"})
+    acceptance_criteria: str = Field(max_length=2000, sa_column_kwargs={"comment": "验收标准；内部自由文本，不默认提供给 AI"})
+    status_code: str = Field(default="active", max_length=64, sa_column_kwargs={
+        "comment": "里程碑状态；字典 mini_milestone_status", "server_default": text("'active'")})
+    submitted_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True),
+                                         sa_column_kwargs={"comment": "本次提交验收时间；退回后清空"})
+    submitted_by: UUID | None = audit_user_field("提交验收人；引用 sys_user.id", ondelete="RESTRICT")
+    reviewed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True),
+                                        sa_column_kwargs={"comment": "最近一次验收通过或退回时间"})
+    reviewed_by: UUID | None = audit_user_field("最近一次验收人；引用 sys_user.id", ondelete="RESTRICT")
+    review_note: str | None = Field(default=None, max_length=1000, sa_column_kwargs={
+        "comment": "最近一次验收意见；内部自由文本，不默认提供给 AI"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class MilestoneTask(SQLModel, table=True):
+    __tablename__ = "mini_milestone_task"
+    __table_args__ = (
+        Index("uk_mini_milestone_task_milestone_id_task_id", "milestone_id", "task_id", unique=True,
+              postgresql_where=text("valid_to is null")),
+        Index("idx_mini_milestone_task_task_id", "task_id"),
+        CheckConstraint("valid_to > valid_from", name="valid_period"),
+        {"comment": "里程碑任务关联：一行为同一项目内一项任务与里程碑的一段有效关系。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    milestone_id: UUID = Field(foreign_key="mini_project_milestone.id", ondelete="RESTRICT",
+                               sa_column_kwargs={"comment": "所属里程碑；引用 mini_project_milestone.id"})
+    task_id: UUID = Field(foreign_key="mini_project_task.id", ondelete="RESTRICT",
+                          sa_column_kwargs={"comment": "关联任务；引用 mini_project_task.id，须与里程碑同项目同组织"})
+    valid_from: datetime = Field(sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "关联生效时间，含该时刻"})
+    valid_to: datetime | None = Field(default=None, sa_type=DateTime(timezone=True),
+                                     sa_column_kwargs={"comment": "解除关联时间，不含该时刻；空表示持续有效"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class TaskDependency(SQLModel, table=True):
+    __tablename__ = "mini_task_dependency"
+    __table_args__ = (
+        Index("uk_mini_task_dependency_task_id_predecessor_task_id", "task_id", "predecessor_task_id",
+              unique=True, postgresql_where=text("valid_to is null")),
+        Index("idx_mini_task_dependency_predecessor_task_id", "predecessor_task_id"),
+        CheckConstraint("task_id <> predecessor_task_id", name="different_tasks"),
+        CheckConstraint("valid_to > valid_from", name="valid_period"),
+        {"comment": "任务依赖：一行为同项目两个最末级任务之间一段完成后开始的依赖关系。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    task_id: UUID = Field(foreign_key="mini_project_task.id", ondelete="RESTRICT",
+                          sa_column_kwargs={"comment": "后置任务；引用本组织 mini_project_task.id"})
+    predecessor_task_id: UUID = Field(foreign_key="mini_project_task.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "须先完成的前置任务；引用本组织同项目 mini_project_task.id"})
+    valid_from: datetime = Field(sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "建立时间，含该时刻"})
+    valid_to: datetime | None = Field(default=None, sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"comment": "解除时间，不含该时刻；空为持续有效"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectSubtask(SQLModel, table=True):
+    __tablename__ = "mini_project_subtask"
+    __table_args__ = (
+        Index("idx_mini_project_subtask_task_id", "task_id"),
+        {"comment": "项目子任务：一行为父任务中的一项检查内容，不独立计算工时。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    task_id: UUID = Field(foreign_key="mini_project_task.id", ondelete="RESTRICT",
+                          sa_column_kwargs={"comment": "父任务；引用 mini_project_task.id，与任务同组织"})
+    title: str = Field(max_length=200, sa_column_kwargs={"comment": "子任务标题；敏感：内部自由文本，不默认提供给 AI"})
+    is_done: bool = bool_field("是否已完成该子任务")
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectTaskActivity(SQLModel, table=True):
+    __tablename__ = "mini_project_task_activity"
+    __table_args__ = (
+        Index("idx_mini_project_task_activity_task_id_id", "task_id", "id"),
+        {"comment": "任务协作流水：一行为一条成员评论或任务变更事件，只追加。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    task_id: UUID = Field(foreign_key="mini_project_task.id", ondelete="RESTRICT",
+                          sa_column_kwargs={"comment": "所属任务；引用 mini_project_task.id，与任务同组织"})
+    event_key: str = Field(max_length=40, sa_column_kwargs={"comment": "任务协作事件的稳定程序标识"})
+    content: str = Field(max_length=2000, sa_column_kwargs={"comment": "评论正文或变更说明；敏感：内部自由文本，不默认提供给 AI"})
+    actor_name_snapshot: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={
+        "comment": "创建人 created_by 在事件发生时的显示名快照；敏感：个人信息，不默认提供给 AI"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("事件创建人；引用 sys_user.id", ondelete="RESTRICT")
     flex_form: dict[str, Any] = flex_form_field()
 
 

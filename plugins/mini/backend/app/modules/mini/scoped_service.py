@@ -7,10 +7,6 @@ from app.auth.schemas import AuthenticatedUser
 from app.auth.scope_filters import ensure_org_access
 from app.core.exceptions import AppException
 from app.framework.db.session import get_session_context
-from . import access_repository as repo
-from . import service as business
-from . import models
-from .viewer_context import MiniViewerProfile, coerce_mini_viewer, require_self_actor
 
 @dataclass(frozen=True)
 class BusinessScope:
@@ -25,6 +21,12 @@ PROJECT_FINANCIAL_FIELDS = {
     "pipeline_amount", "labor_cost", "direct_cost", "received_cny",
     "receivable_cny", "receivable_usd", "gross_profit_cny", "contracts", "costs",
 }
+
+from . import access_repository as repo
+from . import project_task_repository
+from . import service as business
+from . import models
+from .viewer_context import MiniViewerProfile, coerce_mini_viewer, require_self_actor
 
 
 async def project_finance_org_ids(scope):
@@ -114,6 +116,11 @@ async def read(scope, name, args):
             can_view = org["id"] in financial_orgs
             rows = await business.projects(org["id"], include_financial=can_view)
             results.extend(tagged(project_payload(row, can_view), org) for row in rows)
+        if results:
+            async with get_session_context() as session:
+                counts = await project_task_repository.project_counts(session, scope)
+            for row in results:
+                row["task_count"], row["completed_task_count"] = counts.get(row["id"], (0, 0))
         return results
     values = [(org, await getattr(business, name)(org["id"], *args)) for org in choices]
     if name in READ_LISTS:

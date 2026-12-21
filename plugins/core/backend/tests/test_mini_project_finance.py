@@ -1,5 +1,6 @@
 """项目财务查看授权、组织范围及普通编辑回归；不访问真实数据库。"""
 from contextlib import asynccontextmanager
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
@@ -48,6 +49,11 @@ def env(monkeypatch):
     monkeypatch.setattr(scoped, "owner", AsyncMock(return_value=org))
     monkeypatch.setattr(scoped, "new_org", AsyncMock(return_value=org))
     monkeypatch.setattr(service, "get_session_context", context)
+<<<<<<< Updated upstream
+=======
+    monkeypatch.setattr(scoped, "get_session_context", context)
+    monkeypatch.setattr(scoped.project_task_repository, "project_counts", AsyncMock(return_value={}))
+>>>>>>> Stashed changes
     monkeypatch.setattr(service.repository, "project_member_map", AsyncMock(return_value={}))
     monkeypatch.setattr(deletion_service, "get_session_context", context)
     return NS(org=org, other=other, user=user, scope=scope, session=session)
@@ -56,6 +62,44 @@ def env(monkeypatch):
 def financial_row():
     return {"id": str(uuid4()), "project_name": "项目", "status_code": "active",
         **{key: 123 for key in scoped.PROJECT_FINANCIAL_FIELDS}}
+
+
+def test_project_plan_preserves_existing_fields_and_checks_partial_dates(env):
+    current = SampleProject(org_id=env.org, project_name="旧项目", status_code="closed",
+                            priority_code="high", phase_name="验收", goal="完成交付",
+                            description="<p>内部说明</p>", planned_end_date=date(2027, 1, 5))
+    plan = service.project_plan(current, {"planned_start_date": date(2027, 1, 5)})
+    assert plan["priority_code"] == "high" and plan["status_code"] == "closed"
+    assert plan["phase_name"] == "验收" and plan["goal"] == "完成交付"
+    assert not {"description", "goal"} & service.repository.dump_model(current).keys()
+    assert service.project_plan(current, {"goal": None})["goal"] is None
+    for fields in ({"planned_start_date": date(2027, 1, 6)}, {"priority_code": "invalid"},
+                   {"actual_start_date": date(2027, 2, 1), "actual_end_date": date(2027, 1, 1)}):
+        with pytest.raises(AppException) as error:
+            service.project_plan(current, fields)
+        assert error.value.status_code == 422
+
+
+def test_project_rejects_manager_outside_members_and_removing_current_manager(env, monkeypatch):
+    manager = uuid4()
+    current = SampleProject(org_id=env.org, project_name="交付", status_code="active", manager_employee_id=manager)
+    monkeypatch.setattr(service.repository, "get_project", AsyncMock(return_value=current))
+    for identity, values in [(None, {"manager_employee_id": manager}), (current.id, {})]:
+        with pytest.raises(AppException) as error:
+            run(service.save_project(env.org, env.user.user_id, identity, {
+                "project_name": "交付", "member_employee_ids": [uuid4()], **values,
+            }))
+        assert error.value.status_code == 422
+    env.session.commit.assert_not_awaited()
+
+
+def test_project_card_counts_follow_scoped_task_aggregate(env, monkeypatch):
+    first, second = financial_row(), financial_row()
+    monkeypatch.setattr(service, "projects", AsyncMock(side_effect=[[first], [second]]))
+    scoped.project_task_repository.project_counts.return_value = {first["id"]: (7, 3)}
+    rows = run(scoped.projects(env.scope))
+    assert [(row["task_count"], row["completed_task_count"]) for row in rows] == [(7, 3), (0, 0)]
+    scoped.project_task_repository.project_counts.assert_awaited_once_with(env.session, env.scope)
 
 
 def test_project_list_omits_all_financial_fields_without_permission(env, monkeypatch):

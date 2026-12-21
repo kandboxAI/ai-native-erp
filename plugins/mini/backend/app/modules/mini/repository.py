@@ -70,7 +70,8 @@ def _num(value) -> float:
 
 
 def dump_model(row) -> dict:
-    data = row.model_dump(mode="json")
+    # 项目正文仅由经过授权的项目资料接口返回。
+    data = row.model_dump(mode="json", exclude={"description", "goal"} if isinstance(row, SampleProject) else None)
     return {key: _num(value) if isinstance(value, Decimal) else value for key, value in data.items()}
 
 
@@ -357,8 +358,9 @@ async def list_projects(session, org_id: UUID) -> list[SampleProject]:
     return list((await session.exec(select(SampleProject).where(*_alive(SampleProject, org_id)).order_by(SampleProject.project_name))).all())
 
 
-async def get_project(session, org_id: UUID, project_id: UUID) -> SampleProject | None:
-    return (await session.exec(select(SampleProject).where(SampleProject.id == project_id, *_alive(SampleProject, org_id)))).first()
+async def get_project(session, org_id: UUID, project_id: UUID, *, lock=False) -> SampleProject | None:
+    query = select(SampleProject).where(SampleProject.id == project_id, *_alive(SampleProject, org_id))
+    return (await session.exec(query.with_for_update() if lock else query)).first()
 
 
 async def save_project(session, org_id: UUID, project_id: UUID | None, payload: dict, user_id: UUID | None) -> SampleProject:
@@ -379,11 +381,22 @@ async def project_member_map(session, project_ids: list[UUID]) -> dict[str, dict
     if not project_ids:
         return result
     rows = (await session.exec(select(
+<<<<<<< Updated upstream
         ProjectEmployee.project_id, ProjectEmployee.employee_id, SampleEmployee.employee_no, MdPerson.full_name,
     ).join(SampleEmployee, SampleEmployee.id == ProjectEmployee.employee_id).join(
         MdPerson, MdPerson.party_id == SampleEmployee.party_id,
     ).where(
         ProjectEmployee.project_id.in_(project_ids), ProjectEmployee.deleted_at.is_(None),
+=======
+        ProjectMember.project_id, ProjectMember.employee_id, SampleEmployee.employee_no, MdPerson.full_name,
+    ).join(SampleProject, SampleProject.id == ProjectMember.project_id).join(
+        SampleEmployee, SampleEmployee.id == ProjectMember.employee_id).join(
+        MdPerson, MdPerson.party_id == SampleEmployee.party_id,
+    ).where(
+        ProjectMember.project_id.in_(project_ids), ProjectMember.deleted_at.is_(None),
+        ProjectMember.org_id == SampleEmployee.org_id,
+        ProjectMember.org_id == SampleProject.org_id, SampleProject.deleted_at.is_(None),
+>>>>>>> Stashed changes
         SampleEmployee.deleted_at.is_(None), MdPerson.deleted_at.is_(None),
     ).order_by(MdPerson.full_name, SampleEmployee.employee_no))).all()
     for project_id, employee_id, _employee_no, full_name in rows:

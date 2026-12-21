@@ -84,6 +84,7 @@ export type ProjectTaskInput = {
   participant_employee_ids: string[];
 };
 export type ProjectTaskRow = ProjectTaskInput & {
+  has_children?: boolean;
   id: string;
   project_id: string;
   org_id: string;
@@ -92,6 +93,41 @@ export type ProjectTaskRow = ProjectTaskInput & {
   project_name: string;
   org_name?: string;
   participants: Array<{ employee_id: string; full_name: string | null }>;
+};
+export type TaskNode = Pick<ProjectTaskRow, "id" | "task_name" | "assignee_employee_id" | "estimated_hours" | "actual_hours"> & {
+  parent_task_id: string | null;
+  number: string;
+  status_code: string | null;
+  done: number;
+  total: number;
+  children: TaskNode[];
+};
+export type GanttData = {
+  items: TaskNode[];
+  can_manage: boolean;
+  schedule: Record<string, Pick<ProjectTaskRow, "planned_start_at" | "planned_end_at"> & { updated_at: string }>;
+  dependencies: { from_id: string; to_id: string }[];
+  milestones: Pick<Milestone, "id" | "title" | "due_date" | "status_code">[];
+};
+export type TaskOutline = {
+  items: TaskNode[];
+  revision: string;
+  max_depth: number;
+  can_manage: boolean;
+};
+export type TaskCollaboration = {
+  requirements?: Pick<RequirementRow, "requirement_no" | "title" | "description" | "acceptance_criteria">[];
+  predecessors?: Pick<ProjectTaskRow, "id" | "task_name" | "status_code">[];
+  successors?: Pick<ProjectTaskRow, "id" | "task_name" | "status_code">[];
+  subtasks?: Array<{ id: string; title: string; is_done: boolean }>;
+  activities: Array<{
+    id: string;
+    event_key: string;
+    actor_name: string | null;
+    created_at: string;
+    content: string;
+  }>;
+  has_more: boolean;
 };
 export type ProjectTaskPatch = Partial<Pick<ProjectTaskInput,
   "status_code" | "priority_code" | "assignee_employee_id" | "tags" |
@@ -118,9 +154,16 @@ export type ProjectTaskOptions = {
   priorities: Array<{ value: string; label: string }>;
 };
 export type ProjectTaskPage = PagedResult<ProjectTaskRow> & ProjectTaskOptions & {
-  summary: { total: number; done: number; estimated_hours: number; actual_hours: number };
+  summary: {
+    total: number;
+    done: number;
+    estimated_hours: number;
+    actual_hours: number;
+    status_counts?: Record<string, number>;
+  };
 };
 export type ProjectTaskQuery = {
+  work_view?: "all" | "mine" | "today";
   project_id?: string;
   page: number;
   page_size: number;
@@ -263,8 +306,135 @@ export type ImportSourceRow = {
   handling_note: string;
 } & OrganizationRow;
 
+<<<<<<< Updated upstream
 export type ProjectRow = {
   knowledge_base_name?: string | null;
+=======
+export const projectPriorities = [
+  { value: "low", label: "低" },
+  { value: "normal", label: "普通" },
+  { value: "high", label: "高" },
+  { value: "urgent", label: "紧急" },
+];
+
+export type MilestoneInput = {
+  title: string;
+  due_date: string;
+  acceptance_criteria: string;
+  task_ids: string[];
+  updated_at?: string;
+};
+export type Milestone = Omit<MilestoneInput, "task_ids"> & {
+  id: string;
+  updated_at: string;
+  status_code: "active" | "submitted" | "accepted";
+  tasks: Pick<ProjectTaskRow, "id" | "task_name" | "status_code">[];
+  submitted_at: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  done: number;
+  late_days: number;
+};
+export type MilestoneAction = "submit" | "accept" | "reject";
+
+export type MaterialVersion = {
+  id: string;
+  version_no: number;
+  change_note: string | null;
+  created_at: string;
+  file_id: string | null;
+  file_name: string | null;
+  file_size: number | null;
+};
+export type ProjectMaterial = {
+  id: string;
+  title: string;
+  kind_code: string;
+  is_shared: boolean;
+  versions: MaterialVersion[];
+};
+export type RequirementInput = {
+  title: string;
+  description: string | null;
+  acceptance_criteria: string | null;
+  source_version_id: string | null;
+  source_location: string | null;
+  milestone_id: string | null;
+  is_shared: boolean;
+  task_ids: string[];
+  updated_at?: string;
+};
+export type RequirementRow = Omit<RequirementInput, "task_ids"> & {
+  updated_at: string;
+  id: string;
+  requirement_no: string;
+  source_restricted: boolean;
+  tasks: Milestone["tasks"];
+};
+export type Specification = {
+  can_manage: boolean;
+  can_read_contract: boolean;
+  kinds: { value: string; label: string }[];
+  materials: ProjectMaterial[];
+  requirements: RequirementRow[];
+  milestones: Pick<Milestone, "id" | "title" | "status_code">[];
+};
+export type TemplateSummary = {
+  id: string;
+  org_id: string;
+  template_name: string;
+  is_active: boolean;
+  updated_at: string;
+  task_count: number;
+  milestone_count: number;
+};
+export type TemplateTask = {
+  number: string;
+  task_name: string;
+  priority_code: string;
+  estimated_hours: number | string;
+  start_day: number | null;
+  start_time: string | null;
+  end_day: number | null;
+  end_time: string | null;
+  predecessors: string[];
+};
+export type ProjectTemplate = Pick<TemplateSummary, "org_id" | "template_name" | "is_active"> & {
+  id?: string;
+  updated_at?: string;
+  plan_config: {
+    version: 1;
+    tasks: TemplateTask[];
+    milestones: {
+      title: string;
+      due_day: number;
+      acceptance_criteria: string;
+      task_numbers: string[];
+    }[];
+  };
+};
+export type ProjectPlan = {
+  manager_employee_id: string | null;
+  phase_name: string | null;
+  priority_code: string;
+  planned_start_date: string | null;
+  planned_end_date: string | null;
+  actual_start_date: string | null;
+  actual_end_date: string | null;
+};
+
+export type ProjectProfile = ProjectPlan & {
+  project_no: string;
+  status_code: string;
+  description: string | null;
+  goal: string | null;
+};
+
+export type ProjectRow = ProjectPlan & {
+  project_no: string;
+  task_count?: number;
+  completed_task_count?: number;
+>>>>>>> Stashed changes
   id: string;
   project_name: string;
   remark?: string | null;
@@ -664,16 +834,45 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
   const getTaskOptions = (projectId?: string) => get<ProjectTaskOptions>(
     "/api/mini/tasks/options", projectId ? { project_id: projectId } : {},
   );
+  const taskCollaboration = (projectId: string, taskId: string) => {
+    const path = `/api/mini/projects/${projectId}/tasks/${taskId}`;
+    return {
+      load: (before?: string) => get<TaskCollaboration>(`${path}/collaboration`, { before }),
+      addPredecessor: (id: string) => send<null>("post", `${path}/predecessors/${id}`),
+      unlink: (id: string, successor: boolean) => send<null>("delete", successor
+        ? `/api/mini/projects/${projectId}/tasks/${id}/predecessors/${taskId}`
+        : `${path}/predecessors/${id}`),
+      comment: (content: string) => send<null>("post", `${path}/comments`, { content }),
+      add: (title: string) => send<null>("post", `${path}/subtasks`, { title }),
+      complete: (id: string, is_done: boolean) => send<null>("patch", `${path}/subtasks/${id}`, { is_done }),
+      remove: (id: string) => send<null>("delete", `${path}/subtasks/${id}`),
+    };
+  };
   const getProjectTask = (projectId: string, taskId: string) =>
     get<ProjectTaskRow>(`/api/mini/projects/${projectId}/tasks/${taskId}`);
+  const getTaskOutline = (projectId: string) =>
+    get<TaskOutline>(`/api/mini/projects/${projectId}/wbs`);
+  const getGantt = (projectId: string) =>
+    get<GanttData>(`/api/mini/projects/${projectId}/gantt`);
+  const shiftSchedule = (projectId: string, taskId: string, days: number, updated_at: string) =>
+    send<null>("patch", `/api/mini/projects/${projectId}/gantt/${taskId}`, { days, updated_at });
+  const moveProjectTask = (projectId: string, taskId: string, body: {
+    parent_task_id: string | null;
+    before_task_id: string | null;
+    revision: string;
+  }) => send<{ id: string }>("patch", `/api/mini/projects/${projectId}/wbs/${taskId}`, body);
   const saveProjectTask = (
     projectId: string,
     data: ProjectTaskInput,
     taskId?: string,
+    parentId?: string,
+    requirement?: Pick<RequirementRow, "id" | "updated_at">,
   ) =>
     send<ProjectTaskRow>(
       taskId ? "put" : "post",
-      `/api/mini/projects/${projectId}/tasks${taskId ? `/${taskId}` : ""}`,
+      requirement ? `/api/mini/projects/${projectId}/requirements/${requirement.id}/tasks?updated_at=${encodeURIComponent(requirement.updated_at)}`
+        : parentId ? `/api/mini/projects/${projectId}/wbs/${parentId}/children`
+        : `/api/mini/projects/${projectId}/tasks${taskId ? `/${taskId}` : ""}`,
       data,
     );
   const deleteProjectTask = (projectId: string, taskId: string) =>
@@ -684,21 +883,67 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
   const patchProjectTask = (projectId: string, taskId: string, changes: ProjectTaskPatch) =>
     send<ProjectTaskRow>("patch", `/api/mini/projects/${projectId}/tasks/${taskId}`, changes);
 
+<<<<<<< Updated upstream
   const saveProject = (data: {
     member_employee_ids?: string[];
     create_knowledge_base?: boolean;
     knowledge_base_id?: string | null;
     is_knowledge_review_exempt?: boolean;
+=======
+  const projectSpec = (projectId: string) => {
+    const path = `/api/mini/projects/${projectId}`;
+    return {
+      load: () => get<Specification>(path + "/specification"),
+      upload: (items: (Omit<ProjectMaterial, "id" | "versions"> & { file_id: string })[]) =>
+        send<null>("post", path + "/materials", { items }),
+      version: (row: ProjectMaterial, file_id: string, change_note: string) =>
+        send<null>("post", `${path}/materials/${row.id}/versions`, {
+          file_id, change_note, previous_version_no: row.versions[0].version_no,
+        }),
+      save: (input: RequirementInput, id?: string) =>
+        send<{ id: string; requirement_no: string }>(id ? "put" : "post",
+          path + "/requirements" + (id ? "/" + id : ""), input),
+      remove: (row: RequirementRow) => send("delete",
+        `${path}/requirements/${row.id}?updated_at=${encodeURIComponent(row.updated_at)}`),
+    };
+  };
+  const milestones = (projectId: string) => {
+    const path = `/api/mini/projects/${projectId}/milestones`;
+    return {
+      list: () => get<Milestone[]>(path),
+      save: (input: MilestoneInput, id?: string) =>
+        send<{ id: string }>(id ? "put" : "post", id ? `${path}/${id}` : path, input),
+      review: (row: Milestone, action: MilestoneAction, note?: string) =>
+        send<null>("post", `${path}/${row.id}/review`, { action, note, updated_at: row.updated_at }),
+      remove: (row: Milestone) =>
+        send<null>("delete", `${path}/${row.id}?updated_at=${encodeURIComponent(row.updated_at)}`),
+    };
+  };
+  const getProjectProfile = (id: string) =>
+    get<ProjectProfile>(`/api/mini/projects/${id}/profile`);
+  const templates = {
+    list: () => get<TemplateSummary[]>("/api/mini/project-templates"),
+    draft: (projectId: string) => get<ProjectTemplate>(`/api/mini/projects/${projectId}/template-draft`),
+    detail: (row: TemplateSummary) => get<ProjectTemplate>(`/api/mini/project-templates/${row.id}`, { org_id: row.org_id }),
+    save: ({ id, ...body }: ProjectTemplate) => send<{ id: string }>(
+      id ? "put" : "post", id ? `/api/mini/project-templates/${id}` : "/api/mini/project-templates", body),
+  };
+  const saveProject = (data: Partial<Omit<ProjectProfile, "project_no">> & {
+>>>>>>> Stashed changes
     id?: string;
     project_name: string;
+    member_employee_ids?: string[];
     customer_name?: string | null;
     status_code: string;
     pipeline_amount?: number;
     flex_form?: FlexValues;
-  }) =>
-    data.id
-      ? send<ProjectRow>("put", `/api/mini/projects/${data.id}`, data)
-      : send<ProjectRow>("post", "/api/mini/projects", data);
+  }, template?: TemplateSummary) => {
+    if (data.id) return send<ProjectRow>("put", `/api/mini/projects/${data.id}`, data);
+    if (template) return send<ProjectRow>("post", `/api/mini/project-templates/${template.id}/projects`, {
+      ...data, template_updated_at: template.updated_at,
+    });
+    return send<ProjectRow>("post", "/api/mini/projects", data);
+  };
 
   const getProject = (id: string) =>
     get<
@@ -897,9 +1142,15 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     send("post", "/api/mini/payrolls/pay", data);
   return {
     patchProjectTask,
+    getTaskOutline,
+    projectSpec,
+    getGantt,
+    shiftSchedule,
+    moveProjectTask,
     listTasks,
     getTaskOptions,
     getProjectTask,
+    taskCollaboration,
     listProjectTasks,
     saveProjectTask,
     deleteProjectTask,
@@ -955,6 +1206,9 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
       send("post", `/api/knowledge/bases/${baseId}/documents/manual`, { document_name, content }),
     projectProgress,
     saveProject,
+    templates,
+    getProjectProfile,
+    milestones,
     getProject,
     createContract,
     createReceiptPlan,

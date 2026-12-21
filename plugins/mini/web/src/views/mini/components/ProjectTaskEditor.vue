@@ -10,7 +10,13 @@ import {
   type ProjectTaskRow,
 } from "@plugins/mini/web/src/api/mini";
 
-const props = defineProps<{ projectId?: string; taskId?: string }>();
+const props = defineProps<{
+  projectId?: string;
+  taskId?: string;
+  parentId?: string;
+  requirement?: { id: string; updated_at: string };
+}>();
+const summaryTask = ref(false);
 const emit = defineEmits<{
   saved: [row: ProjectTaskRow];
   cancel: [];
@@ -88,6 +94,7 @@ async function load() {
     if (choices.code !== 0) throw new Error(choices.message);
     if (detail && detail.code !== 0) throw new Error(detail.message);
     options.value = choices.data;
+    summaryTask.value = !!detail?.data.has_children;
     Object.assign(form, defaults());
     projectId.value = parent;
     if (detail) {
@@ -185,6 +192,8 @@ async function save() {
         actual_hours: form.actual_hours ?? 0,
       },
       props.taskId,
+      props.parentId,
+      props.requirement,
     );
     if (response.code !== 0) throw new Error(response.message);
     initialState.value = snapshot();
@@ -227,7 +236,7 @@ async function save() {
           ><el-select
             v-model="projectId"
             filterable
-            :disabled="!!props.taskId"
+            :disabled="!!props.taskId || !!props.parentId || !!props.requirement"
             placeholder="选择任务所属项目"
             @change="changeProject"
             ><el-option
@@ -257,8 +266,8 @@ async function save() {
           ><TaskDescriptionEditor v-model="form.description" :disabled="saving"
         /></el-form-item>
         <div class="task-form-grid">
-          <el-form-item label="状态"
-            ><el-select v-model="form.status_code"
+          <el-form-item :label="summaryTask ? '原状态（进度按下级汇总）' : '状态'"
+            ><el-select v-model="form.status_code" :disabled="summaryTask"
               ><el-option
                 v-for="item in options.statuses"
                 :key="item.value"
@@ -356,8 +365,9 @@ async function save() {
               value-format="YYYY-MM-DDTHH:mm:ssZ"
               placeholder="选择计划完成时间"
           /></el-form-item>
-          <el-form-item label="预计工时"
+          <el-form-item :label="summaryTask ? '原预计工时（不计入汇总）' : '预计工时'"
             ><el-input-number
+              :disabled="summaryTask"
               v-model="form.estimated_hours"
               :min="0"
               :max="99999999.99"
@@ -365,8 +375,9 @@ async function save() {
               :step="0.5"
               controls-position="right"
           /></el-form-item>
-          <el-form-item label="实际工时"
+          <el-form-item :label="summaryTask ? '原实际工时（不计入汇总）' : '实际工时'"
             ><el-input-number
+              :disabled="summaryTask"
               v-model="form.actual_hours"
               :min="0"
               :max="99999999.99"

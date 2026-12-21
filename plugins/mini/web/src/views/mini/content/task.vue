@@ -8,15 +8,29 @@ import {
 } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import ActionButton from "@/components/ActionButton/index.vue";
+import ReListHeading from "@/components/ReListHeading/index";
+import { useAiPageContext } from "@/composables/useAiPageContext";
 import { useUserStoreHook } from "@/store/modules/user";
 import BusinessTable from "../components/BusinessTable.vue";
 import ProjectTaskEditor from "../components/ProjectTaskEditor.vue";
+import ProjectTaskDetail from "../components/ProjectTaskDetail.vue";
+import { projectLocation, projectSection, projectViews } from "../components/projectNavigation";
+import ProjectTaskBoard from "../components/ProjectTaskBoard.vue";
+import ProjectOverview from "../components/ProjectOverview.vue";
+import ProjectMilestones from "../components/ProjectMilestones.vue";
+import ProjectTaskOutline from "../components/ProjectTaskOutline.vue";
+import ProjectGantt from "../components/ProjectGantt.vue";
+import ProjectCalendar from "../components/ProjectCalendar.vue";
+import ProjectSpecification from "../components/ProjectSpecification.vue";
 import TaskEditableCell from "../components/TaskEditableCell.vue";
 import { reportText as richTextText } from "../components/dailyReportContent";
 import {
   useSampleApi,
   type ProjectTaskPage,
+  type ProjectTaskQuery,
   type ProjectTaskRow,
+  type RequirementRow,
+  type TaskNode,
   type ProjectTaskPatch,
 } from "@plugins/mini/web/src/api/mini";
 
@@ -25,10 +39,20 @@ const router = useRouter();
 const canManage = computed(() =>
   useUserStoreHook().permissions.includes("mini:access"),
 );
-const { listTasks, deleteProjectTask, patchProjectTask } = useSampleApi();
+const { listTasks, getProjectTask, deleteProjectTask, patchProjectTask } = useSampleApi();
+const workView = ref<ProjectTaskQuery["work_view"]>("all");
 const createVisible = ref(false);
 const editVisible = ref(false);
+const detailTask = ref<ProjectTaskRow>();
+const detailDrawer = ref<InstanceType<typeof ProjectTaskDetail>>();
+function editDetail() {
+  if (detailTask.value) edit(detailTask.value);
+  detailTask.value = undefined;
+}
 const createProjectId = ref("");
+const parentTask = ref<TaskNode>();
+const sourceRequirement = ref<RequirementRow>();
+const outlineVersion = ref(0);
 const editingTask = ref<{ id: string; project_id: string } | null>(null);
 const createEditor = ref<InstanceType<typeof ProjectTaskEditor>>();
 const editEditor = ref<InstanceType<typeof ProjectTaskEditor>>();
@@ -41,6 +65,48 @@ const deleting = ref(false);
 const failed = ref(false);
 const page = ref(1);
 const pageSize = ref(20);
+const board = ref(false);
+const workspaceId = computed(() => {
+  if (route.name === "MiniProjectSpace") return String(route.params.project_id);
+  return route.name === "MiniTask" && typeof route.query.project_id === "string" &&
+    projectViews.includes(String(route.query.view)) ? route.query.project_id : "";
+});
+const section = computed(() => projectSection(String(route.query.view)));
+const overview = computed(() => !!workspaceId.value && route.query.view === "overview");
+const wbs = computed(() => !!workspaceId.value && route.query.view === "wbs");
+const gantt = computed(() => !!workspaceId.value && route.query.view === "gantt");
+const calendar = computed(() => !!workspaceId.value && route.query.view === "calendar");
+const milestones = computed(() => !!workspaceId.value && route.query.view === "milestones");
+const specView = computed(() => !!workspaceId.value && ["materials", "requirements"].includes(String(route.query.view)));
+const specification = ref<InstanceType<typeof ProjectSpecification>>();
+function openView(view: string, status = "") {
+  void router.push(projectLocation(router, workspaceId.value, view, {
+    ...route.query, task_id: undefined, status: status || undefined,
+  }));
+}
+function workspaceBusy() {
+  return loading.value || !!savingRows.size;
+}
+function openSection(name: string | number) {
+  if (workspaceBusy() || String(name) === section.value) return;
+  openView(String(name));
+}
+function openDisplay(view: string) {
+  if (workspaceBusy() || view === String(route.query.view)) return;
+  openView(
+    view,
+    ["list", "board"].includes(view) && typeof route.query.status === "string"
+      ? route.query.status
+      : "",
+  );
+}
+const appliedQuery = ref<ProjectTaskQuery>();
+function switchView(value: boolean) {
+  board.value = value;
+  appliedQuery.value = undefined;
+  page.value = 1;
+  void load();
+}
 const keyword = ref("");
 const filters = reactive({
   project_id: "",
@@ -60,6 +126,29 @@ const data = ref<ProjectTaskPage>({
   tags: [],
   statuses: [],
   priorities: [],
+});
+const currentProject = computed(() =>
+  data.value.projects.find(item => item.id === appliedQuery.value?.project_id),
+);
+const pageTitle = computed(() =>
+  workspaceId.value
+    ? currentProject.value?.project_name || "项目空间"
+    : "我的任务",
+);
+useAiPageContext({
+  pageKey: () => detailTask.value ? "mini.task" : "mini.project.tasks",
+  title: () => detailTask.value ? "任务详情" : currentProject.value ? "项目工作空间" : "任务管理",
+  getContext() {
+    const task = detailTask.value;
+    const projectId = task?.project_id || currentProject.value?.id;
+    return {
+      data_source: appliedQuery.value && !failed.value ? "live" : "unknown",
+      filters: {
+        ...(projectId ? { project_id: projectId } : {}),
+        ...(task ? { task_id: task.id } : { work_view_code: appliedQuery.value?.work_view || "all" }),
+      },
+    };
+  },
 });
 const assignees = computed(() => {
   const project = data.value.projects.find(
@@ -81,19 +170,22 @@ async function load() {
   loading.value = true;
   failed.value = false;
   try {
-    const response = await listTasks({
+    const query = {
+      work_view: workView.value,
       page: page.value,
-      page_size: pageSize.value,
+      page_size: overview.value ? 6 : board.value ? 100 : pageSize.value,
       keyword: keyword.value || undefined,
       project_id: filters.project_id || undefined,
       status_code: filters.status_code || undefined,
       priority_code: filters.priority_code || undefined,
       assignee_employee_id: filters.assignee_employee_id || undefined,
       tag: filters.tag || undefined,
-    });
+    };
+    const response = await listTasks(query);
     if (request !== requestId) return;
     if (response.code !== 0) throw new Error(response.message);
     data.value = response.data;
+    appliedQuery.value = query;
     if (page.value > 1 && !response.data.items.length) {
       page.value = Math.max(1, Math.ceil(response.data.total / pageSize.value));
       await load();
@@ -116,7 +208,7 @@ function search(value: string) {
 }
 function resetFilters() {
   Object.assign(filters, {
-    project_id: "",
+    project_id: workspaceId.value,
     status_code: "",
     priority_code: "",
     assignee_employee_id: "",
@@ -126,22 +218,74 @@ function resetFilters() {
 watch(
   () => [
     route.name,
-    route.query.project_id,
+    workspaceId.value || route.query.project_id,
+    route.query.view,
+    route.query.status,
     route.params.project_id,
     route.params.task_id,
+    route.query.task_id,
+    route.query.work_view,
   ],
-  () => {
+  async (_, previous) => {
+    if (workspaceId.value) {
+      const view = String(route.query.view);
+      const target = projectLocation(router, workspaceId.value,
+        projectViews.includes(view) ? view : "overview", route.query);
+      if (target.name !== route.name || !projectViews.includes(view)) {
+        await router.replace(target);
+        return;
+      }
+    }
     createVisible.value = false;
+    detailTask.value = undefined;
     editVisible.value = false;
     editingTask.value = null;
+    const work = route.query.work_view;
+    workView.value = workspaceId.value || route.name !== "MiniTask" ? "all"
+      : work === "today" || work === "mine" || work === "all" ? work
+      : route.query.project_id || route.query.task_id ? "all" : "mine";
+    const keepFilters = workspaceId.value && ["list", "board"].includes(String(route.query.view)) &&
+      !route.query.task_id && previous?.[1] === workspaceId.value &&
+      ["list", "board"].includes(String(previous[2])) &&
+      previous[3] === route.query.status;
+    board.value = route.query.view === "board";
+    page.value = 1;
+    appliedQuery.value = undefined;
+    if (keepFilters) {
+      void load();
+      return;
+    }
     resetFilters();
     const value =
       route.name === "MiniTaskEdit"
         ? route.params.project_id
         : route.query.project_id;
-    filters.project_id = typeof value === "string" ? value : "";
-    page.value = 1;
+    filters.project_id = workspaceId.value || (typeof value === "string" ? value : "");
+    if (workspaceId.value && !overview.value && typeof route.query.status === "string") {
+      filters.status_code = route.query.status;
+    }
     keyword.value = "";
+    const taskId = route.query.task_id;
+    if ((workspaceId.value || route.name === "MiniTask") && taskId && filters.project_id) {
+      const pending = load();
+      const request = requestId;
+      await pending;
+      if (!active || request !== requestId || failed.value || !currentProject.value) return;
+      const projectId = currentProject.value.id;
+      if (typeof taskId !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(taskId)) {
+        ElMessage.error("任务编号无效");
+        return;
+      }
+      try {
+        const result = await getProjectTask(projectId, taskId);
+        if (request !== requestId || detailTask.value || editVisible.value || createVisible.value) return;
+        if (result.code !== 0) throw new Error(result.message);
+        detailTask.value = result.data;
+      } catch {
+        if (request === requestId) ElMessage.error("任务不存在或无权查看");
+      }
+      return;
+    }
     void load();
     if (route.name === "MiniTaskCreate") create();
     if (
@@ -154,8 +298,18 @@ watch(
   { immediate: true },
 );
 function create() {
+  sourceRequirement.value = undefined;
+  parentTask.value = undefined;
   createProjectId.value = filters.project_id;
   createVisible.value = true;
+}
+function createFromRequirement(row: RequirementRow) {
+  create();
+  sourceRequirement.value = row;
+}
+function createChild(row: TaskNode) {
+  create();
+  parentTask.value = row;
 }
 function edit(row: { id: string; project_id: string }) {
   if (savingRows.has(row.id)) return;
@@ -192,6 +346,7 @@ async function closeEdit(done?: () => void) {
   await closeCompatibilityRoute();
 }
 async function saved() {
+  outlineVersion.value++;
   createVisible.value = false;
   editVisible.value = false;
   editorBusy.value = false;
@@ -199,6 +354,8 @@ async function saved() {
 }
 async function canLeave() {
   if (editorBusy.value || savingRows.size) return false;
+  if (detailDrawer.value) return detailDrawer.value.canClose();
+  if (specification.value && !(await specification.value.canLeave())) return false;
   if (createVisible.value && createEditor.value)
     return createEditor.value.canClose();
   if (editVisible.value && editEditor.value) return editEditor.value.canClose();
@@ -358,6 +515,7 @@ async function remove(row: ProjectTaskRow) {
     const response = await deleteProjectTask(row.project_id, row.id);
     if (response.code !== 0) throw new Error(response.message);
     ElMessage.success("任务已删除");
+    outlineVersion.value++;
     await load();
   } catch (error) {
     ElMessage.error(
@@ -381,12 +539,13 @@ function overdue(row: ProjectTaskRow) {
 }
 const columns = computed<TableColumnList>(() => [
   { prop: "org_name", minWidth: 140 },
-  {
+  ...(!workspaceId.value ? [{
     prop: "project_name",
     label: "项目",
+    slot: "projectLink",
     minWidth: 160,
     showOverflowTooltip: true,
-  },
+  }] : []),
   { prop: "task_name", label: "任务", minWidth: 220, slot: "name" },
   { label: "状态", width: 130, slot: "status" },
   {
@@ -421,41 +580,91 @@ const columns = computed<TableColumnList>(() => [
 </script>
 
 <template>
-  <section class="sample-page">
-    <el-row :gutter="16" class="cash-summary">
-      <el-col :xs="24" :sm="8"
-        ><el-card shadow="never"
-          ><span>已完成 / 全部任务</span>
-          <h2>{{ data.summary.done }} / {{ data.summary.total }}</h2></el-card
-        ></el-col
-      >
-      <el-col :xs="24" :sm="8"
-        ><el-card shadow="never"
-          ><span>预计总工时</span>
-          <h2>
-            {{ data.summary.estimated_hours }} <small>小时</small>
-          </h2></el-card
-        ></el-col
-      >
-      <el-col :xs="24" :sm="8"
-        ><el-card shadow="never"
-          ><span>实际总工时</span>
-          <h2>{{ data.summary.actual_hours }} <small>小时</small></h2></el-card
-        ></el-col
-      >
-    </el-row>
+  <ReListPresentation
+    :title="pageTitle"
+    page-key="mini.project.tasks"
+    :register-context="false"
+  >
+  <section class="sample-page list-page" :class="{ 'workspace-page': workspaceId }">
+    <ReListHeading v-if="workspaceId" :title="pageTitle" />
     <el-alert
       v-if="failed"
-      title="任务加载失败，请点击刷新重试"
+      :title="workView === 'all' ? '任务加载失败，请点击重新加载' : '个人任务加载失败，请检查员工绑定，或切换到全部任务查看授权范围内的任务'"
       type="error"
       :closable="false"
       class="mb-5"
     />
+    <el-tabs
+      v-if="workspaceId"
+      class="list-tabs workspace-tabs"
+      :class="{ 'is-busy': loading || !!savingRows.size }"
+      :model-value="section"
+      @tab-change="openSection"
+    >
+      <el-tab-pane label="概览" name="overview" />
+      <el-tab-pane label="资料" name="materials" />
+      <el-tab-pane label="需求" name="requirements" />
+      <el-tab-pane label="任务" name="list" />
+      <el-tab-pane label="计划" name="gantt" />
+      <el-tab-pane label="里程碑" name="milestones" />
+    </el-tabs>
+    <div v-if="specView" v-loading="loading" class="workspace-panel list-query-panel">
+      <el-button v-if="failed" @click="load">重新加载</el-button>
+      <ProjectSpecification v-if="currentProject?.id === workspaceId && !failed" ref="specification"
+        :key="workspaceId + route.query.view" :project-id="workspaceId" :version="outlineVersion"
+        :materials-view="route.query.view === 'materials'" @detail="detailTask = $event"
+        @create-task="createFromRequirement" @view="openView($event)" />
+    </div>
+    <div v-else-if="calendar" v-loading="loading" class="workspace-panel list-query-panel">
+      <el-button v-if="failed" @click="load">重新加载</el-button>
+      <ProjectCalendar v-if="currentProject?.id === workspaceId && !failed"
+        :key="workspaceId" :project-id="workspaceId" :version="outlineVersion"
+        :statuses="data.statuses" :assignees="assignees"
+        :display-view="String(route.query.view)" :view-disabled="loading || !!savingRows.size"
+        @detail="detailTask = $event" @edit="edit" @milestones="openView('milestones')"
+        @view="openDisplay" />
+    </div>
+    <div v-else-if="gantt" v-loading="loading" class="workspace-panel list-query-panel">
+      <el-button v-if="failed" @click="load">重新加载</el-button>
+      <ProjectGantt v-if="currentProject?.id === workspaceId && !failed"
+        :key="workspaceId" :project-id="workspaceId" :version="outlineVersion"
+        :statuses="data.statuses" :display-view="String(route.query.view)"
+        :view-disabled="loading || !!savingRows.size"
+        @edit="edit" @detail="detailTask = $event"
+        @milestones="openView('milestones')" @view="openDisplay" />
+    </div>
+    <div v-else-if="wbs" v-loading="loading" class="workspace-panel list-query-panel">
+      <el-button v-if="failed" @click="load">重新加载</el-button>
+      <ProjectTaskOutline v-if="currentProject?.id === workspaceId && !failed"
+        :key="workspaceId" :project-id="workspaceId" :version="outlineVersion"
+        :statuses="data.statuses" :assignees="data.assignees"
+        :display-view="String(route.query.view)" :view-disabled="loading || !!savingRows.size"
+        @create="create" @child="createChild" @edit="edit" @detail="detailTask = $event"
+        @remove="remove" @view="openDisplay" />
+    </div>
+    <div v-else-if="milestones" v-loading="loading" class="workspace-panel list-query-panel">
+      <el-button v-if="failed" @click="load">重新加载</el-button>
+      <ProjectMilestones v-if="currentProject && !failed" :key="currentProject.id"
+        :project-id="currentProject.id" :can-manage="canManage" :statuses="data.statuses" />
+    </div>
+    <div v-else-if="overview" v-loading="loading" class="workspace-panel project-overview">
+      <ProjectOverview
+        v-if="currentProject && !failed"
+        :data="data"
+        :project="currentProject"
+        :statuses="statusOptions"
+        @inspect="openView('list', $event)"
+        @detail="detailTask = $event"
+      />
+    </div>
     <BusinessTable
+      v-else
+      :key="workspaceId + ':' + (route.query.status || '')"
       :data="data.items"
       :columns="columns"
       :loading="loading"
-      title="任务管理"
+      :title="workspaceId ? (board ? '任务看板' : '任务列表') : '我的任务'"
+      :show-heading="!workspaceId"
       :organization-filter-visible="false"
       pagination-mode="server"
       :page="page"
@@ -474,6 +683,22 @@ const columns = computed<TableColumnList>(() => [
         load();
       "
     >
+      <template v-if="board" #board>
+        <div class="board-actions">
+          <span>拖动卡片或使用状态菜单更新任务</span>
+        </div>
+        <ProjectTaskBoard
+          v-if="appliedQuery && !failed"
+          :data="data"
+          :query="appliedQuery"
+          :statuses="statusOptions"
+          :priorities="priorityOptions"
+          :busy="loading || !!savingRows.size"
+          :overdue="overdue"
+          @detail="detailTask = $event"
+          @move="(row, status) => saveField(row, 'status_code', status)"
+        />
+      </template>
       <template #buttons
         ><ActionButton
           v-if="canManage"
@@ -483,8 +708,41 @@ const columns = computed<TableColumnList>(() => [
           >新建任务</ActionButton
         ></template
       >
+      <template v-if="workspaceId" #leading>
+        <el-form-item label="视图：">
+          <el-radio-group
+            :model-value="String(route.query.view)"
+            :disabled="loading || !!savingRows.size"
+            aria-label="任务展示方式"
+            @change="openDisplay(String($event))"
+          >
+            <el-radio-button value="list">列表</el-radio-button>
+            <el-radio-button value="board">看板</el-radio-button>
+            <el-radio-button value="wbs">分解树</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+      </template>
       <template #filters>
-        <el-form-item label="项目"
+        <el-form-item v-if="!workspaceId" label="视图：">
+          <el-radio-group
+            :model-value="board"
+            :disabled="loading || !!savingRows.size"
+            aria-label="任务视图"
+            @change="switchView($event === true)"
+          >
+            <el-radio-button :value="false">列表</el-radio-button>
+            <el-radio-button :value="true">看板</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="!workspaceId" label="范围：">
+          <el-radio-group v-model="workView" :disabled="loading || !!savingRows.size"
+            aria-label="工作范围" @change="search(keyword)">
+            <el-radio-button value="mine">我的工作</el-radio-button>
+            <el-radio-button value="today">今日待办</el-radio-button>
+            <el-radio-button value="all">全部任务</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="!workspaceId" label="项目："
           ><el-select
             v-model="filters.project_id"
             clearable
@@ -498,7 +756,7 @@ const columns = computed<TableColumnList>(() => [
               :label="`${item.project_name} · ${item.org_name}`"
               :value="item.id" /></el-select
         ></el-form-item>
-        <el-form-item label="状态"
+        <el-form-item label="状态："
           ><el-select
             v-model="filters.status_code"
             clearable
@@ -510,7 +768,7 @@ const columns = computed<TableColumnList>(() => [
               :label="item.label"
               :value="item.value" /></el-select
         ></el-form-item>
-        <el-form-item label="负责人"
+        <el-form-item label="负责人："
           ><el-select
             v-model="filters.assignee_employee_id"
             clearable
@@ -523,7 +781,7 @@ const columns = computed<TableColumnList>(() => [
               :label="`${item.full_name} · ${item.employee_no} · ${item.org_name}`"
               :value="item.id" /></el-select
         ></el-form-item>
-        <el-form-item label="优先级"
+        <el-form-item label="优先级："
           ><el-select
             v-model="filters.priority_code"
             clearable
@@ -535,7 +793,7 @@ const columns = computed<TableColumnList>(() => [
               :label="item.label"
               :value="item.value" /></el-select
         ></el-form-item>
-        <el-form-item label="标签"
+        <el-form-item label="标签："
           ><el-select
             v-model="filters.tag"
             clearable
@@ -549,10 +807,17 @@ const columns = computed<TableColumnList>(() => [
               :value="tag" /></el-select
         ></el-form-item>
       </template>
+      <template #projectLink="{ row }">
+        <el-button link type="primary" :disabled="loading || !!savingRows.size"
+          @click="router.push(projectLocation(router, row.project_id, 'overview'))">
+          {{ row.project_name }}
+        </el-button>
+      </template>
       <template #name="{ row }"
         ><div class="task-name">
-          {{ row.task_name
-          }}<el-tag v-if="overdue(row)" type="danger" size="small"
+          <el-button link type="primary" :disabled="loading || savingRows.has(row.id)"
+            @click="detailTask = row">{{ row.task_name }}</el-button>
+          <el-tag v-if="overdue(row)" type="danger" size="small"
             >已逾期</el-tag
           >
         </div>
@@ -765,7 +1030,7 @@ const columns = computed<TableColumnList>(() => [
     </BusinessTable>
     <el-dialog
       v-model="createVisible"
-      title="新建任务"
+      :title="parentTask ? '新建下级任务 · ' + parentTask.number : '新建任务'"
       width="760px"
       align-center
       destroy-on-close
@@ -775,15 +1040,30 @@ const columns = computed<TableColumnList>(() => [
       :show-close="!editorBusy"
       class="task-create-dialog"
     >
+      <p v-if="parentTask" class="mb-5">上级任务 · {{ parentTask.task_name }}。分解后仅统计最末级任务的进度和工时。</p>
+      <p v-if="sourceRequirement" class="mb-5">保存后自动关联 · {{ sourceRequirement.requirement_no }} {{ sourceRequirement.title }}</p>
       <ProjectTaskEditor
         v-if="createVisible"
+        :requirement="sourceRequirement"
         ref="createEditor"
+        :parent-id="parentTask?.id"
         :project-id="createProjectId"
         @saved="saved"
         @cancel="closeCreate()"
         @busy="editorBusy = $event"
       />
     </el-dialog>
+    <ProjectTaskDetail
+      v-if="detailTask"
+      ref="detailDrawer"
+      :task="detailTask"
+      :statuses="data.statuses"
+      :can-manage="canManage"
+      :status="optionLabel(data.statuses, detailTask.status_code)"
+      :priority="optionLabel(data.priorities, detailTask.priority_code)"
+      @edit="editDetail"
+      @close="detailTask = undefined"
+    />
     <el-drawer
       v-model="editVisible"
       title="编辑任务"
@@ -804,13 +1084,70 @@ const columns = computed<TableColumnList>(() => [
         @busy="editorBusy = $event"
       />
     </el-drawer>
-    <p class="task-hint">
-      点击字段直接修改，确认后自动保存。汇总为所选项目（未选时为全部授权项目）的有效任务，包含全部状态。工时为人工登记的累计小时，不自动计入工资和项目成本。
+    <p v-if="!board && (!workspaceId || route.query.view === 'list')" class="task-hint">
+      点击字段直接修改，确认后自动保存。工时为人工登记的累计小时。
     </p>
   </section>
+  </ReListPresentation>
 </template>
 
 <style scoped>
+.list-page :deep(.workspace-tabs.list-tabs > .el-tabs__header) {
+  margin: 0 !important;
+  border-bottom: 0 !important;
+  border-radius: 8px 8px 0 0 !important;
+}
+.workspace-tabs :deep(.el-tabs__content) {
+  display: none;
+}
+.workspace-tabs.is-busy {
+  pointer-events: none;
+}
+.workspace-tabs + .workspace-panel,
+.workspace-tabs + .business-table :deep(.list-query-panel) {
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+}
+.workspace-panel {
+  min-width: 0;
+  margin-bottom: 20px;
+  overflow: hidden;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+}
+.workspace-panel :deep(.list-filters) {
+  margin: 0 !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--el-border-color-lighter) !important;
+  border-radius: 0 !important;
+}
+.workspace-panel :deep(.list-card-toolbar) {
+  padding: 12px 20px;
+}
+.workspace-panel :deep(.el-table),
+.workspace-panel :deep(.erp-list-pagination),
+.workspace-panel :deep(.gantt),
+.workspace-panel :deep(.calendar),
+.workspace-panel :deep(.milestones) {
+  padding: 0 20px 20px;
+}
+.workspace-panel :deep(.el-table) {
+  padding-top: 0;
+}
+.board-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.board-actions span {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  margin-right: auto;
+}
 .task-status-pill {
   display: inline-block;
   min-width: 76px;
@@ -879,18 +1216,12 @@ const columns = computed<TableColumnList>(() => [
 :global(.task-create-dialog) {
   max-width: calc(100vw - 32px);
 }
-.cash-summary span,
 .task-hint {
   color: var(--el-text-color-secondary);
   font-size: 13px;
 }
-.cash-summary h2 {
-  margin: 12px 0 0;
-  font-size: 24px;
-}
-.cash-summary small {
-  font-size: 13px;
-  font-weight: 400;
+.project-overview {
+  padding: 20px;
 }
 .task-name,
 .task-tags {

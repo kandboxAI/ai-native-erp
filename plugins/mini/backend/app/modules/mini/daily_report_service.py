@@ -10,6 +10,7 @@ from app.framework.datetime_local import local_now
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from . import daily_report_repository as repo, employee_mcp_repository as employees, project_task_repository as task_repo
+from .project_task_service import record_status, check_dependency_status
 from .progress_ai import content_hash, match_tasks, review_daily_report
 
 SELF_PERMISSION = "mini:daily_report:self"
@@ -191,7 +192,10 @@ async def update_task_status(user, task_id, status_code):
         row = await repo.assigned_task(session, employee, task_id)
         if row is None:
             raise AppException("任务不存在或不是本人负责、参与的任务", status_code=404)
+        previous = row.status_code
+        await check_dependency_status(session, row, status_code)
         await task_repo.set_status(session, row, status_code, user.user_id)
+        record_status(session, row, user, previous)
         await session.commit()
         return {"id": str(row.id), "status_code": row.status_code}
 

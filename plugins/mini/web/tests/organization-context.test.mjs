@@ -180,6 +180,11 @@ test("标准表格支持搜索、分页及行内编辑，并随工作表更新�
     {
       vue,
       "@pureadmin/table": { PureTable: Table },
+      "@/components/ListPagination/index.vue": {},
+      "@/components/ReListHeading/index": vue.defineComponent({
+        props: ["title"],
+        setup: (_, { slots }) => () => slots.default?.(),
+      }),
       "element-plus": {
         ElMessage: { error() {}, success() {} },
         ElMessageBox: { confirm: async () => {} },
@@ -397,13 +402,14 @@ test("资金弹窗绑定当前报销单、防止重复提交，并固定成本�
     {
       vue: { ...vue, onMounted: () => {} },
       "@/api/systemFile": {
-        uploadSelectedFiles: async () => [],
+        uploadSelectedFiles: async (files) => files.map(file => file.id),
         getFileUrl: async () => ({ code: 0, data: { url: "" } }),
       },
       "@/components/ReIcon/src/hooks": { useRenderIcon: () => null },
       "../components/BusinessTable.vue": {},
       "../components/OrganizationField.vue": {},
       "@plugins/mini/web/src/api/miniContext": {
+        useBusinessContext: () => undefined,
         useOrganizationLifetime: () => () => true,
       },
       "element-plus": { ElMessage: { warning() {}, error() {}, success() {} } },
@@ -484,8 +490,10 @@ test("资金弹窗绑定当前报销单、防止重复提交，并固定成本�
   page.claim.employee_id = "person-employed-at-qingdao";
   page.claim.amount = 100;
   page.claim.subject = "expense";
+  page.invoiceFiles.value = [{ id: "test-invoice" }];
   await page.submitForm();
   assert.equal(calls.at(-1)[0], "claim");
+  assert.equal(calls.at(-1)[1].file_ids[0], "test-invoice");
   assert.equal(calls.at(-1)[1].org_id, "company-kuaihe");
   assert.equal(calls.at(-1)[1].employee_id, "person-employed-at-qingdao");
   await page.showRepaymentHistory({
@@ -733,6 +741,8 @@ test("删除需确认、拒绝重复点击、失败不刷新，正式报销按�
     {
       vue: { ...vue, useSlots: () => ({}) },
       "@pureadmin/table": { PureTable: {} },
+      "@/components/ListPagination/index.vue": {},
+      "@/components/ReListHeading/index": {},
       "@/components/RePureTableBar": { PureTableBar: {} },
       "@/components/ReIcon/src/hooks": { useRenderIcon() {} },
       "@plugins/mini/web/src/api/miniContext": {

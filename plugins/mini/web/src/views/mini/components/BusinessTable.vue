@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useSlots, watch } from "vue";
 import { PureTable } from "@pureadmin/table";
+import ListPagination from "@/components/ListPagination/index.vue";
 import { PureTableBar } from "@/components/RePureTableBar";
 import ReListHeading from "@/components/ReListHeading/index";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
@@ -22,6 +23,8 @@ const props = withDefaults(
     rowKey?: string;
     emptyText?: string;
     deleteResource?: string;
+    /** 外层页面已有列表标题时关闭，避免重复标题。 */
+    showHeading?: boolean;
     /** client：前端切片；server：data 已是当前页，total/page 由父组件驱动 */
     paginationMode?: "client" | "server";
     paginationVisible?: boolean;
@@ -35,6 +38,7 @@ const props = withDefaults(
     rowKey: "id",
     emptyText: "暂无数据",
     organizationFilterVisible: true,
+    showHeading: true,
     paginationMode: "client",
     paginationVisible: true,
     total: 0,
@@ -63,6 +67,7 @@ const showFilters = computed(
   () =>
     props.searchable ||
     !!slots.filters ||
+    !!slots.leading ||
     !!(context && props.organizationFilterVisible),
 );
 const tableRef = ref();
@@ -128,7 +133,7 @@ async function deleteRow(row: any) {
 }
 const cellSlots = () =>
   Object.keys(slots).filter(
-    (name) => !["buttons", "filters", "summary"].includes(name),
+    (name) => !["buttons", "filters", "summary", "leading", "board"].includes(name),
   );
 const filtered = computed(() => {
   if (props.paginationMode === "server") return props.data;
@@ -248,7 +253,7 @@ watch(columnKey, () => {
 
 <template>
   <div class="business-table list-page">
-    <ReListHeading :title="title">
+    <ReListHeading v-if="showHeading" :title="title">
       <template v-if="$slots.summary" #default>
         <p class="business-table-summary">
           <slot name="summary" :rows="filtered" />
@@ -260,9 +265,10 @@ watch(columnKey, () => {
         v-if="showFilters"
         :inline="true"
         :model="{ keyword }"
-        class="search-form bg-bg_color w-full pl-8 pt-3 list-filters erp-query-form"
+        class="list-filters"
         @submit.prevent="search"
       >
+        <slot name="leading" />
         <el-form-item
           v-if="context && organizationFilterVisible"
           label="所属组织："
@@ -289,14 +295,14 @@ watch(columnKey, () => {
             @clear="search"
           />
         </el-form-item>
-        <el-form-item v-if="searchable">
+        <el-form-item>
           <el-button
             data-list-query="search"
             type="primary"
             :icon="useRenderIcon('ri/search-line')"
             :loading="loading"
             @click="search"
-            >查询</el-button
+            >搜索</el-button
           >
           <el-button
             data-list-query="reset"
@@ -306,7 +312,26 @@ watch(columnKey, () => {
           >
         </el-form-item>
       </el-form>
+      <template v-if="$slots.board">
+        <div class="list-card-toolbar list-card-toolbar-compact">
+          <div class="list-card-actions business-table-actions">
+            <slot name="buttons" />
+          </div>
+        </div>
+        <div class="business-table-board">
+          <slot name="board" :rows="pageRows" :total="paginationTotal" />
+        </div>
+        <ListPagination
+          v-if="paginationMode === 'client' && paginationVisible && paginationTotal"
+          :current-page="currentPage"
+          v-model:page-size="pageSize"
+          :total="paginationTotal"
+          @update:current-page="page = $event"
+          @size-change="page = 1"
+        />
+      </template>
       <PureTableBar
+        v-else
         :key="columnKey"
         :list-heading="false"
         :title="title"
@@ -386,6 +411,9 @@ watch(columnKey, () => {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+.business-table-board {
+  padding: 0 20px 20px;
 }
 .business-table :deep(.el-pagination) {
   flex-wrap: wrap;
