@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import { ElMessageBox } from "element-plus";
 import { hasPerms } from "@/utils/auth";
 import { getHttpErrorMessage } from "@/utils/http";
@@ -161,6 +162,14 @@ async function submit() {
     saving.value = false;
   }
 }
+const route = useRoute();
+watch(
+  () => route.path === "/mes/quality" ? route.query.operation : undefined,
+  (id) => {
+    if (typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id)) void open(id);
+  },
+  { immediate: true },
+);
 onMounted(load);
 onBeforeUnmount(() => {
   ++listRequest;

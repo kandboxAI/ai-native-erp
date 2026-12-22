@@ -54,6 +54,7 @@ PERMISSIONS = [
     ],
     *crud_permissions("supplier", "供应商", MODULE, actions=CRUD_EXPORT),
     *crud_permissions("supplier_category", "供应商分类", MODULE, actions=CRUD_EXPORT),
+    PermissionDef("supplier_bank_account:export", "对账读取供应商主收款账户明文（机密）", MODULE),
     PermissionDef("supplier_bank_account:list", "查看供应商收款账户（脱敏）", MODULE),
     PermissionDef("supplier_bank_account:update", "维护供应商收款账户", MODULE),
 ]

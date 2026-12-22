@@ -7,7 +7,7 @@ from .schedule_models import MesOperationProductionPhase
 
 class QualityRepository:
     async def tasks(self, session, query, user):
-        conditions = [*scoped_conditions(MesWorkOrderOperation, user, "mes:quality:list"),
+        conditions = [MesWorkOrderOperation.purchase_kind_key.is_(None), *scoped_conditions(MesWorkOrderOperation, user, "mes:quality:list"),
             MesWorkOrder.deleted_at.is_(None), or_(MesWorkOrderOperation.is_quality_required.is_(True),select(MesOperationProductionPhase.id).where(
                 MesOperationProductionPhase.operation_id==MesWorkOrderOperation.id,MesOperationProductionPhase.deleted_at.is_(None),
                 MesOperationProductionPhase.status_code=="waiting_quality").exists())]

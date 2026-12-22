@@ -7,6 +7,7 @@ from .models import MesWorkOrderEvent
 from .repository import repository
 from .quality_repository import quality_repository as repo
 from .quality_models import MesQualityInspection
+from .outsource_service import receive
 from .service import service, STATUS_LABELS
 
 
@@ -46,7 +47,7 @@ class QualityService:
             pair = await repository.get_task(session, identifier, user, permission="mes:quality:list")
             from .schedule_execution import context
             scheduled=await context(session,*pair) if pair else None
-            if pair is None or (not pair[0].is_quality_required and not scheduled):
+            if pair is None or getattr(pair[0], "purchase_kind_key", None) or (not pair[0].is_quality_required and not scheduled):
                 raise AppException("检验任务不存在或无权查看", 404)
             from .schedule_execution_repository import repository as phase_repo
             options=await phase_repo.rework_options(session,pair[0],user) if scheduled and "mes:quality:inspect" in user.permissions else []
@@ -60,6 +61,8 @@ class QualityService:
             if pair is None:
                 raise AppException("检验任务不存在或无权处置", 404)
             task, order = pair
+            if getattr(task, "purchase_kind_key", None):
+                raise AppException("请在材料下料中按实际到货批次检验", 409)
             existing = await repo.by_key(session, user.user_id, body.idempotency_key)
             if existing:
                 if (existing.operation_id, existing.operation_version_snapshot, existing.result_code, existing.note) != (identifier, body.version_no, body.result_code, body.note):
@@ -87,6 +90,8 @@ class QualityService:
                 service._touch(task,order,user)
                 service._event(session,task,user,"quality_released" if body.result_code=="pass" else "quality_rework_requested",
                     execution_id=scheduled["execution"].id,from_status="waiting_quality",to_status=task.status_code,note=body.note or "实际生产批次检验放行")
+                if body.result_code == "pass":
+                    await receive(session, order, task, user)
                 await session.flush();result=dict(task=task_item(task,order),inspection=inspection_item(row));await session.commit();return result
             if not task.is_quality_required:raise AppException("该工序没有待办检验",409)
             execution = await repo.last_execution(session, task.id)
@@ -122,6 +127,8 @@ class QualityService:
                 repo.add(session, MesWorkOrderEvent(org_id=order.org_id, work_order_id=order.id, event_type_code="completed",
                     to_status_code="completed", version_no=order.version_no, note="检验放行后全部工序完成，自动完结", created_by=user.user_id))
             await session.flush()
+            if body.result_code == "pass":
+                await receive(session, order, task, user)
             result = dict(task=task_item(task, order), inspection=inspection_item(row))
             await session.commit()
             return result

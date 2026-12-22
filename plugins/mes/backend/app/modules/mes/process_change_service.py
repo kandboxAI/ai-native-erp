@@ -108,6 +108,10 @@ class ProcessChangeService:
             task = next((row for row in tasks if row.id == body.operation_id), None)
             if task is None:
                 raise AppException("目标工序不属于这张工单", 404)
+            if getattr(task, "outsource_order_id", None):
+                raise AppException("已有委外加工单，不能变更该工序", 409)
+            if getattr(task, "purchase_kind_key", None):
+                raise AppException("采购下料工序不能通过现场工艺变更重置", 409)
             await self.validate(session, order, tasks, task)
             remaining = remaining_quantity(task)
             if body.disposition_code != "keep" and task.good_quantity <= 0:

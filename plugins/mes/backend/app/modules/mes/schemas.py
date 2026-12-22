@@ -71,6 +71,20 @@ class ProductionDispatchBody(BaseModel):
 
 
 class WorkOrderOperationCreate(BaseModel):
+    purchase_kind_key: Literal["semi", "blank"] | None = None
+    purchase_material: str | None = Field(default=None, max_length=256)
+    purchase_specification: str | None = Field(default=None, max_length=128)
+
+    @model_validator(mode="after")
+    def purchase_policy(self):
+        if self.purchase_kind_key:
+            self.purchase_material = (self.purchase_material or "").strip() or None
+            self.is_quality_required = self.purchase_kind_key == "semi"
+        else:
+            self.purchase_material = None
+            self.purchase_specification = None
+        return self
+
     is_equipment_required_snapshot: bool | None = None
     standard_minutes_per_unit: Decimal | None = Field(default=None, gt=0, le=5256000, max_digits=18, decimal_places=3)
     process_id: UUID | None = None
@@ -155,6 +169,9 @@ class WorkOrderCreate(BaseModel):
                 raise ValueError("图纸文件不能重复提交")
         if self.publish and not self.operations:
             raise ValueError("下单前至少配置一道工序")
+        for op in self.operations:
+            if op.purchase_kind_key and (op.planned_quantity or self.planned_quantity) > self.planned_quantity:
+                raise ValueError("下料数量不能超过工单计划数量")
         numbers = [operation.operation_no for operation in self.operations]
         if len(numbers) != len(set(numbers)):
             raise ValueError("同一工单的工序编号不能重复")

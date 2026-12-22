@@ -9,7 +9,10 @@ async def setup_tenant(session, ctx) -> None:
     from app.modules.inventory.public import ensure_stock_order_types
     from .inventory_service import TYPES
     from .warehouse_scenes import type_specifications
-    specifications = []
+    specifications = [dict(type_no="MES_PURCHASE_IN", type_name="采购下料入库", direction_code="in",
+        default_from_status_code=None, default_to_status_code="available", is_approval_required=False,
+        required_field_config={"form": "inbound", "source_managed": True, "warehouse_scope_key": "mes", "no_prefix": "CGRK"},
+        sort_no=225)]
     for index, (_, (number, name, direction)) in enumerate(TYPES.items()):
         specifications.append(dict(type_no=number, type_name=name, direction_code=direction,
             default_from_status_code="available" if direction == "out" else None,

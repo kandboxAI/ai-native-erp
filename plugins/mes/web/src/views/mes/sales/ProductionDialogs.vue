@@ -84,6 +84,7 @@ watch(
         org_id: previewOrgId,
         product_item_id: `preview-product:${order.snapshot.drawing_no}:${order.snapshot.drawing_revision}`,
         planned_quantity: order.quantity,
+        material_name_snapshot: order.snapshot.quoted_material || order.snapshot.customer_material,
         process_template_id: order.process_template_id || null,
         process_template_version_snapshot:
           order.process_template_version_snapshot || null,

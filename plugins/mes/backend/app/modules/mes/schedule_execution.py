@@ -130,8 +130,12 @@ async def before_start(session,task,order,body,user):
         raise AppException("本批次前置工序尚未完成或检验放行，不能越序开工",409)
     previous=[(p,other) for p,other in phases if p.production_phase_code==phase.production_phase_code and other.sequence_no<task.sequence_no]
     if previous:
-        preceding=max(previous,key=lambda pair:pair[1].sequence_no)[0]
-        good,_,_=await repo.totals(session,preceding.id)
+        preceding, previous_task = max(previous, key=lambda pair: pair[1].sequence_no)
+        if getattr(previous_task, "purchase_kind_key", None):
+            # 入库及领料由开工入口整批核验，采购批次不生成现场产量报工。
+            good = preceding.planned_quantity
+        else:
+            good,_,_=await repo.totals(session,preceding.id)
         if good<phase.planned_quantity:raise AppException("前序合格数量不足本批次需要，请先通过异常、返修或工程调整处理，不能虚报后序产量",409)
     source=next((r for r in plan.input_snapshot.get("source_facts",[]) if r["operation_id"]==str(task.id)),None)
     same_time=bool(source) and ((source["standard_minutes_per_unit"]=="None" and task.standard_minutes_per_unit is None) or
@@ -319,6 +323,9 @@ async def apply_inspection(session,task,order,body,user,state,inspection):
         start=next((other for _,other in phases if other.id==body.rework_operation_id),None) if body.rework_operation_id else task
         if start is None:raise AppException("返工起始工序不属于当前工单",409)
         if start.sequence_no>task.sequence_no:raise AppException("返工不能从尚未执行的后续工序开始",409)
+        if any(getattr(other, "purchase_kind_key", None) and other.sequence_no >= start.sequence_no
+               for _, other in phases):
+            raise AppException("生产返工不能重置已入库的采购工序，请从后续加工工序开始", 409)
         affected=[other.id for p,other in phases if p.production_phase_code==phase.production_phase_code and other.sequence_no>=start.sequence_no]
         if not await repo.can_inspect_operations(session,affected,user):raise AppException("返工涉及当前无权处理的工序，请由覆盖完整路线的质量人员处理",403)
         for p,other in phases:

@@ -683,6 +683,9 @@ export function createMesWorkOrder(data: {
     workstation_name?: string;
     assigned_user_id?: string;
     assigned_user_name?: string;
+    purchase_kind_key?: "semi" | "blank" | null;
+    purchase_material?: string | null;
+    purchase_specification?: string | null;
     is_quality_required?: boolean;
     operation_description?: string;
   }>;
@@ -728,6 +731,7 @@ export function getMesWorkOrder(id: string) {
 }
 
 export type MesOrderDefinition = Parameters<typeof createMesWorkOrder>[0] & {
+  suggested_outsource_process?: { process_id: string; operation_name: string; requirement_id?: string | null } | null;
   drawing_match?: { item_no: string; item_name: string };
   drawing_files?: MesProductDrawing[];
   id?: string;
@@ -928,7 +932,7 @@ export function previewMesProductionProducts(file: File) {
 export async function getMesProductOptions(
   keyword = "",
   forTemplate = false,
-): Promise<MesOption[]> {
+): Promise<Array<MesOption & { item_name: string }>> {
   const res = await http.request<
     ApiResponse<
       Array<{
@@ -948,6 +952,7 @@ export async function getMesProductOptions(
   );
   return res.data.map((item) => ({
     value: item.id,
+    item_name: item.item_name,
     label: `${item.item_no} · ${item.item_name}${item.specification ? ` / ${item.specification}` : ""}`,
     unit: item.unit_code,
   }));

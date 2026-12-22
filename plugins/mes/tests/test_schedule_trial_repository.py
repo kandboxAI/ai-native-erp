@@ -1,5 +1,6 @@
 """真实SQLite查询验证双重数据范围与不泄露来源的资源占用契约。"""
 import asyncio
+from app.modules.mes.models import MesOutsourceOrder
 from datetime import datetime, timedelta, UTC
 from decimal import Decimal
 from types import SimpleNamespace as NS
@@ -32,7 +33,7 @@ def store():
     from app.framework.db.registry import import_all_models
     import_all_models()
     models = (MdParty, MdPerson, MdPersonContact, MesProcess, MesEquipment, MesEquipmentProcess, MesProcessDependency, MesProductionPerson,
-        MesPersonProcess, MesResourceCalendar, MesResourceCalendarPeriod, MesResourceCalendarException, MesWorkOrder, MesWorkOrderOperation,
+        MesPersonProcess, MesResourceCalendar, MesOutsourceOrder, MesResourceCalendarPeriod, MesResourceCalendarException, MesWorkOrder, MesWorkOrderOperation,
         MesOperationExecution, MesProductionReport, MesExecutionEvent, MesWorkOrderEvent, MesOperationScheduleSetting, MesWorkOrderReadiness, MesWorkOrderInspectionSetting,
         MesSchedulePlan, MesSchedulePlanOperation, MesSchedulePlanSegment, MesOperationProductionPhase, MesWorkOrderFirstArticle, MesQualityInspection)
     metadata = MetaData()

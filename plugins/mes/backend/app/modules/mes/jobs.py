@@ -1,8 +1,9 @@
 """框架按已启用 MES 租户执行；迁移就绪后才扫描异常提醒。"""
 from app.framework.jobs import PeriodicJob
 from .exception_service import exception_service
+from .supplier_progress import remind
 
-JOBS=[PeriodicJob("mes.exception.overdue",300,exception_service.remind_overdue)]
+JOBS=[PeriodicJob("mes.outsource.due", 3600, remind), PeriodicJob("mes.exception.overdue",300,exception_service.remind_overdue)]
 
 from .cnc.worker import run_pending
 from .cnc.config import settings

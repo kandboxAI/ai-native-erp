@@ -66,6 +66,8 @@ def external_process():
 
 class MesRepository:
     async def is_external(self, session, task):
+        if task.process_id is None:
+            return False
         return bool((await session.execute(select(exists().where(
             MesWorkOrderOperation.id == task.id,
             MesWorkOrderOperation.org_id == task.org_id,
@@ -424,6 +426,7 @@ class MesRepository:
     async def history_exists(self, session, work_order_id):
         operations = select(MesWorkOrderOperation.id).where(MesWorkOrderOperation.work_order_id == work_order_id)
         return bool((await session.execute(select(or_(
+            exists(select(MesWorkOrderOperation.id).where(MesWorkOrderOperation.work_order_id == work_order_id, MesWorkOrderOperation.outsource_order_id.is_not(None))),
             exists(select(MesOperationExecution.id).where(MesOperationExecution.operation_id.in_(operations))),
             exists(select(MesProductionReport.id).where(MesProductionReport.operation_id.in_(operations))),
         )))).scalar_one())

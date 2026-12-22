@@ -62,6 +62,7 @@ DICTIONARIES = [{'dict_code': 'mes_quotation_status', 'dict_name': '销售询价
   'items': [('posted', '已入账'), ('pending_inventory', '待库存处理'), ('reversed', '已冲销')]}]
 
 DICT_ITEMS = {"sys_module": [("mes", "制造执行")], "wf_business_type": [
+    ("mes_outsource_order", "委外加工单"),
     ("mes_report_change", "MES 报工变更"), ("mes_process_change", "MES 工艺变更")]}
 DICTIONARIES.append({"dict_code": "mes_sales_order_status", "dict_name": "客户订单状态", "scope": "global",
     "items": [("confirmed", "待审核"), ("approved", "审核通过"), ("cancelled", "已取消")]})

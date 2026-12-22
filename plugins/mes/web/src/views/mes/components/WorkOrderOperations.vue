@@ -2,6 +2,7 @@
 import draggable from "vuedraggable/src/vuedraggable";
 import RemoteSelect from "./RemoteSelect.vue";
 import ArchiveOperationPicker from "./ArchiveOperationPicker.vue";
+import CuttingMaterial from "./CuttingMaterial.vue";
 import type { useWorkOrderOperations } from "../work-orders/useWorkOrderOperations";
 const props = defineProps<{
   editor: ReturnType<typeof useWorkOrderOperations>;
@@ -268,6 +269,38 @@ const {
                       maxlength="128"
                       placeholder="如：下料 / CNC / 装配"
                   /></el-form-item>
+                  <el-form-item label="按图采购下料">
+                    <el-select
+                      v-model="row.purchase_kind_key"
+                      clearable
+                      placeholder="普通工序（无需采购）"
+                      @change="
+                        row.is_quality_required =
+                          row.purchase_kind_key === 'semi'
+                      "
+                    >
+                      <el-option
+                        label="外采原料（半成品，需质检）"
+                        value="semi"
+                      />
+                      <el-option label="毛坯料（免检）" value="blank" />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item v-if="row.purchase_kind_key" label="下料材料">
+                    <CuttingMaterial
+                      v-model="row.purchase_material"
+                      :default-material="form.material_name_snapshot"
+                      :product-id="form.product_item_id"
+                      :disabled="configurationLocked"
+                    />
+                  </el-form-item>
+                  <el-form-item v-if="row.purchase_kind_key" label="下料规格">
+                    <el-input
+                      v-model="row.purchase_specification"
+                      maxlength="128"
+                      placeholder="尺寸及加工余量"
+                    />
+                  </el-form-item>
                   <el-form-item label="计划数量（可选）"
                     ><el-input-number
                       v-model="row.planned_quantity"
@@ -339,11 +372,7 @@ const {
                       :context-key="form.org_id"
                       :load-options="
                         (keyword) =>
-                          source.loadAssignees(
-                            keyword,
-                            form.org_id,
-                            manage,
-                          )
+                          source.loadAssignees(keyword, form.org_id, manage)
                       "
                       placeholder="选择组织后按姓名查找"
                       @select="

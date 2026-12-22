@@ -1,5 +1,6 @@
 """扫码任务可见性、操作权限与跨班报工，使用隔离的 SQLite 内存库。"""
 import asyncio
+from app.modules.mes.models import MesOutsourceOrder
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from uuid import uuid4
@@ -47,7 +48,7 @@ def shop(monkeypatch):
     engine = create_engine("sqlite://")
     metadata = MetaData()
     # 仅复制查询所需的列类型，避免引入 PostgreSQL 默认值和无关外键。
-    for model in (MesProcess, MesWorkOrder, MesWorkOrderOperation, MesOperationExecution, MesProductionReport,
+    for model in (MesProcess, MesOutsourceOrder, MesWorkOrder, MesWorkOrderOperation, MesOperationExecution, MesProductionReport,
                   MesExecutionEvent, SysUser, SysUserOrg, MdParty, MdPerson, MesProductionPerson,
                   MesPersonProcess, MesOperationProductionPhase, MesSchedulePlanOperation,
                   MesSchedulePlan, MesSchedulePlanSegment, MesWorkOrderFirstArticle):
@@ -288,6 +289,15 @@ def test_external_only_unscheduled(shop, manage):
     assert count(session, procurement) == 0
     procurement.permission_scopes[MES_EXTERNAL_PERMISSION] = "organization"
     assert count(session, procurement) == 1
+    with pytest.raises(AppException, match="委外加工单"):
+        action(service.track_in)
+    from datetime import date
+    ticket = MesOutsourceOrder(org_id=task.org_id, work_order_id=task.work_order_id,
+        order_no="WW1", supplier_id=uuid4(), supplier_name_snapshot="供应商",
+        is_whole=False, supply_key="supplier", unit_price=1, expected_on=date(2027, 1, 1))
+    task.outsource_order_id = ticket.id
+    session.add(ticket)
+    session.db.commit()
     action(service.track_in)
     current = asyncio.run(repository.current_execution(session, task.id))
     assert current.segment_type_code == "external_wait" and current.production_person_id is None

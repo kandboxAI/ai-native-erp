@@ -416,14 +416,14 @@ onMounted(load);
                 label="委外（不占本厂机器）"
                 value="external" /></el-select
             ><small
-              >检验须明确设为检验工艺；空白不根据名称推断。机器能力在设备档案维护。</small
+              >委外工艺请选择“委外（不占本厂机器）”，加工类型也应为“委外”。检验须明确设为检验工艺。机器能力在设备档案维护。</small
             ></el-form-item
           >
           <el-form-item label="加工类型"
             ><el-select v-model="form.processing_type_code"
               ><el-option value="in_house" label="自制" /><el-option
                 value="outsourced"
-                label="委外（档案标记）" /><el-option
+                label="委外" /><el-option
                 value="purchased"
                 label="采购（档案标记）" /></el-select
           ></el-form-item>

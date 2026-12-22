@@ -2,6 +2,7 @@
   "format_version": 1,
   "plugins": [
     "inv",
+    "pur",
     "mes"
   ]
 }

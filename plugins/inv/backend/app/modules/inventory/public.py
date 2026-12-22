@@ -16,9 +16,12 @@ from .item_repository import active_item_options
 from .item_repository import active_items_by_numbers
 
 
-async def list_active_item_options(session: AsyncSession, keyword: str = "", limit: int = 50) -> list[dict]:
+async def list_active_item_options(session: AsyncSession, keyword: str = "", limit: int = 50, *,
+                                   unit_code: str | None = None, exclude_id: UUID | None = None,
+                                   specification: str | None = None) -> list[dict]:
     """租户共享物料目录。调用方须先鉴权；只返回单据选料所需的公开字段。"""
-    return [dict(row) for row in await active_item_options(session, keyword, min(max(limit, 1), 50))]
+    return [dict(row) for row in await active_item_options(session, keyword, min(max(limit, 1), 50),
+            unit_code=unit_code, exclude_id=exclude_id, specification=specification)]
 
 
 async def find_active_items_by_numbers(session: AsyncSession, item_numbers: list[str]) -> list[dict]:

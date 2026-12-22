@@ -1,0 +1,19 @@
+source_layout = "contained"
+key = "pur"
+name = "采购管理"
+layer = "L2"
+version = "0.5.0"
+requires = ["inv>=0.1.10"]
+module_codes = ["pur"]
+module_names = ["pur"]
+table_prefixes = ["pur_"]
+routers = ["app.modules.pur.api:router"]
+menu_keys = ["PurRoot", "PurCutting", "PurOrders", "PurStatement", "PurTracking", "PurBuyer"]
+miniapp_menu_keys = []
+frontend_manifest = "frontend.json"
+migration_base = "core"
+migration_location = "alembic/versions/plugins/pur"
+ai_providers = ["app.modules.pur.ai_catalog:PROVIDER"]
+ai_skill_keys = []
+package_files = ["web/src/api/pur.ts"]
+configuration = { env_prefix = "PUR_", template = "config/.env.example", secret_keys = [] }
