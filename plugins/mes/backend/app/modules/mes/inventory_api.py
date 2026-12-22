@@ -81,5 +81,7 @@ async def order_inventory_options(order_id: UUID, user: AuthenticatedUser = Depe
                         warehouse_id=row.warehouse_id, lot_id=lot_id, lot_no=next((entry["lot_no"] for entry in lots if entry["lot_id"] == lot_id), None), available_quantity=str(quantity-returned), unit_code=row.unit_code))
         capacity = await service.produced(session, order) - await delivery_repository.direct_shipped_quantity(session, order.id) - await service.receipt_reserved(session, order.id)
         operations = await repo.operations(session, order.id)
-        return success_response(dict(org_id=order.org_id, product_item_id=order.product_item_id, product_item_name=order.product_item_name_snapshot,
+        from .purchase_service import issue_options
+        purchase_batches = await issue_options(session, order, operations, snapshot)
+        return success_response(dict(purchase_batches=purchase_batches, org_id=order.org_id, product_item_id=order.product_item_id, product_item_name=order.product_item_name_snapshot,
             receipt_available_quantity=str(max(0, capacity)), operations=[dict(id=row.id, label=row.operation_name_snapshot) for row in operations], issues=issues))

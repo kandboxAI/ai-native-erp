@@ -17,12 +17,16 @@ export function operation(index: number) {
     standard_minutes_per_unit: undefined as number | null | undefined,
     operation_description: "",
     assigned_user_name: "",
+    purchase_kind_key: null as "semi" | "blank" | null,
+    purchase_material: null as string | null,
+    purchase_specification: null as string | null,
     is_quality_required: false,
   };
 }
 
 export type OperationDraft = ReturnType<typeof operation>;
 export type OperationForm = {
+  material_name_snapshot?: string | null;
   org_id: string;
   product_item_id: string;
   planned_quantity: number;
@@ -76,7 +80,12 @@ export function operationPayload(
       assigned_user_name: row.assigned_user_id
         ? row.assigned_user_name || undefined
         : undefined,
-      is_quality_required: row.is_quality_required ?? false,
+      purchase_kind_key: row.purchase_kind_key || null,
+      purchase_material: row.purchase_kind_key ? row.purchase_material?.trim() || null : null,
+      purchase_specification: row.purchase_specification?.trim() || null,
+      is_quality_required: row.purchase_kind_key
+        ? row.purchase_kind_key === "semi"
+        : (row.is_quality_required ?? false),
       operation_description: row.operation_description?.trim() || undefined,
     };
   });

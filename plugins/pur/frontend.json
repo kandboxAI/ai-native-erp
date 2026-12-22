@@ -1,0 +1,18 @@
+{
+  "format_version": 1,
+  "web_view_roots": [
+    "pur"
+  ],
+  "miniapp_pages": [],
+  "miniapp_service_provider": "miniprogram/services.ts",
+  "web_applications": [
+    {
+      "title": "采购管理",
+      "summary": "材料下料、采购订单与到货入库",
+      "icon": "ri:shopping-cart-2-line",
+      "path": "/pur/cutting",
+      "rootPath": "/pur",
+      "tone": "blue"
+    }
+  ]
+}

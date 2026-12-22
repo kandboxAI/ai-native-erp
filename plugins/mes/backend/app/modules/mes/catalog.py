@@ -89,6 +89,7 @@ for _resource, _name in (("customer", "客户档案"), ("stage", "项目阶段")
 # 按工作流程分组，兼容旧外层目录和上一版平铺菜单。
 _PREVIOUS_PARENTS = ("Mes", None)
 MENU_GROUPS = {
+    "PurRoot": ("MesOutsource", "MesOutsourceOrders"),
     "MesSales": ("MesQuotations", "MesSalesOrders"),
     "MesProduction": ("MesQuoting", "MesWorkOrders", "MesRepairOrders", "MesScheduling", "MesReworkDetails", "MesProductionPeople", "MesResourceCalendars", "MesSchedulePlans"),
     "MesArchives": ("MesProcessTemplates",),
@@ -124,6 +125,8 @@ def _menu(key: str, name: str, path: str, component: str, icon: str, permission_
 
 
 MENUS = [
+    _menu("MesOutsource", "委外加工", "/pur/outsourcing", "mes/outsourcing/index", "ri:truck-line", "pur:order:list", 3),
+    _menu("MesOutsourceOrders", "委外加工单", "/pur/outsourcing-orders", "mes/outsourcing/order/index", "ri:file-list-3-line", "pur:order:list", 4),
     MenuDef("MesSales", "销售管理", "directory", path="/mes/sales", icon="ri:price-tag-3-line", sort_no=2),
     MenuDef("MesProduction", "生产管理", "directory", path="/mes/production", icon="ri:file-list-3-line", sort_no=3, previous_sort_nos=(2,)),
     MenuDef("MesReporting", "执行与报工", "directory", path="/mes/reporting-center", icon="ri:edit-box-line", sort_no=4, previous_sort_nos=(3,)),

@@ -82,6 +82,21 @@ async def supplier_names(session: AsyncSession, supplier_ids: set[UUID]) -> dict
     return {row[0]: row[1] for row in rows}
 
 
+async def statement_contact(session, identifier):
+    stmt = (select(MdParty.display_name, MdOrganization.credit_no, MdSupplier.contact_name, MdSupplier.contact_phone)
+            .select_from(MdSupplier).join(MdParty, MdParty.id == MdSupplier.party_id)
+            .outerjoin(MdOrganization, (MdOrganization.party_id == MdSupplier.party_id) & MdOrganization.deleted_at.is_(None))
+            .where(MdParty.deleted_at.is_(None), MdSupplier.id == identifier, MdSupplier.deleted_at.is_(None), MdSupplier.is_active.is_(True)))
+    return (await session.execute(stmt)).one_or_none()
+
+
+async def primary_account(session, identifier):
+    stmt = select(MdSupplierBankAccount).where(
+        MdSupplierBankAccount.supplier_id == identifier, MdSupplierBankAccount.deleted_at.is_(None),
+        MdSupplierBankAccount.is_primary.is_(True))
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
 class SupplierRepository(SqlModelCrudRepository):
 
     async def create(self, session: AsyncSession, payload: dict[str, Any], current_user: AuthenticatedUser):

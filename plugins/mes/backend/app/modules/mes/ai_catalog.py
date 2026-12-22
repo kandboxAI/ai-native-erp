@@ -8,7 +8,15 @@ from .ai_repository import related_alive_conditions
 PROVIDER = AiProvider(
     domain="mes",
     inherit_http_policy=True,
-    deny_routes=frozenset({("POST", "/api/mes/cnc/parts/{part_id}/create-process-and-bind")}),
+    deny_routes=frozenset({
+        ("GET", "/api/mes/outsourcing"),
+        ("POST", "/api/mes/outsourcing/{identifier}"),
+        ("GET", "/api/mes/outsourcing/{identifier}/drawings"),
+        ("POST", "/api/mes/cnc/parts/{part_id}/create-process-and-bind"),
+        ("GET", "/api/mes/quality/tasks"),
+        ("GET", "/api/mes/quality/tasks/{identifier}"),
+        ("POST", "/api/mes/quality/tasks/{identifier}/inspections"),
+    }),
     read_routes=(("GET", "/api/mes/work-orders"), ("GET", "/api/mes/operation-tasks"), ("GET", "/api/mes/production-reports")),
     resources=(
         AiQueryResourceDef("mes_work_order", "mes:work_order:list", (

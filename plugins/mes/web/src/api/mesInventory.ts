@@ -39,6 +39,15 @@ export type OrderInventoryOptions = {
   product_item_id: string;
   product_item_name: string;
   receipt_available_quantity: string;
+  purchase_batches?: {
+    operation_id: string;
+    item_id: string;
+    item_name: string;
+    warehouse_id: string;
+    lot_id: string;
+    delivery_no: string;
+    quantity: string;
+  }[];
   operations: { id: string; label: string }[];
   issues: ReturnOption[];
 };

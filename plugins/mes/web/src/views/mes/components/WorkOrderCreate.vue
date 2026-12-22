@@ -193,6 +193,15 @@ watch(visible, (value) => {
           operation_description: row.operation_description || "",
         })),
       });
+      const suggested = data.suggested_outsource_process;
+      if (operationStep.value && suggested && !form.operations.length && data.can_edit_configuration) {
+        form.operations.push({
+          ...operation(1),
+          ...suggested,
+          requirement_id: suggested.requirement_id || "",
+          is_quality_required: true,
+        });
+      }
       if (props.purpose === "copy" || props.purpose === "repair") {
         form.work_order_no = "";
         form.process_template_id = null;
@@ -577,6 +586,11 @@ async function submit(publish = false) {
         </el-form-item>
       </section>
       <p v-else>图纸与模型请在工单详情的“工单图纸”中维护。</p>
+      <el-alert
+        v-if="operationStep && form.processing_type_code === 'outsourced'"
+        type="info" :closable="false" show-icon
+        title="全工序委外请从工艺档案选择一道委外执行的加工工序，回厂后必须检验。若我方需先采购材料，请在其前面添加下料工序。工单下单后，在采购管理 → 委外加工中选择供应商和供料方式。"
+      />
       <WorkOrderOperations v-if="operationStep" :editor="operationsEditor" />
       <el-checkbox v-if="operationStep && purpose === 'edit' && !configurationLocked" v-model="refreshEquipmentRequirements">
         保存时同步当前工艺档案的设备要求

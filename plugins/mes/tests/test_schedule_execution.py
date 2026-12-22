@@ -196,6 +196,13 @@ def test_outsource_actual_return_and_quality_cannot_be_replaced_by_forecast(stat
         inspection=dict(process_id=qc,is_equipment_required=False,minutes_per_piece=1))]
     state.body.inspection=TrialInspection(mode_key="last_operation")
     apply(state)
+    from app.modules.mes.models import MesOutsourceOrder
+    ticket = MesOutsourceOrder(org_id=state.task.org_id, work_order_id=state.task.work_order_id,
+        order_no="WW1", supplier_id=uuid4(), supplier_name_snapshot="供应商",
+        is_whole=False, supply_key="supplier", unit_price=1, expected_on=START.date())
+    state.task.outsource_order_id = ticket.id
+    state.session.add(ticket)
+    state.session.commit()
     original = state.actor
     for _ in range(2):
         if procurement:

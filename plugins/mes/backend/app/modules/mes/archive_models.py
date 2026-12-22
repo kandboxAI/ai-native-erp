@@ -58,7 +58,7 @@ class MesProcess(ArchiveFields, table=True):
     process_name: str = Field(max_length=128, sa_column_kwargs={"comment": "工艺名称"})
     project_stage_id: UUID | None = Field(default=None, foreign_key="mes_project_stage.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属项目阶段；引用本组织阶段档案"})
     requirement_id: UUID | None = Field(default=None, foreign_key="mes_process_requirement.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "默认工艺要求；引用本组织要求档案"})
-    processing_type_code: str = Field(default="in_house", max_length=64, sa_column_kwargs={"comment": "加工类型；字典 mes_processing_type；委外标记不代表已接入委外业务"})
+    processing_type_code: str = Field(default="in_house", max_length=64, sa_column_kwargs={"comment": "加工类型；字典 mes_processing_type；加工类型和排程执行类别均为委外时进入采购管理"})
     is_piecework: bool = bool_field("是否计件工艺；供档案标记，当前不生成工资", default=False)
     is_quality_required: bool = bool_field("是否需要工序检验；选用时复制到工单", default=False)
     is_equipment_required: bool | None = Field(default=None, sa_column_kwargs={"comment": "是否占用本厂机器；空为工程待确认，不根据工艺名称或已有设备关联猜测"})

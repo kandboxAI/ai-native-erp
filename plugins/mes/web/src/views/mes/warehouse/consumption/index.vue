@@ -182,6 +182,23 @@ function chooseReturn(key: string) {
     quantity: row.available_quantity,
   });
 }
+function selectPurchaseBatch(id: string) {
+  const row = orderInfo.value?.purchase_batches?.find(
+    (batch) => batch.lot_id === id,
+  );
+  if (!row) return;
+  ++itemsRequest;
+  ++lotsRequest;
+  itemOptions.value = [{ id: row.item_id, item_name: row.item_name }];
+  lots.value = [{ id, label: row.delivery_no }];
+  Object.assign(form, {
+    operation_id: row.operation_id,
+    item_id: row.item_id,
+    warehouse_id: row.warehouse_id,
+    lot_id: id,
+    quantity: String(row.quantity),
+  });
+}
 async function changeItem(id: string) {
   const current = ++lotsRequest;
   form.lot_id = "";
@@ -309,9 +326,21 @@ onMounted(load);
           领料扣库存、退料回原批次，成品入库占用末道合格产出。只有库存记账成功才计入实际消耗；审批中仅占业务额度。
         </p>
       </div>
-      <div v-if="hasPerms('mes:inventory:manage')" class="erp-page-heading__actions">
-        <el-button type="primary" plain :disabled="busy" @click="create('issue')">生产领料</el-button
-        ><el-button type="primary" plain :disabled="busy" @click="create('return')"
+      <div
+        v-if="hasPerms('mes:inventory:manage')"
+        class="erp-page-heading__actions"
+      >
+        <el-button
+          type="primary"
+          plain
+          :disabled="busy"
+          @click="create('issue')"
+          >生产领料</el-button
+        ><el-button
+          type="primary"
+          plain
+          :disabled="busy"
+          @click="create('return')"
           >生产退料</el-button
         ><el-button type="primary" :disabled="busy" @click="create('receipt')"
           >成品入库</el-button
@@ -485,6 +514,36 @@ onMounted(load);
               :value="row.id"
               :label="row.label" /></el-select
         ></el-form-item>
+        <el-form-item
+          v-if="
+            form.posting_type_code === 'issue' &&
+            orderInfo?.purchase_batches?.length
+          "
+          label="按采购下料批次领料"
+        >
+          <el-select
+            :model-value="
+              orderInfo.purchase_batches.some((b) => b.lot_id === form.lot_id)
+                ? form.lot_id
+                : ''
+            "
+            placeholder="选择批次，自动带出工序、物料、仓库和可领数量"
+            @change="selectPurchaseBatch"
+          >
+            <el-option
+              v-for="batch in orderInfo.purchase_batches"
+              :key="batch.lot_id"
+              :value="batch.lot_id"
+              :label="
+                [
+                  batch.delivery_no,
+                  batch.item_name,
+                  '可领 ' + batch.quantity,
+                ].join(' · ')
+              "
+            />
+          </el-select>
+        </el-form-item>
         <el-alert
           v-if="form.posting_type_code === 'receipt' && orderInfo"
           :title="'当前可申请入库：' + orderInfo.receipt_available_quantity"

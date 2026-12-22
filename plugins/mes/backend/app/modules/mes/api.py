@@ -11,6 +11,7 @@ from app.core.exceptions import AppException
 from app.auth.dependencies import require_any_permissions, require_permissions
 from app.auth.schemas import AuthenticatedUser
 from .drawing_formats import drawing_limits_mb
+from . import purchase_service  # 登记采购下料需求和入库类型
 from .repository import MES_EXTERNAL_PERMISSION, MES_TASK_PERMISSION
 from app.core.response import paginated_response, success_response
 
@@ -50,6 +51,8 @@ from .process_change_api import router as process_change_router
 
 router = APIRouter(prefix="/api/mes", tags=["mes"])
 from .cnc.api import router as cnc_router
+from .outsource_api import router as outsource_router
+router.include_router(outsource_router)
 router.include_router(cnc_router)
 router.include_router(delivery_router, prefix="")
 router.include_router(inventory_router, prefix="")

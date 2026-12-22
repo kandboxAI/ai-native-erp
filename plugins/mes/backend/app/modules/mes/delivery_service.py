@@ -131,7 +131,7 @@ class DeliveryService:
             and order.status_code in {"released", "in_progress", "completed"} and last is not None
             and last.status_code in {"pending", "dispatched", "completed"}
             and (not last.is_quality_required or last.status_code == "completed"))
-        produced = last.good_quantity if eligible else Decimal(0)
+        produced = last.good_quantity if eligible and not getattr(last, "purchase_kind_key", None) else Decimal(0)
         shipped = await repo.direct_shipped_quantity(session, order.id)
         reserved = await inventory_service.receipt_reserved(session, order.id)
         return max(Decimal(0), produced - shipped - reserved), produced, shipped

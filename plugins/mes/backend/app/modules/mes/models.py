@@ -4,7 +4,7 @@
 工单执行事实和释放时快照，避免把制造语义塞进 md_item 或 inv 表。
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -114,11 +114,47 @@ class MesWorkOrder(SQLModel, table=True):
     flex_form: dict[str, Any] = flex_form_field()
 
 
+class MesOutsourceOrder(SQLModel, table=True):
+    __tablename__ = "mes_outsource_order"
+    __table_args__ = (
+        Index("uk_mes_outsource_order_org_id_order_no", "org_id", "order_no", unique=True),
+        CheckConstraint("unit_price >= 0 AND (material_quantity IS NULL OR material_quantity > 0)", name="ck_mes_outsource_order_amount"),
+        {"comment": "一行代表一张按工序整批下达的委外加工单，执行进度沿用关联工序"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete="RESTRICT")
+    order_no: str = Field(max_length=64, sa_column_kwargs={"comment":"组织内唯一委外加工单号"})
+    work_order_id: UUID = Field(foreign_key="mes_work_order.id", ondelete="RESTRICT", index=True, sa_column_kwargs={"comment":"来源生产工单"})
+    supplier_id: UUID = Field(foreign_key="md_supplier.id", ondelete="RESTRICT", index=True, sa_column_kwargs={"comment":"承接加工的供应商"})
+    supplier_name_snapshot: str = Field(max_length=256, sa_column_kwargs={"comment":"下单时供应商名称"})
+    is_whole: bool = Field(sa_column_kwargs={"comment":"下单时是否全工序委外"})
+    supply_key: str = Field(max_length=32, sa_column_kwargs={"comment":"供料方式 supplier 包工包料 / provided 我方供料 / agency 代购材料"})
+    unit_price: Decimal = Field(sa_type=Numeric(18, 2), sa_column_kwargs={"comment":"每工单基本单位加工单价（包工包料为综合价），元；商业敏感"})
+    expected_on: date = Field(sa_column_kwargs={"comment":"预计回厂日期"})
+    receipt_warehouse_id: UUID | None = Field(default=None, foreign_key="inv_warehouse.id", ondelete="RESTRICT", sa_column_kwargs={"comment":"全工序检验合格后成品入库仓库"})
+    issue_warehouse_id: UUID | None = Field(default=None, foreign_key="inv_warehouse.id", ondelete="RESTRICT", sa_column_kwargs={"comment":"直接供料的发料仓库"})
+    material_item_id: UUID | None = Field(default=None, foreign_key="md_item.id", ondelete="RESTRICT", sa_column_kwargs={"comment":"直接供料的原料物料"})
+    material_lot_id: UUID | None = Field(default=None, foreign_key="inv_lot.id", ondelete="RESTRICT", sa_column_kwargs={"comment":"直接供料时指定的原料批次"})
+    material_name_snapshot: str | None = Field(default=None, max_length=256, sa_column_kwargs={"comment":"下单时原料名称及单位"})
+    material_quantity: Decimal | None = Field(default=None, sa_type=Numeric(18, 3), sa_column_kwargs={"comment":"我方发料总量（物料基本单位）或代购数量（代购计价单位）"})
+    agency_material_name: str | None = Field(default=None, max_length=128, sa_column_kwargs={"comment":"供应商代购材料名称，手填，不关联我方库存"})
+    agency_specification: str | None = Field(default=None, max_length=256, sa_column_kwargs={"comment":"代购材料规格"})
+    agency_unit: str | None = Field(default=None, max_length=32, sa_column_kwargs={"comment":"代购材料计价单位"})
+    agency_unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={"comment":"代购材料单价，元/计价单位；商业敏感"})
+    note: str | None = Field(default=None, max_length=500, sa_column_kwargs={"comment":"委外加工要求，内部文本不进入 AI"})
+    created_at: datetime = created_at_field()
+    updated_at: datetime = updated_at_field()
+    created_by: UUID | None = audit_user_field("创建人")
+    updated_by: UUID | None = audit_user_field("修改人")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
 class MesWorkOrderOperation(SQLModel, table=True):
     """工序任务：一行代表一张工单的一道可执行工序。"""
 
     __tablename__ = "mes_work_order_operation"
     __table_args__ = (
+        Index("uk_mes_work_order_operation_outsource_order_id", "outsource_order_id", unique=True, postgresql_where=text("outsource_order_id is not null")),
         Index("uk_mes_work_order_operation_work_order_id_operation_no", "work_order_id", "operation_no", unique=True, postgresql_where=text("deleted_at is null")),
         Index("idx_mes_work_order_operation_assigned_production_person_id", "assigned_production_person_id"),
         CheckConstraint("(planned_start_at IS NULL AND planned_end_at IS NULL) OR (planned_start_at IS NOT NULL AND planned_end_at IS NOT NULL AND planned_end_at > planned_start_at)", name="ck_mes_work_order_operation_planned_period"),
@@ -129,6 +165,7 @@ class MesWorkOrderOperation(SQLModel, table=True):
     id: UUID = id_field()
     org_id: UUID = org_field()
     work_order_id: UUID = Field(foreign_key="mes_work_order.id", index=True, nullable=False, sa_column_kwargs={"comment": "所属生产工单"})
+    outsource_order_id: UUID | None = Field(default=None, foreign_key="mes_outsource_order.id", ondelete="RESTRICT", sa_column_kwargs={"comment":"关联的整批委外加工单"})
     operation_no: str = Field(max_length=64, nullable=False, sa_column_kwargs={"comment": "工序编号；工单内唯一"})
     operation_name_snapshot: str = Field(max_length=128, nullable=False, sa_column_kwargs={"comment": "工序名称快照"})
     process_id: UUID | None = Field(default=None, foreign_key="mes_process.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "选用工艺档案；名称和说明按提交时保存，不随档案变化"})
@@ -153,6 +190,9 @@ class MesWorkOrderOperation(SQLModel, table=True):
     required_skills_snapshot: list[str] = Field(default_factory=list, sa_type=JSONB, nullable=False, sa_column_kwargs={"server_default": text("'[]'::jsonb"), "comment": "技能要求快照；字典编码数组"})
     is_quality_required: bool = Field(default=False, nullable=False, sa_column_kwargs={"server_default": text("false"), "comment": "是否需要质量检验或放行"})
     is_equipment_required_snapshot: bool | None = Field(default=None, sa_column_kwargs={"comment": "工程确认时是否占用本厂机器的快照；空为待确认，不以设备外键空值推断人工工序"})
+    purchase_kind_key: str | None = Field(default=None, max_length=24, sa_column_kwargs={"comment": "按图采购方式，semi 为外采半成品，blank 为毛坯，空为普通工序"})
+    purchase_material: str | None = Field(default=None, max_length=256, sa_column_kwargs={"comment": "工序指定的下料材料名称或牌号，空时沿用工单货品材料"})
+    purchase_specification: str | None = Field(default=None, max_length=128, sa_column_kwargs={"comment": "工单指定的下料规格，含尺寸及加工余量"})
     is_predecessor_ready: bool = Field(default=True, nullable=False, sa_column_kwargs={"server_default": text("true"), "comment": "当前前置任务是否满足；仅为缓存提示，执行时必须再次校验"})
     due_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), nullable=True, sa_column_kwargs={"comment": "工序交期"})
     planned_start_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "人工排程计划开始时间；与计划结束成对，不代表实际开工"})

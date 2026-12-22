@@ -55,7 +55,8 @@ class MesInventoryService:
         operations = await repo.operations(session, order.id)
         last = max(operations, key=lambda row: row.sequence_no) if operations else None
         eligible = order.status_code in {"released", "in_progress", "completed"} and last is not None and last.status_code in {"pending", "dispatched", "completed"} and (not last.is_quality_required or last.status_code == "completed")
-        return last.good_quantity if eligible else Decimal(0)
+        # 采购到料并非完工产出，不能再办理一次成品入库。
+        return last.good_quantity if eligible and not getattr(last, "purchase_kind_key", None) else Decimal(0)
 
     async def receipt_reserved(self, session, order_id, *, exclude=None):
         return sum((row.quantity for row, state in await self.snapshot(session, order_id)
@@ -124,6 +125,20 @@ class MesInventoryService:
         if row.posting_type_code == "issue" and order.status_code not in {"released", "in_progress"}:
             raise AppException("只有已发布或生产中的工单可以领料", 409)
         operations = await repo.operations(session, order.id)
+        if row.posting_type_code == "issue" and any(
+            op.id == row.operation_id and getattr(op, "purchase_kind_key", None) and op.status_code != "completed"
+            for op in operations
+        ):
+            raise AppException("采购下料尚未齐套入库，不能提前领料", 409)
+        if row.posting_type_code == "issue" and any(
+            op.id == row.operation_id and getattr(op, "purchase_kind_key", None) for op in operations
+        ):
+            from .purchase_service import issue_options
+            available = await issue_options(session, order, operations, await self.snapshot(session, order.id), exclude=exclude)
+            if not any((batch["operation_id"], batch["lot_id"], batch["item_id"], batch["warehouse_id"]) ==
+                       (row.operation_id, row.lot_id, row.item_id, row.warehouse_id) and batch["quantity"] >= row.quantity
+                       for batch in available):
+                raise AppException("请选择本工单已齐套的采购批次，领料数量不能超过剩余量", 409)
         if row.operation_id and row.operation_id not in {op.id for op in operations}: raise AppException("所选工序不属于本工单")
         if row.posting_type_code in {"receipt", "shipment"}:
             if row.item_id != order.product_item_id or row.unit_code != order.unit_code: raise AppException("成品物料或基本单位与工单快照不一致")
@@ -202,20 +217,25 @@ class MesInventoryService:
                 return await self.item(session, existing)
             order = await repo.order(session, body.work_order_id, user, lock=True)
             if order is None: raise AppException("生产工单不存在或无权操作", 404)
-            item = await stock.get_active_item(session, body.item_id)
-            if item is None: raise AppException("物料不存在或已停用")
-            if getattr(item, "is_serial_controlled", False): raise AppException("序列号物料的逐件库存跟踪尚未接入，当前不能办理")
-            row = MesInventoryPosting(org_id=order.org_id, work_order_id=order.id, operation_id=body.operation_id,
-                posting_type_code=body.posting_type_code, source_posting_id=body.source_posting_id,
-                stock_order_id=uuid7(), item_id=item.id, item_no_snapshot=item.item_no, item_name_snapshot=item.item_name,
-                warehouse_id=body.warehouse_id, lot_id=body.lot_id, quantity=body.quantity, unit_code=item.unit_code,
-                unit_price=body.unit_price, note=body.note, idempotency_key=body.idempotency_key,
-                request_hash=request_hash(body), created_by=user.user_id, updated_by=user.user_id)
-            await self.validate(session, row, order)
-            await self.create_in_session(session, row, user, business_date=body.business_date)
+            row = await self.post_in_session(session, order, body, user)
             result = await self.item(session, row)
             await session.commit()
             return result
+
+    async def post_in_session(self, session, order, body, user):
+        """手动领料与开工自动领料共用。调用方已锁定并校验工单，负责提交事务。"""
+        item = await stock.get_active_item(session, body.item_id)
+        if item is None: raise AppException("物料不存在或已停用")
+        if getattr(item, "is_serial_controlled", False): raise AppException("序列号物料的逐件库存跟踪尚未接入，当前不能办理")
+        row = MesInventoryPosting(org_id=order.org_id, work_order_id=order.id, operation_id=body.operation_id,
+            posting_type_code=body.posting_type_code, source_posting_id=body.source_posting_id,
+            stock_order_id=uuid7(), item_id=item.id, item_no_snapshot=item.item_no, item_name_snapshot=item.item_name,
+            warehouse_id=body.warehouse_id, lot_id=body.lot_id, quantity=body.quantity, unit_code=item.unit_code,
+            unit_price=body.unit_price, note=body.note, idempotency_key=body.idempotency_key,
+            request_hash=request_hash(body), created_by=user.user_id, updated_by=user.user_id)
+        await self.validate(session, row, order)
+        await self.create_in_session(session, row, user, business_date=body.business_date)
+        return row
 
     async def item(self, session, row, number=None):
         state = (await stock.get_stock_order_states(session, {row.stock_order_id}))[row.stock_order_id]

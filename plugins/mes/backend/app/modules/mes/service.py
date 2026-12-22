@@ -103,6 +103,8 @@ class MesService:
 
     @staticmethod
     async def _ensure_task_access(session, task, user: AuthenticatedUser) -> None:
+        if getattr(task, "purchase_kind_key", None):
+            raise _conflict("采购下料由采购管理执行，不能手工开工、报工或完工")
         if external_only(user):
             if not await repository.is_external(session, task):
                 raise _forbidden("委外报工仅可处理当前组织的委外工序")
@@ -587,6 +589,9 @@ class MesService:
                 created_at=configured_at,
                 status_code=("dispatched" if operation.assigned_user_id else "pending") if body.publish else "draft",
                 priority_code=body.priority_code,
+                purchase_kind_key=operation.purchase_kind_key,
+                purchase_material=operation.purchase_material,
+                purchase_specification=operation.purchase_specification,
                 is_quality_required=operation.is_quality_required,
                 created_by=user.user_id,
                 updated_by=user.user_id,
@@ -764,6 +769,18 @@ class MesService:
                 assignment = schedule_execution.external_assignment(user)
             else:
                 assignment = await schedule_execution.manual_assignment(session, task, body)
+            # 管理端和小程序共用。工单行锁覆盖批次核算、领料记账及本次开工。
+            from .purchase_service import require_material_issue
+            if getattr(task, "outsource_order_id", None):
+                from .outsource_service import dispatch
+                if not await repository.is_external(session, task):
+                    raise _conflict("委外工艺已停用或执行类别改变，请先核对工艺档案")
+                await dispatch(session, work_order, task, user)
+            elif getattr(task, "process_id", None) and await repository.is_external(session, task) and not (
+                await repository.executions(session, task.id)
+            ):
+                raise _conflict("请先在采购管理 → 委外加工生成委外加工单")
+            await require_material_issue(session, work_order, task, operations, user)
             execution = MesOperationExecution(
                 **assignment,
                 org_id=task.org_id,
