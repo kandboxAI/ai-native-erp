@@ -1,4 +1,9 @@
 import type { Quote } from "./api";
+import {
+  applyCustomerPrices,
+  engineeringPrice,
+  validRate,
+} from "./approval";
 
 export function validateRequirements(quote: Quote, submitting = false) {
   if (!quote.title.trim()) throw Error("请填写询价名称");
@@ -20,35 +25,77 @@ export function validateRequirements(quote: Quote, submitting = false) {
   });
 }
 
+export function lineEditable(line: Quote["lines"][number]) {
+  return !line.status_code || ["pending", "returned"].includes(line.status_code);
+}
+
+export function lineReady(line: Quote["lines"][number]) {
+  return (
+    !!line.quoted_material.trim() &&
+    line.unit_price != null &&
+    Number.isFinite(line.unit_price) &&
+    line.unit_price >= 0 &&
+    (line.quantity_tiers || []).every(
+      (tier) =>
+        tier.unit_price != null &&
+        Number.isFinite(tier.unit_price) &&
+        tier.unit_price >= 0,
+    )
+  );
+}
+
+export function engineeringSubmitCounts(quote: Quote) {
+  const editable = quote.lines.filter((line) => lineEditable(line));
+  return {
+    readyCount: editable.filter((line) => lineReady(line)).length,
+    remainCount: editable.filter((line) => !lineReady(line)).length,
+  };
+}
+
 export function validateEngineering(quote: Quote) {
   if (!quote.lines.length) throw Error("请至少录入一项货品");
-  quote.lines.forEach((line) => {
-    const missing: string[] = [];
-    if (!line.quoted_material.trim()) missing.push("报价采用材料");
-    if (
-      line.unit_price == null ||
-      !Number.isFinite(line.unit_price) ||
-      line.unit_price < 0
-    )
-      missing.push("有效单价");
-    if (missing.length)
-      throw Error(`${line.drawing_no}：请填写${missing.join("、")}`);
-    if (
-      (line.quantity_tiers || []).some(
-        (tier) =>
-          tier.unit_price == null ||
-          !Number.isFinite(tier.unit_price) ||
-          tier.unit_price < 0,
-      )
-    )
-      throw Error(`${line.drawing_no}：请完成所有数量档的报价`);
-  });
+  const ready = quote.lines.filter((line) => lineEditable(line) && lineReady(line));
+  if (!ready.length)
+    throw Error("请至少完成一项货品的材料、单价和数量档后再提交初审");
 }
 
 export function validateApproval(quote: Quote) {
-  validateEngineering(quote);
-  if (!quote.lines.length) throw Error("请至少录入一项货品");
-  quote.lines.forEach((line) => {
+  const lines = quote.lines.filter(
+    (line) => !line.status_code || line.status_code === "review",
+  );
+  if (!lines.length) throw Error("当前没有待初审的货品");
+  lines.forEach((line) => {
+    const missing: string[] = [];
+    if (!line.quoted_material.trim()) missing.push("报价采用材料");
+    const base = engineeringPrice(line);
+    if (base == null || !Number.isFinite(base) || base < 0)
+      missing.push("有效工程原价");
+    if (missing.length)
+      throw Error(`${line.drawing_no}：请填写${missing.join("、")}`);
+    if (!validRate(line.first_review_rate))
+      throw Error(`${line.drawing_no}：请填写有效的初审系数`);
+    if (
+      (line.quantity_tiers || []).some((tier) => {
+        const price = tier.engineering_unit_price ?? tier.unit_price;
+        return price == null || !Number.isFinite(price) || price < 0;
+      })
+    )
+      throw Error(`${line.drawing_no}：请完成所有数量档的报价`);
+    const preview = applyCustomerPrices(
+      {
+        ...line,
+        quantity_tiers: (line.quantity_tiers || []).map((tier) => ({ ...tier })),
+      },
+      { useFinal: false },
+    );
+    if (
+      preview.unit_price == null ||
+      preview.unit_price > 100000000 ||
+      (preview.quantity_tiers || []).some(
+        (tier) => tier.unit_price == null || tier.unit_price > 100000000,
+      )
+    )
+      throw Error(`${line.drawing_no}：对客单价超出允许范围`);
     if (
       line.lead_days == null ||
       !Number.isInteger(line.lead_days) ||
@@ -56,5 +103,29 @@ export function validateApproval(quote: Quote) {
       line.lead_days > 3650
     )
       throw Error(`${line.drawing_no}：请填写最终交期（1–3650 个自然日）`);
+  });
+}
+
+export function validateFinalApproval(quote: Quote) {
+  const lines = quote.lines.filter((line) => line.status_code === "final_review");
+  if (!lines.length) throw Error("当前没有待复审的货品");
+  lines.forEach((line) => {
+    if (!validRate(line.final_review_rate))
+      throw Error(`${line.drawing_no}：请填写有效的复审系数`);
+    const preview = applyCustomerPrices(
+      {
+        ...line,
+        quantity_tiers: (line.quantity_tiers || []).map((tier) => ({ ...tier })),
+      },
+      { useFinal: true },
+    );
+    if (
+      preview.unit_price == null ||
+      preview.unit_price > 100000000 ||
+      (preview.quantity_tiers || []).some(
+        (tier) => tier.unit_price == null || tier.unit_price > 100000000,
+      )
+    )
+      throw Error(`${line.drawing_no}：对客单价超出允许范围`);
   });
 }

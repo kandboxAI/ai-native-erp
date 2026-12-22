@@ -97,6 +97,9 @@ def store(monkeypatch):
     async def download(identifier, actor):
         return {"name": "P1.pdf", "file_size": 20}
     monkeypatch.setattr(module.files, "download_url", download)
+    async def ignore_alert(*args, **kwargs):
+        return None
+    monkeypatch.setattr(module, "publish_quote_alert", ignore_alert)
     body = QuotationBody(title="真实询价", customer_id=customer_id, currency="EUR", lines=[dict(
         drawing_no="P1", description="零件", quantity=10, customer_material="6082", unit_name="件")])
     return NS(user=user, reviewer=reviewer, final=final, engine=engine, body=body, customer_id=customer_id,
@@ -334,14 +337,17 @@ def test_engineering_and_independent_approval(store):
         final_approval(approved, store.reviewer)
     for identity in (store.user, store.reviewer):
         reviewer = NS(**{**vars(store.final), "user_id": identity.user_id})
-        assert not run(service.detail(quote["id"], reviewer))["can_approve"]
+        assert not run(service.detail(approved["id"], reviewer))["can_final_approve"]
         with pytest.raises(AppException, match="不能复审"):
             final_approval(approved, reviewer)
-    assert run(service.detail(quote["id"], store.final))["can_approve"]
+    assert run(service.detail(approved["id"], store.final))["can_final_approve"]
     persisted = run(service.detail(quote["id"], store.final))
     assert "engineering_note" not in persisted["lines"][0]
     completed = final_approval(approved, store.final)
-    assert completed["status_code"] == "quoted" and completed["lines"] == persisted["lines"]
+    assert completed["status_code"] == "quoted"
+    assert completed["lines"][0]["unit_price"] == persisted["lines"][0]["unit_price"]
+    assert completed["lines"][0]["lead_days"] == persisted["lines"][0]["lead_days"]
+    assert completed["lines"][0]["status_code"] == "quoted"
     assert completed["events"][-1]["action_key"] == "final_approve"
     assert completed["events"][-1]["created_by"] == str(store.final.user_id)
     with pytest.raises(AppException, match="当前询价状态"):
@@ -592,6 +598,37 @@ def test_new_quote_is_saved_and_submitted_as_one_action(store, monkeypatch):
     assert [row["action_key"] for row in result["events"]] == ["submit"]
 
 
+def test_quotation_submit_publishes_browser_alert(store, monkeypatch):
+    calls = []
+    async def capture(actor, alert):
+        calls.append((actor.user_id, alert["scene"], str(alert["quote_id"]), alert["quote_no"], alert["revision"], alert["version_no"]))
+    monkeypatch.setattr(module, "publish_quote_alert", capture)
+    quote = create(store)
+    assert calls == []
+    attach(store, quote)
+    quote = run(service.command(quote["id"], "submit", QuotationCommand(version_no=quote["version_no"]), store.user))
+    assert calls == [(store.user.user_id, "engineering", quote["id"], quote["quote_no"], quote["revision"], quote["version_no"])]
+    pending_uploads(store, monkeypatch)
+    line = store.body.lines[0].model_copy(update={"files": [module_file(store.attachment_id)]})
+    created = run(service.save(None, store.body.model_copy(update={"title": "再次提交", "lines": [line]}), store.user, submit=True))
+    assert created["status_code"] == "pending" and len(calls) == 2
+    assert calls[1][1] == "engineering"
+
+
+def test_quotation_flow_publishes_stage_and_return_alerts(store, monkeypatch):
+    calls = []
+    async def capture(_actor, alert):
+        calls.append(alert["scene"])
+    monkeypatch.setattr(module, "publish_quote_alert", capture)
+    quote = price(store, submit(store))
+    quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
+    quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
+    quote = run(service.command(quote["id"], "final_reject", QuotationCommand(version_no=quote["version_no"], note="请复核交期"), store.final))
+    quote = run(service.command(quote["id"], "reject", QuotationCommand(version_no=quote["version_no"], note="补核材料"), store.reviewer))
+    quote = run(service.command(quote["id"], "return", QuotationCommand(version_no=quote["version_no"], note="补图纸"), store.user))
+    assert calls == ["engineering", "review", "final_review", "review_return", "engineering_return", "sales_return"]
+
+
 def module_file(identifier):
     from app.modules.mes.quotation_schemas import QuotationFileBody
     return QuotationFileBody(attachment_id=identifier, kind="pdf")
@@ -639,6 +676,40 @@ def test_engineering_submission_validates_before_commit(store):
     assert Decimal(submitted["lines"][0]["unit_price"]) == Decimal("99")
     assert submitted["events"][-1]["action_key"] == "finish"
     assert not any(row["action_key"] == "engineering" for row in submitted["events"])
+    assert submitted["lines"][0]["status_code"] == "review"
+
+
+def test_partial_engineering_submit_lets_review_start_while_remaining_lines_continue(store):
+    body = store.body.model_copy(update={"lines": [
+        store.body.lines[0],
+        store.body.lines[0].model_copy(update={"drawing_no": "P2", "description": "垫片"}),
+    ]})
+    quote = run(service.save(None, body, store.user))
+    with Session(store.engine) as session:
+        for line in quote["lines"]:
+            session.add(MesQuotationFile(org_id=store.user.org_id, line_id=UUID(line["id"]),
+                attachment_id=store.attachment_id, kind="pdf", created_by=store.user.user_id))
+        session.commit()
+    quote = run(service.command(quote["id"], "submit", QuotationCommand(version_no=quote["version_no"]), store.user))
+    first, second = quote["lines"]
+    quote = run(service.engineering(quote["id"], EngineeringBody(version_no=quote["version_no"], lines=[
+        dict(id=first["id"], quoted_material="AL6082", weight_kg="0.5", unit_price="12.80"),
+        dict(id=second["id"], quoted_material="", unit_price=None),
+    ]), store.user, submit=True))
+    assert quote["status_code"] == "pricing"
+    assert quote["lines"][0]["status_code"] == "review" and quote["lines"][1]["status_code"] == "pending"
+    assert quote["line_progress"]["review"] == 1 and quote["line_progress"]["pending"] == 1
+    approved = run(service.approve(quote["id"], QuotationApprovalBody(version_no=quote["version_no"], lines=[
+        dict(id=first["id"], lead_days=14)]), store.reviewer))
+    assert approved["status_code"] == "pricing"
+    assert approved["lines"][0]["status_code"] == "final_review"
+    continued = run(service.engineering(approved["id"], EngineeringBody(version_no=approved["version_no"], lines=[
+        dict(id=first["id"], quoted_material="AL6082", weight_kg="0.5", unit_price="12.80"),
+        dict(id=second["id"], quoted_material="AL6082", weight_kg="0.2", unit_price="8.50"),
+    ]), store.user, submit=True))
+    assert continued["lines"][1]["status_code"] == "review"
+    assert continued["line_progress"]["review"] == 1 and continued["line_progress"]["final_review"] == 1
+    assert continued["status_code"] != "quoted"
 
 
 @pytest.mark.parametrize("scope", ["new", "existing", "engineering", "approval"])
@@ -1286,7 +1357,7 @@ def test_final_permission_does_not_grant_initial_review_or_expand_data_scope(sto
     approved = run(service.approve(quote["id"], approval(quote), store.reviewer))
     restricted = NS(**{**vars(store.final), "permission_scopes": {
         **store.final.permission_scopes, "mes:quotation:final_approve": "self"}})
-    assert not run(service.detail(quote["id"], restricted))["can_approve"]
+    assert not run(service.detail(approved["id"], restricted))["can_final_approve"]
     with pytest.raises(AppException, match="无权"):
         final_approval(approved, restricted)
     for actor in (store.user, store.reviewer):

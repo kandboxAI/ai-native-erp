@@ -62,20 +62,35 @@ export type QuoteLine = {
   quoted_material: string;
   weight_kg: number | null;
   unit_price: number | null;
+  engineering_unit_price?: number | null;
+  first_review_rate?: number | null;
+  final_review_rate?: number | null;
   lead_days: number | null;
   engineering_note: string;
   adopted_cnc_quote_id?: string;
+  status_code?: string;
   files: QuoteFile[];
   cnc_records?: CncRecord[];
   quantity_tiers?: {
     id?: string;
     quantity: number;
     unit_price: number | null;
+    engineering_unit_price?: number | null;
     calculation_note?: string;
   }[];
 };
+export type QuoteLineProgress = {
+  pending: number;
+  review: number;
+  final_review: number;
+  quoted: number;
+  returned: number;
+  total: number;
+};
 export type Quote = {
   can_approve?: boolean;
+  can_final_approve?: boolean;
+  line_progress?: QuoteLineProgress;
   created_at?: string;
   updated_at?: string;
   id?: string;
@@ -158,10 +173,26 @@ export function normalize(quote: Quote): Quote {
       quantity: Number(line.quantity),
       weight_kg: line.weight_kg == null ? null : Number(line.weight_kg),
       unit_price: line.unit_price == null ? null : Number(line.unit_price),
+      engineering_unit_price:
+        line.engineering_unit_price == null
+          ? line.unit_price == null
+            ? null
+            : Number(line.unit_price)
+          : Number(line.engineering_unit_price),
+      first_review_rate:
+        line.first_review_rate == null ? null : Number(line.first_review_rate),
+      final_review_rate:
+        line.final_review_rate == null ? null : Number(line.final_review_rate),
       quantity_tiers: (line.quantity_tiers || []).map((tier) => ({
         ...tier,
         quantity: Number(tier.quantity),
         unit_price: tier.unit_price == null ? null : Number(tier.unit_price),
+        engineering_unit_price:
+          tier.engineering_unit_price == null
+            ? tier.unit_price == null
+              ? null
+              : Number(tier.unit_price)
+            : Number(tier.engineering_unit_price),
       })),
     })),
   };

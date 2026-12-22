@@ -32,11 +32,15 @@ python scripts/erp.py dev sync --plugin mes --schema t_actual
 
 销售询价状态字典 `mes_quotation_status` 增加 `final_review`（待复审）和 `voided`（已作废）。`review` 为待初审，`quoted` 为审核完成。初审后复审通过、退回初审和作废分别记录为 `mes_quotation_event.action_key` 的 `final_approve`、`final_reject`、`void`，沿用事件的操作人、时间、版本和备注字段。
 
+询价货品增加 `mes_quotation_line.status_code`（字典 `mes_quotation_line_status`：`pending` 待报价、`review` 待初审、`final_review` 待复审、`quoted` 已通过、`returned` 已退回）。工程可分批提交已完成货品；整单 `quoted` 仍表示全部货品复审通过。已有库生成迁移后，须先把存量货品回填为 `pending`，再按整单 `review` / `final_review` / `quoted` 覆盖对应进度，然后才能把该列改为非空。租户配置同步继续补齐字典，并在仍全部为 `pending` 的在途单据上重做同样映射。
+
+询价货品增加 `engineering_unit_price`（工程原价）、`first_review_rate`（初审系数）和 `final_review_rate`（复审系数）。数量档增加 `engineering_unit_price`。`unit_price` 仍为当前对客未税单价。系数是小数倍率，`1.2` 表示工程原价乘以 `1.2`；复审系数有值时优先于初审系数，空表示沿用初审，不把两次系数连乘。已有记录在租户配置同步时，若工程原价为空则回填当前 `unit_price`；此前审核直接改过的对客价无法还原当时工程原价。
+
 已有环境需更新同编号仅允许一个进行中修订的部分唯一索引。将命令中的 `t_actual` 替换为实际租户 schema，在仓库根目录运行：
 
 ```powershell
 python scripts/erp.py db revision --plugin mes --schema t_actual
-# 审核生成的差异：以 uk_mes_quotation_open_revision 替换 uk_mes_quotation_pending_revision，排除审核通过、已作废和已删除的修订，并更新状态字段注释。
+# 审核生成的差异：新增非空字段必须先回填存量；status_code 先写 pending，再按整单审核进度覆盖。工程原价为空时回填当前 unit_price。
 python scripts/erp.py db upgrade --plugin mes --schema t_actual
 python scripts/erp.py dev sync --plugin mes --schema t_actual
 ```

@@ -25,3 +25,6 @@ async def setup_tenant(session, ctx) -> None:
     await upgrade_legacy_page(session, menu_key="MesScheduling", expected_path="/mes/scheduling",
         previous_component="mes/capability/index", previous_permission_key="mes:operation_task:manage",
         obsolete_route_meta={"mes_domain": "scheduling"}, user_id=ctx.admin_user_id)
+    from .quotation_repository import repository as quotations
+    await quotations.backfill_line_status(session)
+    await quotations.backfill_engineering_prices(session)
