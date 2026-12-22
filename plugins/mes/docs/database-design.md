@@ -32,16 +32,24 @@ python scripts/erp.py dev sync --plugin mes --schema t_actual
 
 销售询价状态字典 `mes_quotation_status` 增加 `final_review`（待复审）和 `voided`（已作废）。`review` 为待初审，`quoted` 为审核完成。初审后复审通过、退回初审和作废分别记录为 `mes_quotation_event.action_key` 的 `final_approve`、`final_reject`、`void`，沿用事件的操作人、时间、版本和备注字段。
 
-已有环境需更新同编号仅允许一个进行中修订的部分唯一索引。将命令中的 `t_actual` 替换为实际租户 schema，在仓库根目录运行：
+初审通过后进入新增的 `sales_adjustment`（待业务补充报价）。`mes_quotation.submitted_by` 保存提交工程需求的业务发起人，`initial_approved_by` 保存本轮初审通过人。旧版进行中的询价在初审通过或复审退回业务时可从最近一次提交事件恢复业务发起人。业务补充提交复审记录为 `submit_final_review`，与附加费用、折扣及状态在同一事务保存。
+
+复审可通过 `final_return_to_sales` 退回待业务补充报价，理由保存在 `return_reason` 和操作记录中。原有初审结果和上次录入的附加费用、折扣保留，业务发起人修改后直接提交复审。
+
+询价增加项目存于 `mes_quotation_additional_item`，新的项目通过 `line_id` 关联所属修订中的有效货品，每个货品最多一条有效项目。不同货品可以选择相同项目类型。项目取自可扩展的同名字典，默认内置「运费」，项目名称保存提交复审时的快照。项目金额按货品行记录，币种同报价。历史整单项目的 `line_id` 为空，保留原金额，无需分摊。`mes_quotation` 的可空字段 `discount_quantity` 和 `discount_unit_price` 保存整单折扣数量和单价，折扣总额用两者相乘后按报价币种保留两位小数。升级后同步两个字典及已有 Harness 目录，开发环境按下列命令同步。
+
+已升级到按货品填写项目的租户，若提交复审提示 `uk_mes_quotation_additional_item_quotation_id_item_code` 重复，需补做索引迁移。旧索引仅按 `deleted_at IS NULL` 过滤。模型为历史整单项目使用 `uk_mes_quotation_additional_item_quotation_id_item_code_legacy`，让 Alembic 生成旧索引的删除和新索引的创建。新索引同时要求 `line_id IS NULL`，货品行仍由 `uk_mes_quotation_additional_item_line_id` 保证唯一。审核并应用迁移后可在原询价上重试提交，无需重录历史项目。
+
+将命令中的 `t_actual` 替换为实际租户 schema，在仓库根目录运行：
 
 ```powershell
 python scripts/erp.py db revision --plugin mes --schema t_actual
-# 审核生成的差异：以 uk_mes_quotation_open_revision 替换 uk_mes_quotation_pending_revision，排除审核通过、已作废和已删除的修订，并更新状态字段注释。
+# 审核项目明细表及货品外键。已有旧索引时核对迁移删除旧索引并创建仅覆盖历史整单项目的新索引。
 python scripts/erp.py db upgrade --plugin mes --schema t_actual
 python scripts/erp.py dev sync --plugin mes --schema t_actual
 ```
 
-迁移保留原业务单据；开发配置同步补齐新增的状态字典值。部署环境按现有套件升级流程更新配置。使用 Harness 的环境在升级后执行 `python scripts/erp.py ai sync --schema t_actual` 更新目录，需要重建检索索引时按授权加 `--index`。见[数据库维护](../../core/docs/database-workflow.md)。
+迁移保留原业务单据。开发配置同步补齐新增状态和增加项目字典，部署环境按现有套件升级流程更新配置。使用 Harness 的环境在升级后执行 `python scripts/erp.py ai sync --schema t_actual` 更新目录，需要重建检索索引时按授权加 `--index`。见[数据库维护](../../core/docs/database-workflow.md)。
 
 AI 报价工艺对接新增 `mes_cnc_operation.process_id`（真实工艺外键）和 `process_no_snapshot`（选用时编号）。既有 `name` 保存选用时的工艺名称；计价规则另由 `quote_rule_no` 保存，不能用通用计价类别代替生产档案。采用时冻结、生成工单时重新鉴权；操作及升级见[询价转生产](README.md)。
 
@@ -52,6 +60,8 @@ AI 报价工艺对接新增 `mes_cnc_operation.process_id`（真实工艺外键�
 外部迁入新增 `mes_external_import_row` 保存不可变来源行及真实外键，不代替业务事实；项目增加来源款数/完整性，工单增加制造要求字段，工序快照不伪造历史排程。库存由 inv 公开能力记账。
 
 订单明细新增可空 `discount_rate numeric(5,4)`，明确记录成交折扣倍率（1 为不打折、0.7 为七折），空值保留历史或手动价语义；原始报价和成交单价分别保存。需按环境生成审核迁移，见[询价转订单与生产操作](README.md)。
+
+客户订单货品用 `quotation_additional_item_id` 关联来源询价项目，并保存接单时的项目类型、名称及金额快照。`mes_sales_order_discount` 按客户订单与来源询价修订记录实际抵扣额及询价折扣上限快照。订单金额为各货品成交金额四舍五入到分后相加，计入每行项目金额，再减去订单实际折扣。历史订单的项目快照为空，折扣明细无需回填，金额沿用原口径。按目标租户生成、审核和应用 MES 模型差异，再按需同步 Harness 表和接口目录。见[数据库维护](../../core/docs/database-workflow.md)。
 
 2026-11-06：数量档、真实客户订单及订单转生产新增六张 MES 表，生产项目/执行工单增加来源订单外键。模型、关系、原价快照、权限及迁移说明统一见[询价转订单与生产操作](README.md)。升级以目标库生成的迁移差异为准。
 
@@ -93,6 +103,7 @@ MES 业务表与 L1、inv 位于当前租户 schema，以 mes_ 前缀及模块�
 | mes_exception_event | 一次异常登记、办理、复核或提醒的追加事实 | case_id → 异常单；责任人与期限按当时保留 |
 | mes_quality_inspection | 一次整工序检验与放行/退回事实 | operation_id / execution_id；保存报工累计及工序修订快照，只追加 |
 | mes_customer | 本组织业务客户代号及简称 | 项目可空 customer_id 引用；名称按选用时快照保存 |
+| mes_customer_assignment | 客户分配给业务员的一段有效期间 | 同组织 customer_id → mes_customer；sales_user_id → sys_user；valid_to 为空表示当前归属；改派时关闭原期间并新建连续期间。旧客户由管理员确认并分配 |
 | mes_project_stage | 工艺归类阶段 | 供工艺与工序阶段快照引用，不替代状态机 |
 | mes_process_requirement | 可复用操作要求和定价说明 | 工艺和路线选用；定价不自动执行 |
 | mes_process | 可复用的一道工艺 | 阶段、默认要求、加工/检验标记 |

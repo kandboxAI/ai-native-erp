@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections import Counter
 from datetime import datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
@@ -13,6 +14,7 @@ from app.modules.file.service import service as files
 from app.modules.inventory.public import get_active_item, find_active_items_by_numbers, ensure_active_item
 from app.modules.dictionary.service import service as dictionary_service
 from .sales_order_models import MesSalesOrder as Order, MesSalesOrderLine as Line, MesSalesProduction as Batch, MesSalesAllocation as Allocation, MesSalesOrderEvent as Event
+from .sales_order_models import MesSalesOrderDiscount as Discount
 from .sales_order_repository import repository as repo
 from .sales_order_schemas import PRODUCTION_BATCH_LIMIT, SalesReleaseBody, SalesReleaseLine
 from .quotation_repository import repository as quotes
@@ -29,8 +31,12 @@ def require(user, *permissions):
         raise AppException("缺少客户订单操作权限", 403)
 
 
-def request_hash(body):
-    return hashlib.sha256(json.dumps(body.model_dump(mode="json"), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+def request_hash(body, *, exclude=None):
+    return hashlib.sha256(json.dumps(body.model_dump(mode="json", exclude=exclude), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def line_amount(quantity, unit_price):
+    return (quantity * unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def allocated(rows):
@@ -136,11 +142,19 @@ class SalesOrderService:
             approvable = await repo.approvable_ids(session, [order], user)
         result["can_approve"] = order.id in approvable
         lines = await repo.lines(session, order)
+        discounts = await repo.discounts(session, order)
         allocation_rows = await repo.allocations(session, order)
         assigned = allocated(allocation_rows)
-        result.update(line_count=len(lines), amount=str(sum((line.quantity * line.unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) for line in lines)),
+        goods_amount = sum(line_amount(line.quantity, line.unit_price) for line in lines)
+        additional_amount = sum(line.additional_item_amount_snapshot or Decimal(0) for line in lines)
+        discount_amount = sum(discount.amount for discount, _, _ in discounts)
+        result.update(line_count=len(lines), goods_amount=f"{goods_amount:.2f}", additional_amount=f"{additional_amount:.2f}",
+            discount_amount=f"{discount_amount:.2f}", amount=f"{goods_amount + additional_amount - discount_amount:.2f}",
             remaining_count=sum(assigned.get(line.id, Decimal(0)) < line.quantity for line in lines))
         if detail:
+            result["quotation_discounts"] = [dict(quotation_id=str(discount.quotation_id), quote_no=quote_no,
+                revision=revision, amount=f"{discount.amount:.2f}", max_amount=f"{discount.quotation_discount_amount_snapshot:.2f}")
+                for discount, quote_no, revision in discounts]
             result["events"] = [row.model_dump(mode="json") for row in await repo.events(session, order)]
             result["lines"] = [dict(**line.model_dump(mode="json", exclude={"flex_form", "deleted_at", "deleted_by"}),
                 allocated_quantity=format(assigned.get(line.id, Decimal(0)), ".3f"),
@@ -176,10 +190,15 @@ class SalesOrderService:
         require(user, "mes:sales_order:list", "mes:sales_order:manage", "mes:quotation:list")
         async with get_session_context() as session:
             rows, total = await repo.sources(session, user, keyword, quotation_id, page, size, customer_id)
+            line_counts = await quotes.line_counts(session, {quote.id for _, quote in rows})
+            items = await quotes.line_additional_items(session, {line.id for line, _ in rows})
             result = []
             for line, quote in rows:
+                item = items.get(line.id)
                 result.append(dict(id=str(line.id), quotation_id=str(quote.id), quotation_version_no=quote.version_no,
                     quote_no=quote.quote_no, revision=quote.revision, org_id=str(quote.org_id), customer_id=str(quote.customer_id),
+                    quotation_line_count=line_counts[quote.id], quotation_discount_amount=f"{quote.discount_amount or Decimal(0):.2f}",
+                    additional_item=dict(item_code=item.item_code, item_name_snapshot=item.item_name_snapshot, amount=f"{item.amount:.2f}") if item else None,
                     customer_name_snapshot=quote.customer_name_snapshot, currency=quote.currency,
                     drawing_no=line.drawing_no, drawing_revision=line.drawing_revision, description=line.description,
                     material=line.quoted_material, heat_treatment=line.heat_treatment,
@@ -190,7 +209,8 @@ class SalesOrderService:
 
     async def create(self, body, user):
         require(user, "mes:sales_order:list", "mes:sales_order:manage", "mes:quotation:list")
-        digest = request_hash(body)
+        # 兼容新增折扣字段前已提交订单的重试。
+        digest = request_hash(body, exclude={"quotation_discounts"} if body.quotation_discounts is None else None)
         async with get_session_context() as session:
             existing = await repo.existing(session, body.idempotency_key, user)
             if existing:
@@ -200,8 +220,9 @@ class SalesOrderService:
             by_id = {}
             for value in sorted(body.lines, key=lambda row: str(row.quotation_line_id)):
                 by_id[value.quotation_line_id] = await repo.quote_line(session, value.quotation_line_id, user)
-            for quote_id in sorted({quote.id for _, quote in by_id.values()}, key=str):
-                await quotes.get(session, quote_id, user, "mes:quotation:list", lock=True)
+            selected_counts = Counter(quote.id for _, quote in by_id.values())
+            by_quote_id = {quote_id: await quotes.get(session, quote_id, user, "mes:quotation:list", lock=True)
+                for quote_id in sorted(selected_counts, key=str)}
             context = set()
             for value in body.lines:
                 line, quote = by_id[value.quotation_line_id]
@@ -211,6 +232,22 @@ class SalesOrderService:
                 context.add((quote.org_id, quote.customer_id, quote.currency))
             if len(context) != 1:
                 raise AppException("同一客户订单只能选择同组织、同客户、同币种的报价", 422)
+            requested_discounts = {row.quotation_id: row.amount for row in (body.quotation_discounts or [])}
+            if requested_discounts.keys() - by_quote_id.keys():
+                raise AppException("订单折扣须来自本次选中的报价货品所属询价", 422)
+            discount_caps = {quote.id: quote.discount_amount or Decimal(0) for quote in by_quote_id.values()}
+            line_counts = await quotes.line_counts(session, {quote_id for quote_id, cap in discount_caps.items()
+                if cap and quote_id not in requested_discounts})
+            discounts = {}
+            for quote_id, cap in discount_caps.items():
+                default_amount = cap if selected_counts[quote_id] == line_counts.get(quote_id) else Decimal(0)
+                amount = requested_discounts.get(quote_id, default_amount)
+                if amount > cap:
+                    quote = by_quote_id[quote_id]
+                    raise AppException(f"{quote.quote_no} · R{quote.revision}：带入的折扣不能大于询价折扣总额 {cap:.2f} {quote.currency}", 422)
+                if amount:
+                    discounts[quote_id] = amount
+            items = await quotes.line_additional_items(session, by_id.keys())
             first = by_id[body.lines[0].quotation_line_id][1]
             order = Order(org_id=first.org_id, order_no=f"SO-{utc_now():%Y%m%d}-{uuid7().hex[-12:]}",
                 customer_id=first.customer_id, customer_name_snapshot=first.customer_name_snapshot,
@@ -218,6 +255,10 @@ class SalesOrderService:
                 idempotency_key=body.idempotency_key, request_hash=digest, created_by=user.user_id, updated_by=user.user_id)
             repo.add(session, order)
             await session.flush()
+            for quote_id, amount in discounts.items():
+                repo.add(session, Discount(org_id=order.org_id, order_id=order.id, quotation_id=quote_id,
+                    amount=amount, quotation_discount_amount_snapshot=discount_caps[quote_id],
+                    created_by=user.user_id, updated_by=user.user_id))
             changes = []
             for index, value in enumerate(body.lines, 1):
                 source, quote = by_id[value.quotation_line_id]
@@ -235,8 +276,13 @@ class SalesOrderService:
                     if not value.is_price_confirmed or not value.adjustment_reason:
                         raise AppException(f"{source.drawing_no}：数量或价格已调整，请填写原因并确认成交价格", 422)
                     changes.append(f"{source.drawing_no}: 数量 {base_quantity}→{value.quantity}，单价 {base_price}→{value.unit_price}；{value.adjustment_reason}")
+                item = items.get(source.id)
                 repo.add(session, Line(org_id=order.org_id, order_id=order.id, sequence_no=index,
                     quotation_line_id=source.id, quotation_tier_id=value.quotation_tier_id,
+                    quotation_additional_item_id=item.id if item else None,
+                    additional_item_code_snapshot=item.item_code if item else None,
+                    additional_item_name_snapshot=item.item_name_snapshot if item else None,
+                    additional_item_amount_snapshot=item.amount if item else None,
                     quote_no_snapshot=quote.quote_no, quotation_revision_snapshot=quote.revision,
                     drawing_no_snapshot=source.drawing_no, drawing_revision_snapshot=source.drawing_revision,
                     description_snapshot=source.description, material_snapshot=source.quoted_material,

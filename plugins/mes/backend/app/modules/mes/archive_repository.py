@@ -1,8 +1,38 @@
 """制造档案的数据访问，所有查询均限定租户上下文及业务组织范围。"""
+from datetime import UTC, timedelta
+
 from sqlalchemy import select, func, or_
-from app.auth.scope_filters import scoped_conditions
+from app.auth.data_scope import DATA_SCOPE_RELATED, DATA_SCOPE_SELF
+from app.auth.scope_filters import alive_condition, org_column_scope_condition, resolve_effective_data_scope, scoped_conditions
 from app.framework.db.models import utc_now
-from .archive_models import MesProcess, MesProcessDependency, MesEquipment, MesEquipmentProcess
+from .archive_models import MesCustomer, MesCustomerAssignment, MesProcess, MesProcessDependency, MesEquipment, MesEquipmentProcess
+
+
+CUSTOMER_LIST_PERMISSION = "mes:archive:customer:list"
+CUSTOMER_ASSIGN_PERMISSION = "mes:archive:customer:assign"
+
+
+def customer_scope_conditions(user, permission):
+    """客户档案查询范围同时约束编辑和业务选用。"""
+    permissions = [permission]
+    if permission != CUSTOMER_LIST_PERMISSION and CUSTOMER_LIST_PERMISSION in user.permissions:
+        permissions.append(CUSTOMER_LIST_PERMISSION)
+    conditions = [alive_condition(MesCustomer)]
+    for key in permissions:
+        scope = resolve_effective_data_scope(user, key)
+        if scope == DATA_SCOPE_SELF:
+            assignment = MesCustomerAssignment
+            conditions.append(select(assignment.id).where(
+                assignment.customer_id == MesCustomer.id, assignment.org_id == MesCustomer.org_id,
+                assignment.sales_user_id == user.user_id, assignment.valid_to.is_(None),
+            ).exists())
+        else:
+            conditions.extend(scoped_conditions(MesCustomer, user, key, data_scope=scope, include_deleted=True))
+        if scope in {DATA_SCOPE_SELF, DATA_SCOPE_RELATED}:
+            org_condition = org_column_scope_condition(MesCustomer.org_id, user, key)
+            if org_condition is not None:
+                conditions.append(org_condition)
+    return conditions
 
 
 def equipment_process_condition(equipment, process_id):
@@ -18,6 +48,27 @@ def generic_equipment_condition(equipment):
 
 
 class ArchiveRepository:
+    async def customer_assignments(self, session, customer_ids):
+        if not customer_ids:
+            return {}
+        model = MesCustomerAssignment
+        statement = select(model).where(model.customer_id.in_(customer_ids), model.valid_to.is_(None))
+        return {row.customer_id: row for row in (await session.execute(statement)).scalars()}
+
+    async def set_customer_assignment(self, session, customer, current, sales_user_id, actor_id):
+        # 调用方持有组织档案写锁；先结束旧归属，再写入同一时点生效的新归属。
+        effective_at = utc_now()
+        if current:
+            started_at = current.valid_from
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=UTC)
+            effective_at = max(effective_at, started_at + timedelta(microseconds=1))
+            current.valid_to = current.updated_at = effective_at
+            current.updated_by = actor_id
+            await session.flush()
+        session.add(MesCustomerAssignment(org_id=customer.org_id, customer_id=customer.id,
+            sales_user_id=sales_user_id, valid_from=effective_at, created_by=actor_id, updated_by=actor_id))
+
     async def has_active_equipment(self,session,process_id):
         return (await session.execute(select(MesEquipmentProcess.id).join(MesEquipment,MesEquipment.id==MesEquipmentProcess.equipment_id)
             .where(MesEquipmentProcess.process_id==process_id,MesEquipmentProcess.is_active.is_(True),MesEquipmentProcess.deleted_at.is_(None),
@@ -39,7 +90,8 @@ class ArchiveRepository:
 
     async def page(self, session, spec, query, user, permission):
         model, no, name = spec[:3]
-        conditions = scoped_conditions(model, user, permission)
+        conditions = (customer_scope_conditions(user, permission) if model is MesCustomer
+                      else scoped_conditions(model, user, permission))
         if query.org_id: conditions.append(model.org_id == query.org_id)
         if query.is_active is not None: conditions.append(model.is_active == query.is_active)
         if model is MesEquipment:
@@ -55,8 +107,11 @@ class ArchiveRepository:
         return rows, total
 
     async def get(self, session, model, identifier, *, user=None, permission=None):
-        conditions = [model.id == identifier, model.deleted_at.is_(None)]
-        if user: conditions.extend(scoped_conditions(model, user, permission))
+        if model is MesCustomer and user is not None:
+            conditions = customer_scope_conditions(user, permission)
+        else:
+            conditions = scoped_conditions(model, user, permission)
+        conditions.append(model.id == identifier)
         return (await session.execute(select(model).where(*conditions))).scalars().first()
 
     async def number_exists(self, session, spec, org_id, number, exclude=None):

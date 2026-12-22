@@ -641,7 +641,11 @@ class MesService:
         org_id = resolve_write_org_id(user, body.org_id, "mes:work_order:create")
         if source_order_id is None:
             await self._release_empty_project_number(session, org_id, body.production_order_no, user)
-        customer_no, customer_name = await customer_snapshot(session, body, org_id)
+            customer_no, customer_name = await customer_snapshot(session, body, org_id,
+                user=user, permission="mes:work_order:create")
+        else:
+            # 客户订单下达已校验来源单据权限，生产项目继承该订单的客户。
+            customer_no, customer_name = await customer_snapshot(session, body, org_id)
         project = MesProductionOrder(org_id=org_id, source_sales_order_id=source_order_id, customer_id=body.customer_id, production_order_no=body.production_order_no,
             project_name=body.project_name, customer_no_snapshot=customer_no, customer_name_snapshot=customer_name,
             note=body.note, created_by=user.user_id, updated_by=user.user_id)
@@ -695,7 +699,8 @@ class MesService:
             if body.products and "mes:work_order:create" not in user.permissions: raise _forbidden("追加产品需要创建生产工单权限")
             project.production_order_no, project.project_name = body.production_order_no, body.project_name
             if not is_sales_order_linked:
-                customer_no, customer_name = await customer_snapshot(session, body, project.org_id, project)
+                customer_no, customer_name = await customer_snapshot(session, body, project.org_id, project,
+                    user=user, permission="mes:work_order:manage")
                 project.customer_id = body.customer_id
                 project.customer_no_snapshot, project.customer_name_snapshot = customer_no, customer_name
             project.note = body.note

@@ -13,6 +13,8 @@ async def load(user, limit, *, keyword=""):
         for row in rows:
             if row.status_code == "final_review":
                 label, mode = "待报价复审", "final_review"
+            elif row.status_code == "sales_adjustment":
+                label, mode = ("复审退回业务补充" if row.return_reason else "待业务补充报价"), "sales_adjustment"
             elif row.status_code == "review":
                 label, mode = ("复审退回初审" if row.return_reason else "待报价初审"), "review"
             elif row.status_code == "draft":

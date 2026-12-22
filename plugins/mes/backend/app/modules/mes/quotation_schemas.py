@@ -104,6 +104,27 @@ class QuotationApprovalBody(QuotationCommand):
     price_adjustment_reason: str = Field(default="", max_length=1000)
 
 
+class QuotationAdditionalItemBody(StrictBody):
+    line_id: UUID
+    item_code: str = Field(min_length=1, max_length=64)
+    amount: Money
+
+
+class QuotationDiscountBody(StrictBody):
+    quantity: Quantity
+    unit_price: Money
+
+
+class QuotationFinalReviewSubmission(QuotationCommand):
+    additional_items: list[QuotationAdditionalItemBody] = Field(default_factory=list, max_length=500)
+    discount: QuotationDiscountBody | None = None
+
+
+class QuotationExportContact(StrictBody):
+    contact_name: str = Field(default="", max_length=128, pattern=r"^[^\x00-\x1f]*$")
+    contact_phone: str = Field(default="", max_length=64, pattern=r"^[^\x00-\x1f]*$")
+
+
 class QuotationCncBody(QuotationCommand):
     cloud_allowed: bool = False
     is_retry: bool = False

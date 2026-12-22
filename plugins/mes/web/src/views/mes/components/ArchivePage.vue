@@ -3,7 +3,8 @@ import ActionButton from "@/components/ActionButton/index.vue";
 import RecordTimeColumns from "./RecordTimeColumns.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { computed, onMounted, reactive, ref } from "vue";
-import { hasPerms } from "@/utils/auth";
+import { useUserStoreHook } from "@/store/modules/user";
+import { getToken, hasPerms } from "@/utils/auth";
 import { getHttpErrorMessage } from "@/utils/http";
 import { message, actionMessage } from "@/utils/message";
 import {
@@ -12,6 +13,8 @@ import {
   archivePermission,
   archiveOrganizations,
   archiveOptions,
+  customerAssignmentPermission,
+  customerSalespeople,
   type ArchiveKind,
   type ArchiveRecord,
   type ArchiveOption,
@@ -19,6 +22,10 @@ import {
 import RemoteSelect from "./RemoteSelect.vue";
 
 const props = defineProps<{ kind: ArchiveKind; title: string }>();
+const currentUser = useUserStoreHook();
+const currentSalespersonName = computed(
+  () => currentUser.nickname || currentUser.username,
+);
 const rows = ref<ArchiveRecord[]>([]),
   total = ref(0),
   page = ref(1),
@@ -39,6 +46,7 @@ const empty = () => ({
   sort_no: 0,
   is_active: true,
   reconciliation_mode_code: "by_item",
+  sales_user_id: "",
   pricing_description: "",
   project_stage_id: "",
   requirement_id: "",
@@ -54,6 +62,22 @@ const empty = () => ({
 });
 const form = reactive(empty());
 const canManage = computed(() => hasPerms(archivePermission(props.kind)));
+const canAssign = computed(
+  () => props.kind === "customers" && hasPerms(customerAssignmentPermission),
+);
+const initialSalesperson = computed(() => {
+  if (props.kind !== "customers") return;
+  const row = editing.value;
+  if (row) {
+    return row.sales_user_id
+      ? { value: row.sales_user_id, label: row.sales_user_name || "账号不可用" }
+      : undefined;
+  }
+  const userId = getToken()?.userId;
+  if (userId) {
+    return { value: userId, label: currentSalespersonName.value };
+  }
+});
 let request = 0,
   previousRequest = 0;
 const processingLabels: Record<string, string> = {
@@ -90,6 +114,7 @@ function search() {
 function edit(row?: ArchiveRecord) {
   editing.value = row;
   Object.assign(form, empty(), row || {});
+  form.sales_user_id = initialSalesperson.value?.value || "";
   form.previous_process_ids = [...(row?.previous_process_ids || [])];
   form.process_ids = [
     ...(row?.process_ids || (row?.process_id ? [row.process_id] : [])),
@@ -110,6 +135,7 @@ function edit(row?: ArchiveRecord) {
 }
 function changedOrganization() {
   Object.assign(form, {
+    sales_user_id: initialSalesperson.value?.value || "",
     project_stage_id: "",
     requirement_id: "",
     process_id: "",
@@ -172,8 +198,16 @@ async function save() {
     is_active: form.is_active,
     ...(editing.value ? { version_no: editing.value.version_no } : {}),
   };
-  if (props.kind === "customers")
+  if (props.kind === "customers") {
     data.reconciliation_mode_code = form.reconciliation_mode_code;
+    if (
+      canAssign.value &&
+      form.sales_user_id &&
+      form.sales_user_id !== initialSalesperson.value?.value
+    ) {
+      data.sales_user_id = form.sales_user_id;
+    }
+  }
   if (props.kind === "requirements")
     data.pricing_description = form.pricing_description || null;
   if (props.kind === "processes")
@@ -251,6 +285,17 @@ onMounted(load);
           label="编号"
           min-width="140"
         /><el-table-column prop="record_name" label="名称" min-width="170" />
+        <el-table-column
+          v-if="kind === 'customers'"
+          label="归属业务员"
+          min-width="140"
+        >
+          <template #default="{ row }">
+            {{
+              row.sales_user_id ? row.sales_user_name || "账号不可用" : "未分配"
+            }}
+          </template>
+        </el-table-column>
         <el-table-column
           v-if="kind === 'processes'"
           label="加工类型"
@@ -343,6 +388,23 @@ onMounted(load);
             :maxlength="128"
             :placeholder="kind === 'customers' ? '业务简称或代号' : '名称'"
         /></el-form-item>
+        <el-form-item v-if="kind === 'customers'" label="归属业务员">
+          <RemoteSelect
+            v-if="canAssign"
+            v-model="form.sales_user_id"
+            :context-key="form.org_id"
+            :disabled="!form.org_id"
+            :clearable="!editing?.sales_user_id"
+            :initial-option="initialSalesperson"
+            :load-options="(keyword) => customerSalespeople(form.org_id, keyword)"
+            :placeholder="editing ? '请选择业务员' : currentSalespersonName"
+          />
+          <span v-else>
+            {{
+              editing ? initialSalesperson?.label || "未分配" : currentSalespersonName
+            }}
+          </span>
+        </el-form-item>
         <el-form-item v-if="kind === 'customers'" label="对账参考"
           ><el-select v-model="form.reconciliation_mode_code"
             ><el-option value="by_item" label="按货品" /><el-option

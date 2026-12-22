@@ -57,7 +57,7 @@ def test_reviewer_changes_primary_and_tier_prices_without_engineering_permission
     reviewer = NS(**{**vars(store.reviewer), "permissions": ["mes:quotation:list", "mes:quotation:approve"]})
     approved = run(service.approve(quote["id"], body(quote), reviewer))
     row = approved["lines"][0]
-    assert approved["status_code"] == "final_review" and approved["version_no"] == quote["version_no"] + 1
+    assert approved["status_code"] == "sales_adjustment" and approved["version_no"] == quote["version_no"] + 1
     assert row["unit_price"] == "15.00" and row["lead_days"] == 18
     assert [t["unit_price"] for t in row["quantity_tiers"]] == ["13.00", "13.00"]
     full = run(service.detail(quote["id"], store.user))["lines"][0]

@@ -27,6 +27,7 @@ export type ExchangeRateReference = {
   reference: string;
 };
 export type QuoteLine = {
+  additional_item?: QuotationAdditionalItem;
   historical_route_line_id?: string;
   historical_route?: {
     quotation_line_id: string;
@@ -74,8 +75,27 @@ export type QuoteLine = {
     calculation_note?: string;
   }[];
 };
+export type QuotationAdditionalItem = {
+  line_id?: string;
+  item_code: string;
+  item_name_snapshot?: string;
+  amount: number | null;
+};
+export type QuotationAdjustments = {
+  additional_items: QuotationAdditionalItem[];
+  discount: {
+    quantity: number | null;
+    unit_price: number | null;
+    amount?: string;
+  } | null;
+};
+export type AdditionalItemOption = {
+  item_code: string;
+  item_name: string;
+};
 export type Quote = {
   can_approve?: boolean;
+  can_submit_final_review?: boolean;
   created_at?: string;
   updated_at?: string;
   id?: string;
@@ -93,6 +113,8 @@ export type Quote = {
   note: string;
   return_reason?: string;
   lines: QuoteLine[];
+  adjustments?: QuotationAdjustments;
+  additional_item_options?: AdditionalItemOption[];
   events?: {
     id: string;
     action_key: string;
@@ -151,10 +173,29 @@ async function responseError(cause: {
   );
 }
 export function normalize(quote: Quote): Quote {
+  const adjustments = quote.adjustments;
+  const items = (adjustments?.additional_items || []).map((item) => ({
+    ...item,
+    amount: item.amount == null ? null : Number(item.amount),
+  }));
+  const itemsByLine = new Map(items.filter((item) => item.line_id).map((item) => [item.line_id, item]));
   return {
     ...quote,
+    ...(adjustments && {
+      adjustments: {
+        additional_items: items,
+        discount: adjustments.discount && {
+          ...adjustments.discount,
+          quantity: Number(adjustments.discount.quantity),
+          unit_price: Number(adjustments.discount.unit_price),
+        },
+      },
+    }),
     lines: quote.lines.map((line) => ({
       ...line,
+      ...(adjustments && {
+        additional_item: { item_code: "", amount: null, ...itemsByLine.get(line.id) },
+      }),
       quantity: Number(line.quantity),
       weight_kg: line.weight_kg == null ? null : Number(line.weight_kg),
       unit_price: line.unit_price == null ? null : Number(line.unit_price),
@@ -231,10 +272,16 @@ export const newLine = (): QuoteLine => ({
   files: [],
 });
 
-export async function download(path: string, name: string) {
+export type QuotationExportContact = {
+  contact_name: string;
+  contact_phone: string;
+};
+
+export async function download(path: string, name: string, contact?: QuotationExportContact) {
   const identity = getToken()?.userId;
   const blob = await http
-    .request<Blob>("get", path, {
+    .request<Blob>(contact ? "post" : "get", path, {
+      data: contact,
       responseType: "blob",
       timeout: 120000,
     })

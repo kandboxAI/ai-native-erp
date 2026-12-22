@@ -35,12 +35,27 @@ class MesSalesOrderLine(QuotationFields, table=True):
         Index("idx_mes_sales_order_line_quotation_line_id", "quotation_line_id"),
         CheckConstraint("quantity > 0 AND unit_price >= 0 AND original_unit_price_snapshot >= 0", name="valid_values"),
         CheckConstraint("discount_rate IS NULL OR (discount_rate > 0 AND discount_rate <= 1)", name="valid_discount_rate"),
+        CheckConstraint(
+            "(quotation_additional_item_id IS NULL AND additional_item_code_snapshot IS NULL "
+            "AND additional_item_name_snapshot IS NULL AND additional_item_amount_snapshot IS NULL) OR "
+            "(quotation_additional_item_id IS NOT NULL AND additional_item_code_snapshot IS NOT NULL "
+            "AND additional_item_name_snapshot IS NOT NULL AND additional_item_amount_snapshot IS NOT NULL "
+            "AND additional_item_amount_snapshot >= 0)", name="valid_additional_item",
+        ),
         {"comment": "客户订单成交货品；一行代表本次选中的一个报价货品及数量档，保留成交时快照。"},
     )
     order_id: UUID = Field(foreign_key="mes_sales_order.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属客户订单"})
     sequence_no: int = Field(sa_column_kwargs={"comment": "订单内显示顺序，从 1 开始"})
     quotation_line_id: UUID = Field(foreign_key="mes_quotation_line.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "采用的已审核报价货品；通过其所属询价追溯修订"})
     quotation_tier_id: UUID | None = Field(default=None, foreign_key="mes_quotation_price_tier.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "采用的额外数量档；为空表示主数量及主单价"})
+    quotation_additional_item_id: UUID | None = Field(default=None, foreign_key="mes_quotation_additional_item.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "来源询价货品的增加项目；无项目或历史未带入时为空"})
+    additional_item_code_snapshot: str | None = Field(default=None, max_length=64,
+        sa_column_kwargs={"comment": "增加项目类型；字典 mes_quotation_additional_item；快照：接单时的项目编码"})
+    additional_item_name_snapshot: str | None = Field(default=None, max_length=128,
+        sa_column_kwargs={"comment": "增加项目名称；快照：接单时来源项目的名称"})
+    additional_item_amount_snapshot: Decimal | None = Field(default=None, sa_type=Numeric(18, 2),
+        sa_column_kwargs={"comment": "增加项目金额；快照：接单时来源货品的项目金额；按行计一次，币种同订单"})
     quote_no_snapshot: str = Field(max_length=64, sa_column_kwargs={"comment": "接单时来源报价单号"})
     quotation_revision_snapshot: int = Field(sa_column_kwargs={"comment": "接单时来源报价修订号"})
     drawing_no_snapshot: str = Field(max_length=64, sa_column_kwargs={"comment": "成交时客户图号"})
@@ -58,6 +73,20 @@ class MesSalesOrderLine(QuotationFields, table=True):
     discount_rate: Decimal | None = Field(default=None, sa_type=Numeric(5, 4), sa_column_kwargs={"comment": "成交折扣倍率；1为不打折，0.7为七折；空表示手动成交价或历史未记录档位，以原价和成交价为准"})
     due_date: date = Field(sa_column_kwargs={"comment": "客户订单承诺交付日期；不直接等同报价交期天数"})
     adjustment_reason: str = Field(default="", max_length=1000, sa_column_kwargs={"comment": "数量或成交价调整原因；不进入 AI"})
+
+
+class MesSalesOrderDiscount(QuotationFields, table=True):
+    __tablename__ = "mes_sales_order_discount"
+    __table_args__ = (
+        Index("uk_mes_sales_order_discount_order_id_quotation_id", "order_id", "quotation_id", unique=True),
+        CheckConstraint("amount > 0 AND amount <= quotation_discount_amount_snapshot", name="valid_amount"),
+        {"comment": "客户订单询价折扣：一行代表客户订单从一份审核通过的询价修订带入的实际折扣。"},
+    )
+    order_id: UUID = Field(foreign_key="mes_sales_order.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属客户订单"})
+    quotation_id: UUID = Field(foreign_key="mes_quotation.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "来源询价修订"})
+    amount: Decimal = Field(sa_type=Numeric(18, 2), sa_column_kwargs={"comment": "实际带入的询价折扣金额；币种同订单"})
+    quotation_discount_amount_snapshot: Decimal = Field(sa_type=Numeric(18, 2),
+        sa_column_kwargs={"comment": "询价折扣上限；快照：接单时来源询价修订的整单折扣金额；币种同订单"})
 
 
 class MesSalesProduction(QuotationFields, table=True):

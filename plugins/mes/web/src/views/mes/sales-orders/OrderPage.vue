@@ -15,6 +15,9 @@ import {
   applyDiscount,
   discountPrice,
   discountLabel,
+  amountCents,
+  formatAmount,
+  lineAmountCents,
 } from "./pricing";
 import { getMesProductOptions } from "@plugins/mes/web/src/api/mes";
 import {
@@ -70,6 +73,54 @@ type Choice = {
 };
 const choices = ref<Record<string, Choice>>({});
 const selected = computed(() => Object.values(choices.value));
+const quotationDiscountInputs = ref<Record<string, string>>({});
+const quotationDiscounts = computed(() => {
+  const groups = new Map<string, { source: OrderSource; count: number }>();
+  for (const { source } of selected.value) {
+    if ((amountCents(source.quotation_discount_amount ?? "0") ?? 0n) <= 0n) continue;
+    const entry = groups.get(source.quotation_id);
+    if (entry) entry.count++;
+    else groups.set(source.quotation_id, { source, count: 1 });
+  }
+  return Array.from(groups.values(), ({ source, count }) => {
+    const id = source.quotation_id;
+    const maxAmount = source.quotation_discount_amount;
+    const isPartial = count < source.quotation_line_count;
+    const amount = quotationDiscountInputs.value[id] ?? (isPartial ? "" : maxAmount);
+    const cents = amountCents(amount);
+    const isValid = cents !== null && cents <= (amountCents(maxAmount) ?? 0n);
+    return { id, source, count, maxAmount, isPartial, amount, cents, isValid };
+  });
+});
+const amountSummary = computed(() => {
+  let goods = 0n;
+  let additional = 0n;
+  let discount = 0n;
+  for (const row of selected.value) {
+    goods += lineAmountCents(row.quantity, row.unit_price);
+    additional += amountCents(row.source.additional_item?.amount ?? "0") ?? 0n;
+  }
+  for (const row of quotationDiscounts.value) {
+    if (row.isValid) discount += row.cents ?? 0n;
+  }
+  const total = goods + additional - discount;
+  return { goods, additional, discount, total };
+});
+const orderAdditionalItems = computed(() => {
+  const items = new Map<string, { name: string; cents: bigint }>();
+  for (const line of order.value?.lines ?? []) {
+    const name = line.additional_item_name_snapshot;
+    const cents = amountCents(line.additional_item_amount_snapshot ?? "");
+    if (!name || cents === null) continue;
+    const key = `${line.additional_item_code_snapshot}:${name}`;
+    const item = items.get(key);
+    if (item) item.cents += cents;
+    else items.set(key, { name, cents });
+  }
+  return Array.from(items, ([key, { name, cents }]) => ({
+    key, name, amount: formatAmount(cents),
+  }));
+});
 const pageSelectedCount = computed(
   () => sources.value.filter((source) => !!choices.value[source.id]).length,
 );
@@ -232,6 +283,7 @@ async function changeCustomer(id?: string) {
       );
     if (token !== generation) return;
     choices.value = {};
+    quotationDiscountInputs.value = {};
     sourceCustomer.value = customer;
     requestKey.value = crypto.randomUUID();
     sourcePage.value = 1;
@@ -248,6 +300,7 @@ async function load() {
   releaseOpen.value = false;
   editOpen.value = false;
   choices.value = {};
+  quotationDiscountInputs.value = {};
   error.value = "";
   if (isNew.value) {
     requestKey.value = crypto.randomUUID();
@@ -310,6 +363,10 @@ onBeforeUnmount(() => {
 });
 function choose(source: OrderSource, value: boolean) {
   if (!value) {
+    if (!choices.value[source.id]) return;
+    const count = selected.value.filter((row) => row.source.quotation_id === source.quotation_id).length;
+    if (count === 1 || count === source.quotation_line_count)
+      delete quotationDiscountInputs.value[source.quotation_id];
     delete choices.value[source.id];
     return;
   }
@@ -338,6 +395,9 @@ function choose(source: OrderSource, value: boolean) {
     adjustment_reason: "",
     is_price_confirmed: false,
   };
+  const count = selected.value.filter((row) => row.source.quotation_id === source.quotation_id).length;
+  if (count === source.quotation_line_count)
+    delete quotationDiscountInputs.value[source.quotation_id];
 }
 function choosePage(value: boolean) {
   if (!value) {
@@ -407,16 +467,21 @@ async function confirmOrder() {
     )
   )
     throw Error("成交单价不能低于所选报价的七折");
-  await ElMessageBox.confirm(
-    `确认 ${selected.value.length} 项货品的成交数量、价格及交付日期？`,
-    "确认客户订单",
-    { type: "warning" },
-  );
-  if (token !== generation) return;
-  const result = await orderRequest<CustomerOrder>("", "post", {
+  const invalidDiscount = quotationDiscounts.value.find((row) => !row.isValid);
+  if (invalidDiscount) {
+    const quote = `${invalidDiscount.source.quote_no} · R${invalidDiscount.source.revision}`;
+    if (!invalidDiscount.amount && invalidDiscount.isPartial)
+      throw Error(`${quote}：请确认是否带入全部折扣，或填写本次折扣金额`);
+    throw Error(`${quote}：请填写 0 至 ${invalidDiscount.maxAmount} 的折扣金额，最多保留两位小数`);
+  }
+  const payload = {
     idempotency_key: requestKey.value,
     customer_po_no: customerPo.value,
     note: note.value,
+    quotation_discounts: quotationDiscounts.value.map((row) => ({
+      quotation_id: row.id,
+      amount: formatAmount(row.cents ?? 0n),
+    })),
     lines: selected.value.map((row) => ({
       quotation_line_id: row.source.id,
       quotation_version_no: row.source.quotation_version_no,
@@ -429,7 +494,14 @@ async function confirmOrder() {
       is_price_confirmed: row.is_price_confirmed,
       adjustment_reason: row.adjustment_reason,
     })),
-  });
+  };
+  await ElMessageBox.confirm(
+    `确认 ${payload.lines.length} 项货品的成交数量、价格及交付日期？订单金额 ${formatAmount(amountSummary.value.total)} ${selected.value[0].source.currency}。`,
+    "确认客户订单",
+    { type: "warning" },
+  );
+  if (token !== generation) return;
+  const result = await orderRequest<CustomerOrder>("", "post", payload);
   if (token !== generation) return;
   ElMessage.success(
     result.status_code === "confirmed" ? "客户订单已确认，待审核" : "已打开客户订单",
@@ -725,6 +797,14 @@ async function back() {
               >{{ row.quantity }} {{ row.unit_name }} / {{ row.unit_price }}
               {{ row.currency }}</template
             ></el-table-column
+          ><el-table-column label="增加项目 / 金额" min-width="180">
+            <template #default="{ row }">
+              <span v-if="row.additional_item">
+                {{ row.additional_item.item_name_snapshot }} · {{ row.additional_item.amount }} {{ row.currency }}
+              </span>
+              <span v-else>—</span>
+            </template>
+          </el-table-column
           ></el-table
         >
         <ListPagination
@@ -759,6 +839,14 @@ async function back() {
               <div v-if="row.source.heat_treatment">热处理：{{ row.source.heat_treatment }}</div>
               <div v-if="row.source.surface_treatment">表面处理：{{ row.source.surface_treatment }}</div>
               <div v-if="row.source.product_note">货品备注：{{ row.source.product_note }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="增加项目 / 金额" min-width="180">
+            <template #default="{ row }">
+              <span v-if="row.source.additional_item">
+                {{ row.source.additional_item.item_name_snapshot }} · {{ row.source.additional_item.amount }} {{ row.source.currency }}
+              </span>
+              <span v-else>—</span>
             </template>
           </el-table-column>
           <el-table-column label="报价数量 / 单价" min-width="245"
@@ -842,18 +930,58 @@ async function back() {
           >
           <el-table-column label="操作" width="80" fixed="right"
             ><template #default="{ row }"
-              ><el-button link type="danger" @click="choose(row.source, false)"
+              ><el-button link type="danger" :disabled="busy" @click="choose(row.source, false)"
                 >移除</el-button
               ></template
             ></el-table-column
           >
         </el-table>
+        <div v-if="quotationDiscounts.length" class="sales-order-quotation-discounts">
+          <h4>询价折扣</h4>
+          <div v-for="row in quotationDiscounts" :key="row.id" class="sales-order-discount-row">
+            <div>
+              <strong>{{ row.source.quote_no }} · R{{ row.source.revision }}</strong>
+              <span>　询价总折扣 {{ row.maxAmount }} {{ row.source.currency }}</span>
+              <p v-if="row.isPartial" class="sales-order-discount-warning">
+                已选 {{ row.count }} / {{ row.source.quotation_line_count }} 项货品，是否带入全部折扣？
+              </p>
+              <p v-if="row.amount && !row.isValid" class="sales-order-unit-error" role="alert">
+                折扣须为 0 至 {{ row.maxAmount }}，最多保留两位小数。
+              </p>
+            </div>
+            <div class="sales-order-discount-controls">
+              <el-input
+                :model-value="row.amount"
+                :aria-label="`${row.source.quote_no} · R${row.source.revision} 本次折扣金额`"
+                placeholder="本次折扣金额"
+                inputmode="decimal"
+                maxlength="19"
+                :disabled="busy"
+                @update:model-value="quotationDiscountInputs[row.id] = $event"
+              />
+              <template v-if="row.isPartial">
+                <el-button :disabled="busy" @click="quotationDiscountInputs[row.id] = row.maxAmount">带入全部折扣</el-button>
+                <el-button :disabled="busy" @click="quotationDiscountInputs[row.id] = '0.00'">不带入</el-button>
+              </template>
+            </div>
+          </div>
+        </div>
+        <el-descriptions v-if="selected.length" :column="2" border class="sales-order-amount-summary">
+          <el-descriptions-item label="货品金额">{{ formatAmount(amountSummary.goods) }} {{ selected[0].source.currency }}</el-descriptions-item>
+          <el-descriptions-item label="项目金额">{{ formatAmount(amountSummary.additional) }} {{ selected[0].source.currency }}</el-descriptions-item>
+          <el-descriptions-item label="询价折扣">{{ formatAmount(amountSummary.discount) }} {{ selected[0].source.currency }}</el-descriptions-item>
+          <el-descriptions-item label="订单金额">
+            <strong v-if="quotationDiscounts.every((row) => row.isValid)">{{ formatAmount(amountSummary.total) }} {{ selected[0].source.currency }}</strong>
+            <span v-else>待确认折扣</span>
+          </el-descriptions-item>
+        </el-descriptions>
         <footer class="erp-form-actions">
           <div class="erp-form-actions__primary">
-            <el-button @click="back">取消</el-button
+            <el-button :disabled="busy" @click="back">取消</el-button
             ><el-button
               type="primary"
               :disabled="!selected.length"
+              :loading="busy"
               @click="run(confirmOrder)"
               >确认客户订单</el-button
             >
@@ -896,6 +1024,23 @@ async function back() {
             >{{ order.remaining_count }} 项</el-descriptions-item
           ></el-descriptions
         >
+        <el-descriptions :column="3" border class="sales-order-amount-summary">
+          <el-descriptions-item label="货品金额">{{ order.goods_amount }} {{ order.currency }}</el-descriptions-item>
+          <el-descriptions-item label="项目金额">
+            <div v-for="item in orderAdditionalItems" :key="item.key">
+              {{ item.name }} · {{ item.amount }} {{ order.currency }}
+            </div>
+            <div v-if="orderAdditionalItems.length !== 1">
+              <span v-if="orderAdditionalItems.length > 1">合计 · </span>{{ order.additional_amount }} {{ order.currency }}
+            </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="询价折扣">{{ order.discount_amount }} {{ order.currency }}</el-descriptions-item>
+          <el-descriptions-item v-if="order.quotation_discounts?.length" label="折扣来源" :span="3">
+            <div v-for="row in order.quotation_discounts" :key="row.quotation_id">
+              {{ row.quote_no }} · R{{ row.revision }}　{{ row.amount }} / {{ row.max_amount }} {{ order.currency }}
+            </div>
+          </el-descriptions-item>
+        </el-descriptions>
         <el-table :data="order.lines" border
           ><el-table-column
             prop="drawing_no_snapshot"
@@ -906,6 +1051,14 @@ async function back() {
                 row.quotation_revision_snapshot
               }}</template
             ></el-table-column
+          ><el-table-column label="增加项目 / 金额" min-width="180">
+            <template #default="{ row }">
+              <span v-if="row.additional_item_name_snapshot">
+                {{ row.additional_item_name_snapshot }} · {{ row.additional_item_amount_snapshot }} {{ order.currency }}
+              </span>
+              <span v-else>—</span>
+            </template>
+          </el-table-column
           >
           <el-table-column prop="material_snapshot" label="货品材料" min-width="140" />
           <el-table-column prop="heat_treatment_snapshot" label="热处理" min-width="140" />
@@ -1295,6 +1448,43 @@ async function back() {
   margin-top: 6px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+.sales-order-quotation-discounts,
+.sales-order-amount-summary,
+.sales-order-amount-summary + .el-table {
+  margin-top: 20px;
+}
+
+.sales-order-quotation-discounts h4 {
+  margin: 0 0 8px;
+}
+
+.sales-order-discount-row,
+.sales-order-discount-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.sales-order-discount-row {
+  justify-content: space-between;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.sales-order-discount-controls .el-input {
+  width: 184px;
+}
+
+.sales-order-discount-controls .el-button + .el-button {
+  margin-left: 0;
+}
+
+.sales-order-discount-warning {
+  margin: 4px 0 0;
+  color: var(--el-text-color-regular);
 }
 
 .sales-order-unit-error {

@@ -26,16 +26,24 @@ class SalesOrderLineBody(StrictBody):
     adjustment_reason: str = Field(default="", max_length=1000)
 
 
+class SalesOrderDiscountBody(StrictBody):
+    quotation_id: UUID
+    amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2, allow_inf_nan=False)
+
+
 class SalesOrderBody(StrictBody):
     customer_po_no: str = Field(default="", max_length=64)
     note: str = Field(default="", max_length=1000)
     idempotency_key: str = Field(min_length=16, max_length=128)
     lines: list[SalesOrderLineBody] = Field(min_length=1, max_length=500)
+    quotation_discounts: list[SalesOrderDiscountBody] | None = Field(default=None, max_length=500)
 
     @model_validator(mode="after")
     def unique_lines(self):
         if len({row.quotation_line_id for row in self.lines}) != len(self.lines):
             raise ValueError("同一货品请选择一个数量档，不能重复下单")
+        if self.quotation_discounts and len({row.quotation_id for row in self.quotation_discounts}) != len(self.quotation_discounts):
+            raise ValueError("每张来源询价只能提交一笔折扣")
         return self
 
 
