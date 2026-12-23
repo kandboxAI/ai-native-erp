@@ -1,10 +1,14 @@
 """MES 自有字典及底座模块字典扩展；不依赖行业组合。"""
 
 CALENDAR_PERIOD_DEFINITION = ("mes_calendar_period_type", "制造资源日历时段类型", [("work", "工作"), ("lunch", "午休")])
+QUOTATION_ADDITIONAL_ITEM_DICT = "mes_quotation_additional_item"
 
 DICTIONARIES = [{'dict_code': 'mes_quotation_status', 'dict_name': '销售询价报价状态', 'scope': 'global',
   'items': [('draft', '业务录入'), ('pending', '待工程报价'), ('pricing', '工程报价中'),
-            ('review', '待初审'), ('final_review', '待复审'), ('quoted', '审核通过'), ('voided', '已作废')]},
+            ('review', '待初审'), ('sales_adjustment', '待业务补充报价'), ('final_review', '待复审'),
+            ('quoted', '审核通过'), ('voided', '已作废')]},
+ {'dict_code': QUOTATION_ADDITIONAL_ITEM_DICT, 'dict_name': '询价增加项目', 'scope': 'tenant',
+  'items': [('freight', '运费')]},
  {'dict_code': 'mes_priority',
   'dict_name': '生产优先级',
   'scope': 'global',

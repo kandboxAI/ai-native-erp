@@ -5,8 +5,10 @@ import QuotationImports from "./QuotationImports.vue";
 import CncAdoptionPanel from "./CncAdoptionPanel.vue";
 import QuantityTiers from "./QuantityTiers.vue";
 import HistoricalPrices from "./HistoricalPrices.vue";
+import QuotationAdjustments from "./QuotationAdjustments.vue";
 import {
   approvalBody,
+  finalReviewSubmission,
   hasApprovalPriceChanges,
   originalLine,
 } from "./approval";
@@ -45,6 +47,7 @@ import {
   type QuoteLine,
   type QuoteFile,
   type CncProgress,
+  type QuotationExportContact,
 } from "./api";
 
 const route = useRoute(),
@@ -71,6 +74,12 @@ const page = ref(1),
   pageSize = ref(20),
   total = ref(0),
   selected = ref<QuoteLine[]>([]);
+const batchAdditionalItem = ref<{
+  visible: boolean;
+  scope: "all" | "filtered";
+  itemCode: string;
+  amount: number | null;
+}>({ visible: false, scope: "all", itemCode: "", amount: null });
 const mode = ref("view");
 const progressMessage = ref("");
 const detailTable = ref<TableInstance>();
@@ -139,6 +148,7 @@ const labels: Record<string, string> = {
   pending: "待工程报价",
   pricing: "工程报价中",
   review: "待初审",
+  sales_adjustment: "待业务补充报价",
   final_review: "待复审",
   quoted: "审核通过",
   voided: "已作废",
@@ -149,6 +159,7 @@ const statusTypes: Record<string, "info" | "warning" | "primary" | "success"> =
     pending: "warning",
     pricing: "primary",
     review: "info",
+    sales_adjustment: "warning",
     final_review: "warning",
     quoted: "success",
   };
@@ -162,8 +173,10 @@ const actionLabels: Record<string, string> = {
   reject: "退回工程",
   approve: "初审通过",
   approval_price: "初审改价",
+  submit_final_review: "业务补充并提交复审",
   final_approve: "复审通过",
   final_reject: "复审退回初审",
+  final_return_to_sales: "复审退回业务补充",
   delete: "删除询价草稿",
   void: "作废询价",
   revise: "新建修订",
@@ -193,6 +206,43 @@ const finalReview = computed(
     draft.value?.status_code === "final_review" &&
     draft.value?.can_approve && hasPerms("mes:quotation:final_approve"),
 );
+const salesAdjustment = computed(
+  () =>
+    mode.value === "sales_adjustment" &&
+    draft.value?.status_code === "sales_adjustment" &&
+    draft.value?.can_submit_final_review && hasPerms("mes:quotation:manage"),
+);
+const additionalItemOptions = computed(() => draft.value?.additional_item_options || []);
+const legacyAdditionalItems = computed(() =>
+  (draft.value?.adjustments?.additional_items || []).filter((item) => !item.line_id),
+);
+const batchAdditionalItemLines = computed(() =>
+  batchAdditionalItem.value.scope === "filtered" ? filteredLines.value : draft.value?.lines || [],
+);
+const canApplyBatchAdditionalItem = computed(() => {
+  const { itemCode, amount } = batchAdditionalItem.value;
+  return !!salesAdjustment.value && !!batchAdditionalItemLines.value.length && !busy.value &&
+    additionalItemOptions.value.some((option) => option.item_code === itemCode) &&
+    amount != null && Number.isFinite(amount) && amount >= 0;
+});
+function openBatchAdditionalItem() {
+  batchAdditionalItem.value = {
+    visible: true,
+    scope: lineKeyword.value.trim() ? "filtered" : "all",
+    itemCode: "",
+    amount: null,
+  };
+}
+function applyBatchAdditionalItem() {
+  if (!canApplyBatchAdditionalItem.value) return;
+  const { itemCode, amount } = batchAdditionalItem.value;
+  const lines = batchAdditionalItemLines.value;
+  for (const line of lines) {
+    line.additional_item = { item_code: itemCode, amount };
+  }
+  batchAdditionalItem.value.visible = false;
+  ElMessage.success(`已为 ${lines.length} 项货品赋值`);
+}
 const canCnc = computed(
   () =>
     price.value &&
@@ -249,6 +299,7 @@ async function loadPage() {
   reviewOriginal.value = undefined;
   priceAdjustmentReason.value = "";
   selected.value = [];
+  batchAdditionalItem.value.visible = false;
   try {
     if (route.query.new === "1") {
       if (!hasPerms("mes:quotation:manage")) throw Error("缺少业务录入权限");
@@ -395,7 +446,7 @@ function canVoid(row: Quote) {
   return (
     !!row.id &&
     hasPerms("mes:quotation:manage") &&
-    ["pending", "pricing", "review", "final_review", "quoted"].includes(row.status_code) &&
+    ["pending", "pricing", "review", "sales_adjustment", "final_review", "quoted"].includes(row.status_code) &&
     (row.customer_order_count ?? 0) === 0
   );
 }
@@ -473,15 +524,27 @@ async function action(key: string) {
   if (key === "finish") validateEngineering(draft.value!);
   if (key === "approve") validateApproval(draft.value!);
   let note = "";
-  if (["return", "reject", "final_reject"].includes(key)) {
-    const result = await ElMessageBox.prompt("请填写具体退回原因", "退回", {
-      inputValidator: (value) => !!value?.trim() || "请填写原因",
+  const returnTitle = {
+    return: "退回业务",
+    reject: "退回工程",
+    final_reject: "退回初审",
+    final_return_to_sales: "退回业务补充",
+  }[key];
+  if (returnTitle) {
+    const prompt = key === "final_return_to_sales"
+      ? "请说明需要调整的增加项目或折扣"
+      : "请填写具体退回原因";
+    const result = await ElMessageBox.prompt(prompt, returnTitle, {
+      inputValidator: (value) => {
+        const length = value?.trim().length ?? 0;
+        return (length >= 1 && length <= 1000) || "请填写退回原因（1–1000 字）";
+      },
     });
     note = result.value.trim();
   } else {
     const confirmation = {
       finish: "提交本版报价，进入初审？",
-      approve: "确认本版材料、价格及交期无误，提交复审？",
+      approve: "确认本版材料、价格及交期无误，交回业务发起人补充报价？",
       final_approve: "确认复审通过？通过后本版报价可用于生成客户订单。",
     }[key];
     if (confirmation)
@@ -517,13 +580,31 @@ async function action(key: string) {
     {
       submit: "已提交工程报价",
       finish: "已提交报价初审",
-      approve: "初审通过，待复审",
+      approve: "初审通过，待业务补充报价",
       final_approve: "复审通过",
       final_reject: "已退回初审",
+      final_return_to_sales: "已退回业务补充",
       return: "已退回业务补充",
       reject: "已退回工程",
     }[key] || "操作成功",
   );
+}
+async function submitFinalReview() {
+  const quote = draft.value;
+  if (!quote?.id || !salesAdjustment.value) return;
+  const token = generation;
+  const body = finalReviewSubmission(quote);
+  const confirmation = body.additional_items.length || legacyAdditionalItems.value.length || body.discount
+    ? "确认增加项目和折扣无误，提交复审？"
+    : "本单没有增加项目或折扣，仍要提交复审吗？";
+  await ElMessageBox.confirm(confirmation, "提交复审", { type: "warning" });
+  if (!active || token !== generation || draft.value?.id !== quote.id) return;
+  const result = await request<Quote>(`/${quote.id}/submit-final-review`, "post", body);
+  notifyTodosChanged();
+  if (!active || token !== generation || draft.value?.id !== quote.id) return;
+  draft.value = normalize(result);
+  mode.value = "view";
+  ElMessage.success("已提交报价复审");
 }
 async function revise() {
   await ElMessageBox.confirm("保留原版，创建新的业务录入修订？", "新建修订");
@@ -575,11 +656,28 @@ async function analyze() {
     actionMessage(`已创建 ${success} 项核价任务`, "success");
   }
 }
-async function exportQuote(zip = false) {
+const exportForm = ref<{ quoteId: string; filename: string; zip: boolean; contact: QuotationExportContact }>();
+async function prepareExport(zip = false) {
+  const quote = draft.value;
+  if (!quote?.id) return;
+  const contact = await request<QuotationExportContact>(`/${quote.id}/export-contact`);
+  if (!active || draft.value?.id !== quote.id) return;
+  exportForm.value = {
+    quoteId: quote.id,
+    filename: `${quote.quote_no}_R${quote.revision}.${zip ? "zip" : "xlsx"}`,
+    zip,
+    contact,
+  };
+}
+async function exportQuote() {
+  const form = exportForm.value;
+  if (!form || draft.value?.id !== form.quoteId) return;
   await download(
-    `/api/mes/quotations/${draft.value!.id}/export?with_drawings=${zip}`,
-    `${draft.value!.quote_no}_R${draft.value!.revision}.${zip ? "zip" : "xlsx"}`,
+    `/api/mes/quotations/${form.quoteId}/export?with_drawings=${form.zip}`,
+    form.filename,
+    form.contact,
   );
+  exportForm.value = undefined;
 }
 </script>
 
@@ -626,6 +724,12 @@ async function exportQuote(zip = false) {
           type="primary"
           @click="draft && show(draft, 'review')"
           >初审报价</el-button
+        >
+        <el-button
+          v-if="draft?.status_code === 'sales_adjustment' && draft.can_submit_final_review && !salesAdjustment && hasPerms('mes:quotation:manage')"
+          type="primary"
+          @click="draft && show(draft, 'sales_adjustment')"
+          >补充报价</el-button
         >
         <el-button
           v-if="draft?.status_code === 'final_review' && !finalReview && draft.can_approve && hasPerms('mes:quotation:final_approve')"
@@ -751,6 +855,12 @@ async function exportQuote(zip = false) {
                 @click="show(row as Quote, 'review')"
                 >初审报价</el-button
               ><el-button
+                v-if="row.status_code === 'sales_adjustment' && row.can_submit_final_review && hasPerms('mes:quotation:manage')"
+                link
+                type="primary"
+                @click="show(row as Quote, 'sales_adjustment')"
+                >补充报价</el-button
+              ><el-button
                 v-if="row.status_code === 'final_review' && row.can_approve && hasPerms('mes:quotation:final_approve')"
                 link
                 type="primary"
@@ -868,6 +978,12 @@ async function exportQuote(zip = false) {
             @click="run(analyze)"
             >AI 报价（{{ selected.length }}）</el-button
           >
+          <el-button
+            v-if="salesAdjustment"
+            type="primary"
+            :disabled="busy || !draft.lines.length || !additionalItemOptions.length"
+            @click="openBatchAdditionalItem"
+          >批量增加项目</el-button>
         </div>
         <p v-if="business" class="quotation-muted">
           按同名图号配对，每项最多一份 PDF 和一份其他原件。自动报价支持 PDF、图片、DXF、单实体 STEP / IGES 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。需同时保留原件和配套 STEP 时，请使用「加工询价」。
@@ -876,10 +992,10 @@ async function exportQuote(zip = false) {
           工程确认采用并完善单价，提交后进入报价初审。
         </p>
         <p v-if="review" class="quotation-muted">
-          初审可调整对客单价和交期。改价须填写说明，确认后提交复审。
+          初审可调整对客单价和交期。改价须填写说明，初审通过后由业务发起人补充报价。
         </p>
         <p v-if="finalReview" class="quotation-muted">
-          请核对初审确认的材料、单价和交期。需要调整时填写原因并退回初审。
+          材料、单价或交期需要调整时退回初审。增加项目或折扣需要调整时退回业务补充。
         </p>
         <el-form
           inline
@@ -959,6 +1075,52 @@ async function exportQuote(zip = false) {
               ></template
             ></el-table-column
           >
+          <template v-if="draft.adjustments">
+            <el-table-column label="项目类型" min-width="180">
+              <template #default="{ row }">
+                <el-select
+                  v-if="salesAdjustment && row.additional_item"
+                  v-model="row.additional_item.item_code"
+                  aria-label="项目类型"
+                  placeholder="选择项目类型"
+                  :disabled="busy"
+                  :value-on-clear="''"
+                  clearable
+                  filterable
+                  @clear="row.additional_item.amount = null"
+                >
+                  <el-option
+                    v-if="row.additional_item.item_code && !additionalItemOptions.some((option) => option.item_code === row.additional_item.item_code)"
+                    :label="`${row.additional_item.item_name_snapshot || row.additional_item.item_code}（已停用）`"
+                    :value="row.additional_item.item_code"
+                    disabled
+                  />
+                  <el-option
+                    v-for="option in additionalItemOptions"
+                    :key="option.item_code"
+                    :label="option.item_name"
+                    :value="option.item_code"
+                  />
+                </el-select>
+                <span v-else>{{ row.additional_item?.item_name_snapshot || "—" }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column :label="`项目金额（${draft.currency}）`" min-width="175" align="right">
+              <template #default="{ row }">
+                <el-input-number
+                  v-if="salesAdjustment && row.additional_item"
+                  v-model="row.additional_item.amount"
+                  aria-label="项目金额"
+                  :disabled="busy || !row.additional_item.item_code"
+                  :min="0"
+                  :max="100000000"
+                  :precision="2"
+                  :controls="false"
+                />
+                <span v-else>{{ row.additional_item?.amount?.toFixed(2) ?? "—" }}</span>
+              </template>
+            </el-table-column>
+          </template>
           <el-table-column
             v-if="!business && hasPerms('mes:quotation:price')"
             label="历史报价参考"
@@ -1171,6 +1333,55 @@ async function exportQuote(zip = false) {
           :disabled="busy || importBusy || adoptionBusy"
           @size-change="linePage = 1"
         />
+        <p v-if="legacyAdditionalItems.length" class="quotation-muted">
+          历史整单项目
+          <template v-for="item in legacyAdditionalItems" :key="item.item_code">
+            · {{ item.item_name_snapshot || item.item_code }} {{ item.amount?.toFixed(2) }} {{ draft.currency }}
+          </template>
+        </p>
+        <el-dialog
+          v-if="salesAdjustment"
+          v-model="batchAdditionalItem.visible"
+          title="批量增加项目"
+          width="min(460px, 92vw)"
+        >
+          <el-form label-position="top" @submit.prevent="applyBatchAdditionalItem">
+            <el-form-item v-if="lineKeyword.trim()" label="应用范围">
+              <el-radio-group v-model="batchAdditionalItem.scope">
+                <el-radio value="filtered">查询匹配（{{ filteredLines.length }} 项）</el-radio>
+                <el-radio value="all">全部货品（{{ draft.lines.length }} 项）</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <p class="quotation-muted">将覆盖范围内各货品已有的项目类型和金额，包含所有分页。</p>
+            <el-form-item label="项目类型" required>
+              <el-select v-model="batchAdditionalItem.itemCode" placeholder="选择项目类型" filterable>
+                <el-option
+                  v-for="option in additionalItemOptions"
+                  :key="option.item_code"
+                  :label="option.item_name"
+                  :value="option.item_code"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="`项目金额（${draft.currency}）`" required>
+              <el-input-number
+                v-model="batchAdditionalItem.amount"
+                :min="0"
+                :max="100000000"
+                :precision="2"
+                :controls="false"
+              />
+            </el-form-item>
+            <div class="erp-form-actions">
+              <div class="erp-form-actions__primary">
+                <el-button @click="batchAdditionalItem.visible = false">取消</el-button>
+                <el-button type="primary" native-type="submit" :disabled="!canApplyBatchAdditionalItem">
+                  应用到 {{ batchAdditionalItemLines.length }} 项货品
+                </el-button>
+              </div>
+            </div>
+          </el-form>
+        </el-dialog>
       </section>
       <HistoricalPrices
         v-if="draft && price"
@@ -1204,6 +1415,13 @@ async function exportQuote(zip = false) {
           </el-form-item>
         </el-form>
       </section>
+      <QuotationAdjustments
+        v-if="draft.adjustments"
+        v-model="draft.adjustments"
+        :currency="draft.currency"
+        :editable="!!salesAdjustment"
+        :busy="busy"
+      />
       <section v-if="draft.events?.length" class="quotation-panel">
         <h3>操作记录</h3>
         <el-table :data="draft.events" size="small" max-height="360"
@@ -1225,10 +1443,10 @@ async function exportQuote(zip = false) {
           v-if="draft.id && hasPerms('mes:quotation:export')"
           class="erp-form-actions__secondary"
         >
-          <ActionButton intent="download" @click="run(() => exportQuote())">
+          <ActionButton intent="download" @click="run(() => prepareExport())">
             导出 Excel
           </ActionButton>
-          <ActionButton intent="download" @click="run(() => exportQuote(true))">
+          <ActionButton intent="download" @click="run(() => prepareExport(true))">
             打包图纸与报价
           </ActionButton>
         </div>
@@ -1252,10 +1470,17 @@ async function exportQuote(zip = false) {
             ><el-button type="warning" @click="run(() => action('reject'))"
               >退回工程</el-button
             ><el-button type="success" @click="run(() => action('approve'))"
-              >初审通过并提交复审</el-button
+              >初审通过</el-button
             ></template
+          ><el-button
+            v-if="salesAdjustment"
+            type="primary"
+            :loading="busy"
+            @click="run(submitFinalReview)"
+            >提交复审</el-button
           ><template v-if="finalReview">
             <el-button type="warning" @click="run(() => action('final_reject'))">退回初审</el-button>
+            <el-button type="warning" @click="run(() => action('final_return_to_sales'))">退回业务补充</el-button>
             <el-button type="success" @click="run(() => action('final_approve'))">复审通过</el-button>
           </template
           ><el-button
@@ -1267,6 +1492,28 @@ async function exportQuote(zip = false) {
           >
         </div>
       </footer>
+      <el-dialog
+        :model-value="!!exportForm"
+        :title="exportForm?.zip ? '打包图纸与报价' : '导出报价单'"
+        width="min(440px, 92vw)"
+        :close-on-click-modal="false"
+        @close="exportForm = undefined"
+      >
+        <el-form v-if="exportForm" label-position="top" :disabled="busy" @submit.prevent="run(exportQuote)">
+          <el-form-item label="业务员姓名">
+            <el-input v-model="exportForm.contact.contact_name" maxlength="128" />
+          </el-form-item>
+          <el-form-item label="业务员电话">
+            <el-input v-model="exportForm.contact.contact_phone" type="tel" maxlength="64" />
+          </el-form-item>
+          <div class="erp-form-actions">
+            <div class="erp-form-actions__primary">
+              <el-button @click="exportForm = undefined">取消</el-button>
+              <el-button type="primary" native-type="submit" :loading="busy">下载</el-button>
+            </div>
+          </div>
+        </el-form>
+      </el-dialog>
     </template>
   </main>
 </template>
@@ -1317,7 +1564,8 @@ async function exportQuote(zip = false) {
   --el-tag-text-color: #c4b5ed;
 }
 
-.quotation-panel {
+.quotation-panel,
+:deep(.quotation-adjustment-panel) {
   padding: 20px;
   margin: 16px 0;
   background: var(--el-bg-color);

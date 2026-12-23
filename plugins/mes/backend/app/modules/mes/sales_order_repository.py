@@ -4,6 +4,7 @@ from sqlalchemy.orm import aliased
 from app.auth.scope_filters import scoped_conditions
 from app.core.exceptions import AppException
 from .sales_order_models import MesSalesOrder as Order, MesSalesOrderLine as Line, MesSalesProduction as Batch, MesSalesAllocation as Allocation, MesSalesOrderEvent as Event
+from .sales_order_models import MesSalesOrderDiscount as Discount
 from .quotation_models import MesQuotation as Quote, MesQuotationLine as QuoteLine
 from .quotation_repository import has_cnc_source, same_route_requirements
 from .cnc.models import CncQuote
@@ -105,6 +106,13 @@ class SalesOrderRepository:
 
     async def lines(self, session, order):
         return (await session.execute(select(Line).where(Line.order_id == order.id, Line.org_id == order.org_id, Line.deleted_at.is_(None)).order_by(Line.sequence_no))).scalars().all()
+
+    async def discounts(self, session, order):
+        statement = (select(Discount, Quote.quote_no, Quote.revision).join(Quote, Quote.id == Discount.quotation_id)
+            .where(Discount.order_id == order.id, Discount.org_id == order.org_id,
+                Quote.org_id == order.org_id, Discount.deleted_at.is_(None))
+            .order_by(Quote.quote_no, Quote.revision))
+        return (await session.execute(statement)).all()
 
     async def allocations(self, session, order):
         return (await session.execute(select(Allocation, MesWorkOrder).join(Line, Line.id == Allocation.order_line_id)

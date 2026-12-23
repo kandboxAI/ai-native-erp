@@ -13,6 +13,7 @@ from app.core.response import success_response, paginated_response
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
 from .quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationCncBody, QuotationAdoptBody, QuotationApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
+from .quotation_schemas import QuotationExportContact, QuotationFinalReviewSubmission
 from .drawing_formats import drawing_limits_mb
 from .quotation_service import service
 from .quotation_repository import repository
@@ -22,6 +23,7 @@ from .xlsx_import import MAX_BYTES
 
 router = APIRouter(prefix="/quotations", dependencies=[Depends(require_plugin_enabled("mes"))])
 LIST = "mes:quotation:list"
+EXPORT = "mes:quotation:export"
 
 
 @router.get("/drawing-limits")
@@ -137,6 +139,12 @@ async def approve(identifier: UUID, body: QuotationApprovalBody, user=Depends(re
     return success_response(await service.approve(identifier, body, user))
 
 
+@router.post("/{identifier}/submit-final-review")
+async def submit_final_review(identifier: UUID, body: QuotationFinalReviewSubmission,
+        user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
+    return success_response(await service.submit_final_review(identifier, body, user))
+
+
 @router.post("/{identifier}/lines/{line_id}/cnc")
 async def prepare_cnc(identifier: UUID, line_id: UUID, body: QuotationCncBody,
         user=Depends(require_permissions([LIST, "mes:quotation:price", "mes:quote:list", "mes:quote:manage", "mes:quote:analyze"]))):
@@ -161,12 +169,32 @@ async def adopt_batch(identifier: UUID, body: QuotationBatchAdopt,
     return success_response(await service.adopt_batch(identifier, body, user))
 
 
-@router.get("/{identifier}/export")
-async def export(identifier: UUID, with_drawings: bool = False, user=Depends(require_permissions([LIST, "mes:quotation:export"]))):
+@router.get("/{identifier}/export-contact")
+async def export_contact(identifier: UUID, response: Response, user=Depends(require_permissions([LIST, EXPORT]))):
     async with get_session_context() as session:
-        quote = await repository.get(session, identifier, user, "mes:quotation:export")
+        quote = await repository.get(session, identifier, user, EXPORT)
+        response.headers["Cache-Control"] = "no-store"
+        return success_response(await service.export_contact(session, quote, user))
+
+
+@router.get("/{identifier}/export")
+async def export(identifier: UUID, with_drawings: bool = False, user=Depends(require_permissions([LIST, EXPORT]))):
+    return await export_file(identifier, with_drawings, user)
+
+
+@router.post("/{identifier}/export")
+async def export_with_contact(identifier: UUID, body: QuotationExportContact, with_drawings: bool = False,
+                              user=Depends(require_permissions([LIST, EXPORT]))):
+    return await export_file(identifier, with_drawings, user, contact=body.model_dump())
+
+
+async def export_file(identifier, with_drawings, user, *, contact=None):
+    async with get_session_context() as session:
+        quote = await repository.get(session, identifier, user, EXPORT)
         data = await service.data(session, quote, user)
-        content = workbook(data)
+        if contact is None:
+            contact = await service.export_contact(session, quote, user)
+        content = workbook(data, **contact)
         name = f"{quote.quote_no}_R{quote.revision}"
         media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         suffix = ".xlsx"
@@ -184,4 +212,5 @@ async def export(identifier: UUID, with_drawings: bool = False, user=Depends(req
                         safe_name = Path(original.original_file_name.replace("\\", "/")).name
                         archive.writestr(f"drawings/{index}/{safe_name}", raw)
             content, media, suffix = output.getvalue(), "application/zip", ".zip"
-    return Response(content, media_type=media, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{url_quote(name+suffix)}"})
+    return Response(content, media_type=media, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{url_quote(name+suffix)}",
+                                                         "Cache-Control": "no-store"})

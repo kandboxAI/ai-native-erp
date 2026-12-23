@@ -16,6 +16,8 @@ export type ArchiveRecord = {
   is_active: boolean;
   description?: string;
   reconciliation_mode_code?: string;
+  sales_user_id?: string | null;
+  sales_user_name?: string | null;
   pricing_description?: string;
   processing_type_code?: string;
   project_stage_id?: string;
@@ -49,6 +51,7 @@ export type ArchiveOption = MesOption & {
 };
 export const archivePermission = (kind: ArchiveKind) =>
   `mes:archive:${{ customers: "customer", "project-stages": "stage", processes: "process", equipment: "equipment", requirements: "requirement" }[kind]}:manage`;
+export const customerAssignmentPermission = "mes:archive:customer:assign";
 export const getArchives = (
   kind: ArchiveKind,
   params: Record<string, unknown>,
@@ -74,6 +77,17 @@ export const archiveOrganizations = async (kind: ArchiveKind, keyword = "") => {
   >("get", `/api/mes/archives/${kind}/organizations`, { params: { keyword } });
   return result.data.map((row) => ({ value: row.id, label: row.org_name }));
 };
+export async function customerSalespeople(org_id: string, keyword = "") {
+  const result = await http.request<
+    ApiResponse<{ id: string; name: string; department_name?: string }[]>
+  >("get", "/api/mes/archives/customers/salespeople", {
+    params: { org_id, keyword },
+  });
+  return result.data.map((row) => ({
+    value: row.id,
+    label: [row.name, row.department_name].filter(Boolean).join(" · "),
+  }));
+}
 export async function archiveOptions(
   kind: ArchiveKind,
   org_id: string,

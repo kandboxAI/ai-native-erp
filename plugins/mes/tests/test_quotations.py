@@ -16,8 +16,12 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import AppException
 from app.modules.mes import quotation_service as module
 from app.modules.mes.quotation_service import service
-from app.modules.mes.quotation_models import MesQuotation, MesQuotationLine, MesQuotationFile, MesQuotationCnc, MesQuotationEvent, MesQuotationPriceTier
+from app.modules.dictionary.models import SysDict
+from app.modules.dictionary_item.models import SysDictItem
+from app.modules.mes.dictionary_specs import DICTIONARIES, QUOTATION_ADDITIONAL_ITEM_DICT
+from app.modules.mes.quotation_models import MesQuotation, MesQuotationLine, MesQuotationFile, MesQuotationCnc, MesQuotationEvent, MesQuotationPriceTier, MesQuotationAdditionalItem
 from app.modules.mes.quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationAdoptBody, QuotationCncBody, QuotationApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
+from app.modules.mes.quotation_schemas import QuotationFinalReviewSubmission
 from app.modules.mes.quotation_exports import workbook
 from app.modules.mes.archive_models import MesCustomer
 from app.framework.db.registry import import_all_models
@@ -43,7 +47,8 @@ def store(monkeypatch):
     def foreign_keys(connection, _):
         connection.execute("PRAGMA foreign_keys=ON")
     metadata = MetaData()
-    models = (MesCustomer, MesQuotation, MesQuotationLine, MesQuotationFile, MesQuotationCnc, MesQuotationEvent, MesQuotationPriceTier)
+    models = (MesCustomer, MesQuotation, MesQuotationLine, MesQuotationFile, MesQuotationCnc,
+              MesQuotationEvent, MesQuotationPriceTier, MesQuotationAdditionalItem, SysDict, SysDictItem)
     names = {model.__tablename__ for model in models}
     external = {fk.target_fullname.rsplit(".", 1)[0] for model in models for fk in model.__table__.foreign_keys} - names
     for name in external:
@@ -77,11 +82,19 @@ def store(monkeypatch):
     customer = MesCustomer(org_id=user.org_id, customer_no="C01", customer_name="客户代号", created_by=user.user_id)
     outside = MesCustomer(org_id=foreign_org, customer_no="C02", customer_name="其他组织", created_by=foreign_user)
     with Session(engine) as session:
-        session.add_all([customer, outside]); session.commit()
+        spec = next(spec for spec in DICTIONARIES if spec["dict_code"] == QUOTATION_ADDITIONAL_ITEM_DICT)
+        dictionary = SysDict(dict_code=spec["dict_code"], dict_name=spec["dict_name"],
+                             is_tenant_extensible=spec["scope"] == "tenant")
+        session.add_all([customer, outside, dictionary])
+        session.flush()
+        session.add_all(SysDictItem(dict_id=dictionary.id, item_code=code, item_name=name)
+                        for code, name in spec["items"])
+        session.commit()
         customer_id, outside_id = customer.id, outside.id
     class Adapter:
         def __init__(self, session): self.session = session
         async def execute(self, statement): return self.session.execute(statement)
+        async def exec(self, statement): return self.session.execute(statement)
         async def flush(self): self.session.flush()
         async def commit(self): self.session.commit()
         def add(self, row): self.session.add(row)
@@ -134,6 +147,11 @@ def final_approval(quote, user):
     return run(service.command(quote["id"], "final_approve", QuotationCommand(version_no=quote["version_no"]), user))
 
 
+def submit_final_review(quote, user, **adjustments):
+    body = QuotationFinalReviewSubmission(version_no=quote["version_no"], **adjustments)
+    return run(service.submit_final_review(quote["id"], body, user))
+
+
 def test_quotation_todos_follow_handoffs_without_notifications_or_workflow(store, monkeypatch):
     from app.modules.mes import todos
     monkeypatch.setattr(todos, "get_session_context", store.sessions)
@@ -174,7 +192,12 @@ def test_quotation_todos_follow_handoffs_without_notifications_or_workflow(store
     quote = price(NS(**{**vars(store), "user": engineer}), quote)
     quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), engineer))
     quote = run(service.approve(quote["id"], approval(quote), boss))
+    assert tasks(boss).total == tasks(store.final).total == 0
+    assert tasks(sales).items[0].description == "待业务补充报价"
+    assert "mode=sales_adjustment" in tasks(sales).items[0].path
+    quote = submit_final_review(quote, sales)
     assert tasks(boss).total == 0 and tasks(store.final).items[0].description == "待报价复审"
+    assert tasks(sales).total == 0
     assert "mode=final_review" in tasks(store.final).items[0].path
     assert tasks(engineer).total == tasks(admin).total == 0
     final_approval(quote, store.final)
@@ -324,14 +347,17 @@ def test_engineering_and_independent_approval(store):
     with pytest.raises(AppException, match="当前询价状态"):
         final_approval(quote, store.final)
     approved = run(service.approve(quote["id"], approval(quote), store.reviewer))
-    assert approved["status_code"] == "final_review"
+    assert approved["status_code"] == "sales_adjustment"
     assert approved["lines"][0]["unit_price"] == "12.80"
     assert approved["lines"][0]["lead_days"] == 14
     assert [row["action_key"] for row in approved["events"]][-1] == "approve"
     with pytest.raises(AppException, match="其他人员修改"):
         final_approval(quote, store.final)
+    with pytest.raises(AppException, match="当前询价状态"):
+        final_approval(approved, store.final)
     with pytest.raises(AppException, match="权限"):
         final_approval(approved, store.reviewer)
+    approved = submit_final_review(approved, store.user)
     for identity in (store.user, store.reviewer):
         reviewer = NS(**{**vars(store.final), "user_id": identity.user_id})
         assert not run(service.detail(quote["id"], reviewer))["can_approve"]
@@ -352,6 +378,7 @@ def test_final_review_can_return_to_first_review_and_requires_new_approval(store
     quote = price(store, submit(store))
     quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
     quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
+    quote = submit_final_review(quote, store.user)
     with pytest.raises(AppException, match="退回初审的原因"):
         run(service.command(quote["id"], "final_reject", QuotationCommand(version_no=quote["version_no"]), store.final))
     body = QuotationCommand(version_no=quote["version_no"], note="请重新核对交期")
@@ -361,9 +388,183 @@ def test_final_review_can_return_to_first_review_and_requires_new_approval(store
     with pytest.raises(AppException, match="当前询价状态"):
         final_approval(returned, store.final)
     resubmitted = run(service.approve(quote["id"], approval(returned, days=20), store.reviewer))
-    assert resubmitted["status_code"] == "final_review" and resubmitted["return_reason"] == ""
+    assert resubmitted["status_code"] == "sales_adjustment" and resubmitted["return_reason"] == ""
+    resubmitted = submit_final_review(resubmitted, store.user)
     completed = final_approval(resubmitted, store.final)
     assert completed["lines"][0]["lead_days"] == 20
+
+
+def test_only_sales_submitter_can_save_adjustments_before_final_review(store):
+    quote = price(store, submit(store))
+    quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
+    line_id = quote["lines"][0]["id"]
+    with Session(store.engine) as session:
+        first = session.get(MesQuotationLine, UUID(line_id))
+        second = MesQuotationLine(**{
+            **first.model_dump(exclude={"id"}),
+            "drawing_no": "P2", "sequence_no": 2,
+        })
+        session.add(second)
+        session.commit()
+        second_id = str(second.id)
+    quote = run(service.detail(quote["id"], store.reviewer))
+    values = dict(additional_items=[
+        dict(line_id=line_id, item_code="freight", amount="15.50"),
+        dict(line_id=second_id, item_code="freight", amount="21.00"),
+    ],
+                  discount=dict(quantity="1.50", unit_price="2.33"))
+    assert "adjustments" not in quote
+    with pytest.raises(AppException, match="当前询价状态"):
+        submit_final_review(quote, store.user, **values)
+    quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
+    detail = run(service.detail(quote["id"], store.user))
+    assert detail["can_submit_final_review"]
+    assert detail["additional_item_options"][0]["item_name"] == "运费"
+    assert not quote["can_submit_final_review"] and "additional_item_options" not in quote
+    with pytest.raises(AppException, match="原业务发起人"):
+        submit_final_review(quote, store.reviewer, **values)
+    with pytest.raises(AppException, match="权限"):
+        submit_final_review(quote, store.final, **values)
+    with pytest.raises(AppException, match="不能重复"):
+        submit_final_review(quote, store.user, additional_items=values["additional_items"] * 2)
+    with pytest.raises(AppException, match="不存在或已停用"):
+        submit_final_review(quote, store.user, additional_items=[dict(line_id=line_id, item_code="unknown", amount="5")])
+    other_quote = create(store)
+    with pytest.raises(AppException, match="本版询价的有效货品"):
+        submit_final_review(quote, store.user, additional_items=[
+            dict(line_id=other_quote["lines"][0]["id"], item_code="freight", amount="5"),
+        ])
+    assert run(service.detail(quote["id"], store.user)) == detail
+
+    submitted = submit_final_review(quote, store.user, **values)
+    assert submitted["status_code"] == "final_review" and submitted["version_no"] == quote["version_no"] + 1
+    assert submitted["events"][-1]["action_key"] == "submit_final_review"
+    assert submitted["adjustments"]["discount"] == dict(quantity="1.500", unit_price="2.33", amount="3.50")
+    assert submitted["adjustments"]["additional_items"] == [
+        dict(line_id=line_id, item_code="freight", item_name_snapshot="运费", amount="15.50"),
+        dict(line_id=second_id, item_code="freight", item_name_snapshot="运费", amount="21.00"),
+    ]
+    assert "additional_item_options" not in submitted
+    with pytest.raises(AppException, match="当前询价状态"):
+        submit_final_review(submitted, store.user, **values)
+    with pytest.raises(AppException, match="其他人员修改"):
+        submit_final_review(quote, store.user, **values)
+
+    completed = final_approval(submitted, store.final)
+    assert completed["adjustments"] == submitted["adjustments"]
+    book = load_workbook(BytesIO(workbook(completed)))
+    assert book.sheetnames == ["Quotation"]
+    sheet = book.active
+    assert [cell.value for cell in sheet[12]][1:8] == [
+        "Part Number", "Description", "Requested Material ", "Quoted Material", "Qty", "Unit Price", "Ext. Price",
+    ]
+    assert (sheet["B15"].value, sheet["F15"].value, sheet["G15"].value, sheet["H15"].value) == (
+        "Discount for first order", -1.5, 2.33, "=ROUND(-F15*G15,2)",
+    )
+    assert (sheet["B16"].value, sheet["H16"].value) == ("DAP Freight by DHL", 36.5)
+    assert sheet["A17"].value == "Total Amount (EUROPEAN DOLLAR)"
+    assert sheet["H17"].value.endswith('ROUND(SUMIF(A13:A14,">0",H13:H14)+SUM(H16:H16)-H15,2))')
+    assert sheet.print_area == "'Quotation'!$A$1:$I$58"
+
+
+def test_adjustments_are_hidden_on_return_to_initial_review_and_can_be_cleared(store):
+    quote = price(store, submit(store))
+    quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
+    quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
+    quote = submit_final_review(quote, store.user, additional_items=[
+        dict(line_id=quote["lines"][0]["id"], item_code="freight", amount="20")],
+                                discount=dict(quantity="2", unit_price="5"))
+    returned = run(service.command(quote["id"], "final_reject",
+        QuotationCommand(version_no=quote["version_no"], note="请核对"), store.final))
+    assert "adjustments" not in returned
+    approved = run(service.approve(returned["id"], approval(returned), store.reviewer))
+    assert approved["adjustments"] == quote["adjustments"]
+    submitted = submit_final_review(approved, store.user)
+    assert submitted["adjustments"] == dict(additional_items=[], discount=None)
+    assert final_approval(submitted, store.final)["status_code"] == "quoted"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_final_review_can_return_directly_to_sales_for_adjustment(store, monkeypatch, legacy):
+    from app.modules.mes import todos
+    monkeypatch.setattr(todos, "get_session_context", store.sessions)
+    quote = price(store, submit(store))
+    quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
+    quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
+    if legacy:
+        with Session(store.engine) as session:
+            row = session.get(MesQuotation, UUID(quote["id"]))
+            row.status_code = "final_review"
+            row.submitted_by = row.initial_approved_by = None
+            session.add(MesQuotationAdditionalItem(quotation_id=row.id, org_id=row.org_id,
+                item_code="freight", item_name_snapshot="历史运费", amount=Decimal("5.00")))
+            session.commit()
+    else:
+        quote = submit_final_review(quote, store.user, additional_items=[
+            dict(line_id=quote["lines"][0]["id"], item_code="freight", amount="20")],
+                                    discount=dict(quantity="2", unit_price="5"))
+    before = run(service.detail(quote["id"], store.final))
+    note = "请按客户要求重算运费和折扣"
+    command = QuotationCommand(version_no=before["version_no"], note=note)
+    action = "final_return_to_sales"
+    with pytest.raises(AppException, match="退回业务补充的原因"):
+        run(service.command(quote["id"], action, QuotationCommand(version_no=command.version_no), store.final))
+    with pytest.raises(AppException, match="权限"):
+        run(service.command(quote["id"], action, command, store.user))
+    initial_reviewer = NS(**{**vars(store.final), "user_id": store.reviewer.user_id})
+    with pytest.raises(AppException, match="不能复审"):
+        run(service.command(quote["id"], action, command, initial_reviewer))
+
+    returned = run(service.command(quote["id"], action, command, store.final))
+    assert returned["status_code"] == "sales_adjustment"
+    assert returned["version_no"] == command.version_no + 1
+    assert returned["lines"] == before["lines"]
+    assert returned["adjustments"] == before["adjustments"]
+    assert returned["return_reason"] == returned["events"][-1]["note"] == note
+    assert returned["events"][-1]["action_key"] == action
+    assert returned["events"][-1]["created_by"] == str(store.final.user_id)
+    assert not returned["can_submit_final_review"] and not returned["can_approve"]
+    tasks = run(todos.load(store.user, 20))
+    assert tasks.total == 1
+    assert tasks.items[0].description == "复审退回业务补充"
+    assert "mode=sales_adjustment" in tasks.items[0].path
+    assert run(todos.load(store.final, 20)).total == 0
+    with pytest.raises(AppException, match="当前询价状态"):
+        final_approval(returned, store.final)
+
+    line_id = quote["lines"][0]["id"]
+    resubmitted = submit_final_review(returned, store.user, additional_items=[
+        dict(line_id=line_id, item_code="freight", amount="30")],
+                                      discount=dict(quantity="2", unit_price="8"))
+    assert resubmitted["status_code"] == "final_review" and resubmitted["return_reason"] == ""
+    by_line = {item.get("line_id"): item["amount"] for item in resubmitted["adjustments"]["additional_items"]}
+    assert by_line == ({None: "5.00", line_id: "30.00"} if legacy else {line_id: "30.00"})
+    assert resubmitted["adjustments"]["discount"]["amount"] == "16.00"
+    assert not run(service.detail(quote["id"], initial_reviewer))["can_approve"]
+    completed = final_approval(resubmitted, store.final)
+    assert completed["lines"] == before["lines"]
+    assert completed["status_code"] == "quoted"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_sales_adjustment_returns_to_engineering_request_submitter(store, legacy):
+    submitter = NS(**{**vars(store.user), "user_id": store.final.user_id})
+    quote = create(store)
+    attach(store, quote)
+    quote = run(service.command(quote["id"], "submit", QuotationCommand(version_no=quote["version_no"]), submitter))
+    quote = price(store, quote)
+    quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
+    if legacy:
+        with Session(store.engine) as session:
+            session.get(MesQuotation, UUID(quote["id"])).submitted_by = None
+            session.commit()
+    quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
+    assert run(service.detail(quote["id"], submitter))["can_submit_final_review"]
+    assert not run(service.detail(quote["id"], store.user))["can_submit_final_review"]
+    submitted = submit_final_review(quote, submitter)
+    assert not run(service.detail(quote["id"], store.final))["can_approve"]
+    with pytest.raises(AppException, match="业务补充提交人不能复审"):
+        final_approval(submitted, store.final)
 
 
 def test_explicit_self_review_permission_allows_own_quotation_and_records_actor(store):
@@ -372,11 +573,11 @@ def test_explicit_self_review_permission_allows_own_quotation_and_records_actor(
     actor = NS(**{**vars(store.user), "permissions": [*store.user.permissions, "mes:quotation:approve_self"],
         "permission_scopes": {**store.user.permission_scopes, "mes:quotation:approve_self": "organization"}})
     approved = run(service.approve(quote["id"], approval(quote), actor))
-    assert approved["status_code"] == "final_review" and approved["lines"][0]["lead_days"] == 14
+    assert approved["status_code"] == "sales_adjustment" and approved["lines"][0]["lead_days"] == 14
     assert approved["events"][-1]["note"] == "经授权审核本人提交的报价"
     with pytest.raises(AppException, match="权限"):
         final_approval(approved, actor)
-    completed = final_approval(approved, store.final)
+    completed = final_approval(submit_final_review(approved, store.user), store.final)
     assert completed["status_code"] == "quoted"
     with Session(store.engine) as session:
         event = session.execute(select(MesQuotationEvent).where(
@@ -675,13 +876,114 @@ def test_atomic_submit_routes_accept_current_form_body(store, monkeypatch, scope
     assert calls[0][1].version_no == body["version_no"]
 
 
-def test_export_client_text_cannot_become_formula(store):
+def test_export_without_adjustments_keeps_notes_and_writes_contact_as_text(store):
     quote = create(store)
     quote["lines"][0]["description"] = '=HYPERLINK("https://example.invalid")'
     quote["lines"][0]["engineering_note"] = "不能导出"
-    book = load_workbook(BytesIO(workbook(quote)))
-    assert book.active["D4"].data_type == "s"
-    assert "不能导出" not in str(list(book.active.values))
+    sheet = load_workbook(BytesIO(workbook(quote, contact_name="=Sales", contact_phone="+86 123"))).active
+    assert sheet["C13"].data_type == "s"
+    assert sheet["A10"].value.startswith("INTERNAL PREVIEW")
+    assert "不能导出" not in str(list(sheet.values))
+    assert sheet["A11"].value.endswith("FROM:  =Sales / Dongguan ZhaoTai Precision Industry Co.,Ltd")
+    assert sheet["A4"].value == sheet["A9"].value == "Phone:  +86 123"
+    assert sheet["E33"].value == "=Sales" and sheet["E33"].data_type == "s"
+    assert sheet["A14"].value == "Total Amount (EUROPEAN DOLLAR)"
+    assert sheet["H14"].value.endswith('ROUND(SUMIF(A13:A13,">0",H13:H13),2))')
+    assert sheet["A18"].value == "NOTES:"
+    assert [sheet[f"A{row}"].value for row in range(19, 24)] == [
+        "1.  Prices: DAP Terms and Euro Funds. The shipping cost is based on the estimated gross weight of the parts.",
+        "2.  Lead Time: 4 weeks after received order, but Transit Period  NOT Included. \n   ",
+        "3.  Packing: Pack in Cartons/Crates, wrap each part inside with stretch film and foam ",
+        "4. Terms of Payment:  100% 60 days after goods shipment",
+        "5. Quotation Validity:  30 Days.",
+    ]
+    assert sheet.column_dimensions["A"].width == 23.0703125
+    assert sheet.column_dimensions["I"].width == 47.125
+
+
+def test_export_quantity_tiers_and_legacy_freight(store):
+    quote = create(store)
+    quote["currency"] = "USD"
+    line = quote["lines"][0]
+    line.update(drawing_no="001-01", description="Shaft", customer_material="C40",
+                quoted_material="45#", quantity="1.500", unit_price="2.33",
+                quantity_tiers=[dict(quantity=str(qty), unit_price="2.00") for qty in range(10, 70, 10)])
+    quote["adjustments"] = dict(additional_items=[
+        dict(item_code="freight", item_name_snapshot="运费", amount="12.00"),
+        dict(item_code="freight", item_name_snapshot="运费", line_id=line["id"], amount="8.00"),
+        dict(item_code="packing", item_name_snapshot="Packing", amount="3.00"),
+    ], discount=None)
+    sheet = load_workbook(BytesIO(workbook(quote))).active
+    assert [cell.value for cell in sheet[13]][:8] == [
+        1, "001-01", "Shaft", "C40", "45#", 1.5, 2.33, '=IF(COUNT(F13:G13)=2,ROUND(F13*G13,2),"")',
+    ]
+    assert sheet["A14"].value is None and sheet["I14"].value.startswith("Alternative quantity")
+    assert sheet["F19"].value == 60 and sheet["F19"].style_id == sheet["F18"].style_id
+    assert (sheet["B20"].value, sheet["H20"].value) == ("DAP Freight by DHL", 20)
+    assert (sheet["B21"].value, sheet["H21"].value) == ("Packing", 3)
+    assert sheet["A22"].value == "Total Amount (USD)"
+    assert sheet["H22"].value.endswith('ROUND(SUMIF(A13:A19,">0",H13:H19)+SUM(H20:H21),2))')
+    assert "€" not in sheet["H22"].number_format
+    assert {"B21:G21", "A22:G22", "E43:I43"} <= {str(merge) for merge in sheet.merged_cells.ranges}
+    assert sorted(image.anchor._from.row + 1 for image in sheet._images) == [1, 41]
+    assert sheet.print_area == "'Quotation'!$A$1:$I$63"
+
+
+def test_export_contact_prefill_and_downloads(store, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from zipfile import ZipFile
+    from app.modules.mes import quotation_api as api
+
+    data = create(store)
+    quote = NS(owner_user_id=store.user.user_id, quote_no=data["quote_no"], revision=1)
+    caller = store.user
+
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    async def scoped_quote(session, identifier, user, permission):
+        assert identifier == UUID(data["id"]) and permission == "mes:quotation:export"
+        return quote
+
+    async def contact(session, user):
+        assert user is store.user
+        return {"contact_name": "Sales Owner", "contact_phone": "+86 123"}
+
+    async def export_data(*args):
+        return data
+
+    async def lines(*args):
+        return []
+
+    monkeypatch.setattr(api, "get_session_context", session)
+    monkeypatch.setattr(api.repository, "get", scoped_quote)
+    monkeypatch.setattr(api.repository, "lines", lines)
+    monkeypatch.setattr(service, "data", export_data)
+    monkeypatch.setattr(module, "current_contact", contact)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/mes")
+    for route in api.router.routes:
+        for dependency in route.dependant.dependencies:
+            app.dependency_overrides[dependency.call] = lambda: caller
+
+    path = f'/api/mes/quotations/{data["id"]}/export'
+    with TestClient(app) as client:
+        assert client.get(f"{path}-contact").json()["data"] == {
+            "contact_name": "Sales Owner", "contact_phone": "+86 123",
+        }
+        sheet = load_workbook(BytesIO(client.get(path).content)).active
+        assert (sheet["E33"].value, sheet["A4"].value) == ("Sales Owner", "Phone:  +86 123")
+        caller = store.reviewer
+        assert client.get(f"{path}-contact").json()["data"] == {"contact_name": "", "contact_phone": ""}
+        result = client.post(f"{path}?with_drawings=true", json={
+            "contact_name": "Confirmed Sales", "contact_phone": "+86 456",
+        })
+        assert result.status_code == 200
+        with ZipFile(BytesIO(result.content)) as archive:
+            sheet = load_workbook(BytesIO(archive.read(f'{data["quote_no"]}_R1.xlsx'))).active
+        assert (sheet["E33"].value, sheet["A4"].value) == ("Confirmed Sales", "Phone:  +86 456")
 
 
 def test_negative_nonfinite_and_excess_precision_rejected(store):
@@ -705,7 +1007,7 @@ def test_revision_preserves_approved_source_and_prevents_two_open_revisions(stor
     quote = price(store, submit(store))
     quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
     quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
-    quote = final_approval(quote, store.final)
+    quote = final_approval(submit_final_review(quote, store.user), store.final)
     revised = run(service.revise(quote["id"], QuotationCommand(version_no=quote["version_no"]), store.user))
     assert revised["revision"] == 2 and revised["status_code"] == "draft"
     assert revised["lines"][0]["files"][0]["attachment_id"] == str(store.attachment_id)
@@ -1032,11 +1334,11 @@ def test_engineer_adopts_unreviewed_ai_results_then_boss_approves_final_quotatio
         run(service.approve(submitted["id"], approval(submitted), case.user))
     assert error.value.status_code == 403
     approved = run(service.approve(submitted["id"], approval(submitted), store.reviewer))
-    assert approved["status_code"] == "final_review"
+    assert approved["status_code"] == "sales_adjustment"
     assert all(row["lead_days"] == 14 for row in approved["lines"])
     assert all(snapshot.approved_by is None for snapshot in case.snapshots.values())
     assert [row["action_key"] for row in approved["events"]][-3:] == ["adopt", "finish", "approve"]
-    assert final_approval(approved, store.final)["status_code"] == "quoted"
+    assert final_approval(submit_final_review(approved, store.user), store.final)["status_code"] == "quoted"
 
 
 @pytest.mark.parametrize("status", ["queued", "running", "failed"])
@@ -1283,7 +1585,7 @@ def test_final_permission_does_not_grant_initial_review_or_expand_data_scope(sto
     outsider = NS(**{**vars(store.reviewer), "user_id": store.final.user_id})
     with pytest.raises(AppException, match="部门"):
         run(service.approve(quote["id"], approval(quote), outsider))
-    approved = run(service.approve(quote["id"], approval(quote), store.reviewer))
+    approved = submit_final_review(run(service.approve(quote["id"], approval(quote), store.reviewer)), store.user)
     restricted = NS(**{**vars(store.final), "permission_scopes": {
         **store.final.permission_scopes, "mes:quotation:final_approve": "self"}})
     assert not run(service.detail(quote["id"], restricted))["can_approve"]

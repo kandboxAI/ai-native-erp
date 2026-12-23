@@ -2,15 +2,19 @@
 import { onBeforeUnmount, ref, watch } from "vue";
 import type { MesOption } from "@plugins/mes/web/src/api/mes";
 
-const props = defineProps<{
-  modelValue?: string;
-  loadOptions: (keyword: string) => Promise<MesOption[]>;
-  placeholder: string;
-  disabled?: boolean;
-  contextKey?: string;
-  autoSelectSingle?: boolean;
-  initialOption?: MesOption;
-}>();
+const props = withDefaults(
+  defineProps<{
+    modelValue?: string;
+    loadOptions: (keyword: string) => Promise<MesOption[]>;
+    placeholder: string;
+    disabled?: boolean;
+    clearable?: boolean;
+    contextKey?: string;
+    autoSelectSingle?: boolean;
+    initialOption?: MesOption;
+  }>(),
+  { clearable: true },
+);
 const emit = defineEmits<{
   "update:modelValue": [value: string];
   select: [option?: MesOption];
@@ -97,7 +101,7 @@ onBeforeUnmount(() => {
       :model-value="modelValue"
       filterable
       remote
-      clearable
+      :clearable="clearable"
       :disabled="disabled"
       :remote-method="remoteSearch"
       :loading="loading"

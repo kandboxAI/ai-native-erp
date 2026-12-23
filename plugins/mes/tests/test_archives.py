@@ -8,15 +8,18 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine, MetaData, Table, Column, Uuid, JSON, event, select, func
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import create_engine, MetaData, Table, Column, Uuid, JSON, DateTime, String, event, select, func
+from sqlalchemy.dialects.postgresql import ExcludeConstraint, JSONB
 from sqlalchemy.orm import Session
 from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import AppException
 from app.modules.mes import archive_service as module, archive_binding as binding
-from app.modules.mes.archive_models import MesCustomer, MesProjectStage, MesProcess, MesEquipment, MesProcessRequirement, MesProcessDependency, MesEquipmentProcess
+from app.modules.mes.archive_models import MesCustomer, MesCustomerAssignment, MesProjectStage, MesProcess, MesEquipment, MesProcessRequirement, MesProcessDependency, MesEquipmentProcess
+from app.modules.mes.archive_repository import CUSTOMER_ASSIGN_PERMISSION, CUSTOMER_LIST_PERMISSION
 from app.modules.mes.archive_service import archive_service as service, validate_graph, ARCHIVES
 from app.modules.mes.archive_schemas import ArchiveQuery, ProcessBody
+from app.modules.mes.delivery_repository import delivery_repository
+from app.modules.mes.quotation_repository import repository as quotation_repository
 from app.modules.mes.schemas import WorkOrderOperationCreate
 from app.modules.inventory_pricing import service as prices
 from app.modules.inventory_pricing.models import InvSupplierPrice
@@ -31,23 +34,30 @@ def store(monkeypatch):
     @event.listens_for(engine, "connect")
     def foreign_keys(connection, _): connection.execute("PRAGMA foreign_keys=ON")
     metadata = MetaData()
-    for name in ("sys_org", "sys_user", "md_item", "md_supplier"):
+    for name in ("sys_org", "md_item", "md_supplier"):
         Table(name, metadata, Column("id", Uuid, primary_key=True))
-    models = (MesCustomer, MesProjectStage, MesProcessRequirement, MesProcess, MesEquipment, MesProcessDependency, MesEquipmentProcess, InvSupplierPrice)
+    Table("sys_user", metadata, Column("id", Uuid, primary_key=True), Column("display_name", String), Column("deleted_at", DateTime))
+    models = (MesCustomer, MesCustomerAssignment, MesProjectStage, MesProcessRequirement, MesProcess, MesEquipment, MesProcessDependency, MesEquipmentProcess, InvSupplierPrice)
     for model in models:
         table = model.__table__.to_metadata(metadata)
+        for constraint in list(table.constraints):
+            if isinstance(constraint, ExcludeConstraint):
+                constraint.ddl_if(dialect="postgresql")
         for column in table.columns:
             column.server_default = None
             if isinstance(column.type, JSONB): column.type = JSON()
     metadata.create_all(engine)
-    org, other_org, user_id, supplier_id, item_id = (uuid4() for _ in range(5))
+    org, other_org, user_id, other_user_id, supplier_id, item_id = (uuid4() for _ in range(6))
     permissions = [f"mes:archive:{resource}:{action}" for resource in ("customer", "stage", "process", "equipment", "requirement") for action in ("list", "manage")]
-    permissions += ["inventory_supplier_price:manage", "inventory_supplier_price:list", "mes:work_order:create"]
+    permissions += ["inventory_supplier_price:manage", "inventory_supplier_price:list", "mes:work_order:create", CUSTOMER_ASSIGN_PERMISSION]
     actor = AuthenticatedUser(auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test", user_id=user_id,
         org_id=org, org_access_mode_code="all", permissions=permissions, permission_scopes={key: "all" for key in permissions})
     with engine.begin() as connection:
-        for name, ids in (("sys_org", [org, other_org]), ("sys_user", [user_id]), ("md_item", [item_id]), ("md_supplier", [supplier_id])):
+        for name, ids in (("sys_org", [org, other_org]), ("md_item", [item_id]), ("md_supplier", [supplier_id])):
             for identifier in ids: connection.execute(metadata.tables[name].insert().values(id=identifier))
+        connection.execute(metadata.tables["sys_user"].insert(), [
+            {"id": user_id, "display_name": "客户管理员"}, {"id": other_user_id, "display_name": "业务员甲"},
+        ])
     class Adapter:
         def __init__(self, session): self.session = session
         async def execute(self, statement): return self.session.execute(statement)
@@ -66,7 +76,7 @@ def store(monkeypatch):
     monkeypatch.setattr(module.repo, "lock_organization", AsyncMock())
     monkeypatch.setattr(prices.repo, "lock", AsyncMock())
     monkeypatch.setattr(prices.repo, "references", AsyncMock(return_value=(True, NS(unit_code="piece"), True)))
-    return NS(actor=actor, org=org, other_org=other_org, engine=engine, sessions=sessions, supplier_id=supplier_id, item_id=item_id)
+    return NS(actor=actor, org=org, other_org=other_org, other_user_id=other_user_id, engine=engine, sessions=sessions, supplier_id=supplier_id, item_id=item_id)
 
 
 def body(store, **changes):
@@ -240,16 +250,109 @@ def test_price_rejects_invalid_amount_and_period(store, changes):
     with pytest.raises(ValidationError): price(store, **changes)
 
 
-def test_self_scope_filters_archive_rows(store):
+def test_customer_self_scope_limits_listing_modification_and_selection(store):
     async def run():
-        created = await service.save("customers", body(store), store.actor)
-        store.actor.permission_scopes["mes:archive:customer:list"] = "self"
-        store.actor.user_id = uuid4()
-        page = await service.page("customers", ArchiveQuery(), store.actor)
-        assert page["total"] == 0
-        store.actor.permission_scopes["mes:archive:customer:list"] = "related"
-        assert (await service.page("customers", ArchiveQuery(), store.actor))["total"] == 0
+        foreign = await service.save("customers", body(store), store.actor)
+        owner = store.actor.model_copy(update={"user_id": store.other_user_id})
+        await service.save("customers", {**body(store), "org_id": store.other_org}, owner)
+        sales = owner.model_copy(update={
+            "org_access_mode_code": "primary_only",
+            "permissions": ["mes:archive:customer:list", "mes:archive:customer:manage",
+                            "mes:work_order:create", "mes:quotation:manage", "mes:shipment:manage"],
+            "permission_scopes": {"mes:archive:customer:list": "self", "mes:archive:customer:manage": "organization",
+                                  "mes:work_order:create": "organization", "mes:quotation:manage": "organization",
+                                  "mes:shipment:manage": "organization"},
+        })
+        owned_body = {**body(store), "record_no": "A-02"}
+        owned = await service.save("customers", owned_body, sales)
+        assert owned["sales_user_id"] == sales.user_id and owned["sales_user_name"] == "业务员甲"
+        page = await service.page("customers", ArchiveQuery(page_size=1), sales)
+        assert page["total"] == 1 and [row["id"] for row in page["items"]] == [owned["id"]]
+        assert (await service.page("customers", ArchiveQuery(keyword="A-01"), sales))["total"] == 0
+        assert (await service.page("customers", ArchiveQuery(), store.actor))["total"] == 3
+
+        with pytest.raises(AppException, match="无权修改"):
+            await service.save("customers", {**body(store), "version_no": 1}, sales, foreign["id"])
+        updated = await service.save("customers", {**owned_body, "version_no": 1}, sales, owned["id"])
+        assert updated["version_no"] == 2
+
+        sales.permissions.remove("mes:archive:customer:manage")
+        options = await service.options("customers", ArchiveQuery(org_id=store.org), sales)
+        assert options["total"] == 1 and [row["id"] for row in options["items"]] == [owned["id"]]
+        async with store.sessions() as session:
+            quotes = await quotation_repository.customers(session, store.org, sales)
+            assert [row.id for row in quotes] == [owned["id"]]
+            with pytest.raises(AppException, match="无权选用"):
+                await quotation_repository.customer(session, foreign["id"], store.org, sales)
+            shipments = await delivery_repository.customer_options(session, sales, "", 20)
+            assert [row[0].id for row in shipments] == [owned["id"]]
+            assert await delivery_repository.customer(session, foreign["id"], sales) is None
+            with pytest.raises(AppException, match="关联档案不存在"):
+                await binding.customer_snapshot(session, NS(customer_id=foreign["id"]), store.org,
+                    user=sales, permission="mes:work_order:create")
+
+        sales.permission_scopes["mes:archive:customer:list"] = "related"
+        assert (await service.page("customers", ArchiveQuery(), sales))["total"] == 0
     asyncio.run(run())
+
+
+def test_admin_assigns_legacy_customer_and_reassignment_changes_access(store, monkeypatch):
+    manager = store.actor
+    sales = manager.model_copy(update={
+        "user_id": store.other_user_id,
+        "permissions": [CUSTOMER_LIST_PERMISSION, "mes:archive:customer:manage", "mes:quotation:manage"],
+        "permission_scopes": {CUSTOMER_LIST_PERMISSION: "self", "mes:archive:customer:manage": "self",
+                              "mes:quotation:manage": "all"},
+    })
+    choices = AsyncMock(return_value=[{"id": sales.user_id, "name": "业务员甲"}])
+    reference = AsyncMock()
+    monkeypatch.setattr(module, "business_assignee_options", choices)
+    monkeypatch.setattr(module, "business_assignee_reference", reference)
+    with Session(store.engine) as session:
+        legacy = MesCustomer(org_id=store.org, customer_no="A-01", customer_name="档案一", created_by=manager.user_id)
+        session.add(legacy)
+        session.flush()
+        identifier = legacy.id
+        session.commit()
+
+    async def run():
+        assert (await service.page("customers", ArchiveQuery(), manager))["items"][0]["sales_user_id"] is None
+        assert (await service.page("customers", ArchiveQuery(), sales))["total"] == 0
+        with pytest.raises(AppException, match="权限"):
+            await service.salespeople(store.org, "", sales)
+        assert (await service.salespeople(store.org, "甲", manager))[0]["id"] == sales.user_id
+        choices.assert_awaited_once()
+        assert choices.call_args.kwargs["required_permissions"] == [CUSTOMER_LIST_PERMISSION]
+
+        request = {**body(store), "version_no": 1, "sales_user_id": sales.user_id}
+        reference.side_effect = AppException("所选账号无权办理该组织业务", 409)
+        with pytest.raises(AppException, match="无权办理"):
+            await service.save("customers", request, manager, identifier)
+        reference.side_effect = None
+        updated = await service.save("customers", request, manager, identifier)
+        assert updated["created_by"] == manager.user_id and updated["sales_user_id"] == sales.user_id
+        assert reference.call_args.args[2:] == (store.org, CUSTOMER_ASSIGN_PERMISSION, sales.user_id)
+        assert (await service.page("customers", ArchiveQuery(), sales))["items"][0]["id"] == identifier
+        async with store.sessions() as session:
+            assert (await quotation_repository.customer(session, identifier, store.org, sales)).id == identifier
+
+        reassignment = {**body(store), "version_no": updated["version_no"], "sales_user_id": manager.user_id}
+        with pytest.raises(AppException, match="权限"):
+            await service.save("customers", reassignment, sales, identifier)
+        with pytest.raises(AppException, match="权限"):
+            await service.save("customers", {**reassignment, "record_no": "A-02"}, sales)
+        await service.save("customers", reassignment, manager, identifier)
+        assert (await service.page("customers", ArchiveQuery(), sales))["total"] == 0
+        async with store.sessions() as session:
+            with pytest.raises(AppException, match="无权选用"):
+                await quotation_repository.customer(session, identifier, store.org, sales)
+
+    asyncio.run(run())
+    with Session(store.engine) as session:
+        assignments = session.scalars(select(MesCustomerAssignment).order_by(MesCustomerAssignment.valid_from)).all()
+        assert [row.sales_user_id for row in assignments] == [sales.user_id, manager.user_id]
+        assert assignments[0].valid_to == assignments[1].valid_from
+        assert assignments[1].valid_to is None
 
 
 def test_new_archives_and_prices_are_not_automatically_published_as_ai_tools():
@@ -258,6 +361,7 @@ def test_new_archives_and_prices_are_not_automatically_published_as_ai_tools():
     assert registry.resolve("GET", "/api/inventory_supplier_price") is None
     assert registry.resolve("POST", "/api/inventory_supplier_price") is None
     assert registry.resolve("GET", "/api/mes/archives/customers") is None
+    assert registry.resolve("GET", "/api/mes/archives/customers/salespeople") is None
 
 
 def test_scheduling_equipment_options_filter_compatible_devices_before_pagination(store):

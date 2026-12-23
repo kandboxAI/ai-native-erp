@@ -6,6 +6,7 @@ from sqlalchemy import and_, delete, exists, func, join, or_, select
 
 from app.modules.inventory.public import find_active_items_by_numbers
 from .archive_models import MesCustomer
+from .archive_repository import customer_scope_conditions
 from .delivery_models import MesReconciliation, MesReconciliationLine, MesShipment, MesShipmentLine, MesShipmentDocumentRevision, MesShipmentInvoice
 from .models import MesProductionOrder, MesWorkOrder
 from .quotation_models import MesQuotation, MesQuotationLine
@@ -28,7 +29,7 @@ class DeliveryRepository:
     @staticmethod
     def customers_statement(user):
         return select(MesCustomer).select_from(MesCustomer).where(
-            *_org_conditions(MesCustomer, user, "mes:shipment:manage"), MesCustomer.is_active.is_(True)
+            *customer_scope_conditions(user, "mes:shipment:manage"), MesCustomer.is_active.is_(True)
         )
 
     async def customer(self, session, identifier, user):

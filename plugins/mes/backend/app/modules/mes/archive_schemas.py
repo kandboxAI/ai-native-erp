@@ -24,6 +24,7 @@ class ArchiveBody(BaseModel):
 
 class CustomerBody(ArchiveBody):
     reconciliation_mode_code: Literal["by_item", "by_order"] = "by_item"
+    sales_user_id: UUID | None = None
 
 
 class RequirementBody(ArchiveBody):

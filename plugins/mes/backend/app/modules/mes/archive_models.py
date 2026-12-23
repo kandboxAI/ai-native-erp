@@ -2,7 +2,8 @@
 from datetime import datetime
 from typing import Any
 from uuid import UUID
-from sqlalchemy import Index, Text, text
+from sqlalchemy import CheckConstraint, DateTime, Index, Text, literal_column, text
+from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from sqlmodel import Field, SQLModel
 from app.framework.db.models import (id_field, org_field, audit_user_field, created_at_field,
     updated_at_field, deleted_at_field, flex_form_field, bool_field)
@@ -31,6 +32,32 @@ class MesCustomer(ArchiveFields, table=True):
     customer_no: str = Field(max_length=64, sa_column_kwargs={"comment": "客户编号；组织内唯一，创建后不可变"})
     customer_name: str = Field(max_length=128, sa_column_kwargs={"comment": "业务显示简称；不得填写客户真实身份机密"})
     reconciliation_mode_code: str = Field(default="by_item", max_length=64, sa_column_kwargs={"comment": "对账展示方式；字典 mes_reconciliation_mode；当前对账仍以本司已出货数量为准"})
+
+
+class MesCustomerAssignment(SQLModel, table=True):
+    __tablename__ = "mes_customer_assignment"
+    __table_args__ = (
+        CheckConstraint("valid_to IS NULL OR valid_to > valid_from", name="valid_period"),
+        ExcludeConstraint(
+            ("customer_id", "="), (literal_column("tstzrange(valid_from, valid_to, '[)')"), "&&"),
+            name="ex_mes_customer_assignment_valid_period",
+        ).ddl_if(dialect="postgresql"),
+        Index("uk_mes_customer_assignment_customer_id", "customer_id", unique=True,
+              postgresql_where=text("valid_to is null"), sqlite_where=text("valid_to is null")),
+        Index("idx_mes_customer_assignment_sales_user_id_customer_id", "sales_user_id", "customer_id"),
+        {"comment": "客户业务员归属；一行代表一个客户分配给一位业务员的有效期间，结束后保留记录。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete="RESTRICT")
+    customer_id: UUID = Field(foreign_key="mes_customer.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "客户档案；与归属记录同组织"})
+    sales_user_id: UUID = Field(foreign_key="sys_user.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "归属业务员的租户用户 ID；敏感：个人"})
+    valid_from: datetime = Field(sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "归属生效时间，含此时点"})
+    valid_to: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "归属结束时间，不含此时点；空为当前归属"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("分配操作人", ondelete="SET NULL")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("结束归属的操作人；初始为分配操作人", ondelete="SET NULL")
+    flex_form: dict[str, Any] = flex_form_field()
 
 
 class MesProjectStage(ArchiveFields, table=True):

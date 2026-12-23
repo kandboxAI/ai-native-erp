@@ -11,10 +11,12 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.auth.scope_filters import resolve_write_org_id, ensure_org_access
 from app.core.exceptions import AppException
-from app.modules.user_profile.public import require_same_department
+from app.modules.user_profile.public import current_contact, require_same_department
 from app.framework.db.models import utc_now, uuid7
 from app.framework.db.session import get_session_context
+from app.modules.dictionary.service import service as dictionaries
 from app.modules.file.service import service as files, register_file_scene, register_file_access
+from .dictionary_specs import QUOTATION_ADDITIONAL_ITEM_DICT
 from .quotation_models import MesQuotation, MesQuotationLine, MesQuotationCnc, MesQuotationEvent
 from .quotation_repository import repository as repo
 from .quotation_schemas import Weight
@@ -173,15 +175,49 @@ class QuotationService:
         repo.add(session, MesQuotationEvent(org_id=quote.org_id, quotation_id=quote.id,
             action_key=action, version_no_snapshot=quote.version_no, note=note, created_by=user.user_id))
 
-    async def data(self, session, quote, user, *, detail=True, approvable=None):
-        result = quote.model_dump(mode="json", exclude={"flex_form", "deleted_at", "deleted_by"})
+    async def ensure_business_submitter(self, session, quote):
+        if quote.submitted_by is None:
+            quote.submitted_by = await repo.last_submitter(session, quote) or quote.owner_user_id or quote.created_by
+        if quote.submitted_by is None:
+            raise AppException("缺少业务发起人，无法交回补充报价", 409)
+
+    async def export_contact(self, session, quote, user):
+        if (quote.owner_user_id or quote.created_by) == user.user_id:
+            return await current_contact(session, user)
+        return {"contact_name": "", "contact_phone": ""}
+
+    async def data(self, session, quote, user, *, detail=True, approvable=None, adjustable=None):
+        result = quote.model_dump(mode="json", exclude={
+            "flex_form", "deleted_at", "deleted_by", "discount_quantity", "discount_unit_price",
+            "submitted_by", "initial_approved_by",
+        })
         if approvable is None:
             approvable = await repo.approvable_ids(session, [quote], user)
         result["can_approve"] = quote.id in approvable
+        if quote.status_code == "sales_adjustment":
+            if adjustable is None:
+                adjustable = await repo.adjustable_ids(session, [quote], user)
+            result["can_submit_final_review"] = quote.id in adjustable
         if "mes:sales_order:list" in user.permissions:
             result["customer_order_count"] = await repo.customer_order_count(session, quote.id, user)
         if not detail:
             return result
+        if quote.status_code in {"sales_adjustment", "final_review", "quoted", "voided"}:
+            items = await repo.additional_items(session, quote)
+            discount = None
+            amount = quote.discount_amount
+            if amount is not None:
+                discount = dict(quantity=f"{quote.discount_quantity:.3f}", unit_price=f"{quote.discount_unit_price:.2f}",
+                                amount=f"{amount:.2f}")
+            if quote.status_code != "voided" or items or discount:
+                result["adjustments"] = dict(discount=discount, additional_items=[
+                    dict(item_code=item.item_code, item_name_snapshot=item.item_name_snapshot, amount=f"{item.amount:.2f}",
+                         **({"line_id": str(item.line_id)} if item.line_id is not None else {}))
+                    for item in items
+                ])
+            if result.get("can_submit_final_review"):
+                options = await dictionaries.options_in_session(session, [QUOTATION_ADDITIONAL_ITEM_DICT])
+                result["additional_item_options"] = options[QUOTATION_ADDITIONAL_ITEM_DICT]
         result["lines"] = []
         can_price = "mes:quotation:price" in user.permissions and await repo.visible(session, quote.id, user, "mes:quotation:price")
         references = await repo.historical_references(session, quote.id, user) if can_price else {}
@@ -223,7 +259,9 @@ class QuotationService:
         async with get_session_context() as session:
             rows, total = await repo.page(session, user, keyword, status, page, size)
             approvable = await repo.approvable_ids(session, rows, user)
-            return dict(items=[await self.data(session, row, user, detail=False, approvable=approvable) for row in rows], total=total, page=page, page_size=size)
+            adjustable = await repo.adjustable_ids(session, rows, user)
+            return dict(items=[await self.data(session, row, user, detail=False, approvable=approvable, adjustable=adjustable)
+                for row in rows], total=total, page=page, page_size=size)
 
     async def detail(self, identifier, user):
         async with get_session_context() as session:
@@ -232,7 +270,7 @@ class QuotationService:
     async def customers(self, org_id, user):
         org_id = resolve_write_org_id(user, org_id, "mes:quotation:manage")
         async with get_session_context() as session:
-            return dict(org_id=str(org_id), customers=[dict(id=str(row.id), name=f"{row.customer_no} · {row.customer_name}") for row in await repo.customers(session, org_id)])
+            return dict(org_id=str(org_id), customers=[dict(id=str(row.id), name=f"{row.customer_no} · {row.customer_name}") for row in await repo.customers(session, org_id, user)])
 
     async def upload(self, upload, user):
         require(user, "mes:quotation:manage")
@@ -258,15 +296,16 @@ class QuotationService:
                 check_status(quote, {"draft"})
                 if body.org_id and body.org_id != quote.org_id:
                     raise AppException("询价不能切换组织", 422)
+                org_id = quote.org_id
             else:
                 org_id = resolve_write_org_id(user, body.org_id, "mes:quotation:manage")
-                customer = await repo.customer(session, body.customer_id, org_id)
+            customer = await repo.customer(session, body.customer_id, org_id, user)
+            if not identifier:
                 quote = MesQuotation(org_id=org_id, quote_no=f"BJ-{utc_now():%Y%m%d}-{str(uuid7()).replace('-', '')[-16:]}",
                     title=body.title, customer_id=customer.id, customer_name_snapshot=customer.customer_name,
                     currency=body.currency, owner_user_id=user.user_id, created_by=user.user_id, updated_by=user.user_id)
                 repo.add(session, quote)
                 await session.flush()
-            customer = await repo.customer(session, body.customer_id, quote.org_id)
             pricing_context_changed = quote.currency != body.currency or quote.customer_id != customer.id
             quote.title, quote.customer_id, quote.customer_name_snapshot = body.title, customer.id, customer.customer_name
             quote.currency, quote.deadline, quote.note = body.currency, body.deadline, body.note
@@ -312,6 +351,7 @@ class QuotationService:
                     line.deleted_at, line.deleted_by = utc_now(), user.user_id
             if submit:
                 quote.status_code, quote.return_reason = "pending", ""
+                quote.submitted_by = user.user_id
             self.touch(session, quote, user, "submit" if submit else "save")
             await session.flush()
             result = await self.data(session, quote, user)
@@ -383,6 +423,7 @@ class QuotationService:
             version(quote, body.version_no)
             check_status(quote, {"review"})
             is_self_review = await self.check_quotation_reviewer(session, quote, user)
+            await self.ensure_business_submitter(session, quote)
             lines = {row.id: row for row in await repo.lines(session, quote)}
             if len({row.id for row in body.lines}) != len(body.lines) or set(lines) != {row.id for row in body.lines}:
                 raise AppException("请确认本询价每项货品的最终交期，明细不得遗漏或重复", 422)
@@ -419,7 +460,8 @@ class QuotationService:
                 line = lines[value.id]
                 line.lead_days = value.lead_days
                 line.updated_by, line.updated_at = user.user_id, utc_now()
-            quote.status_code, quote.return_reason = "final_review", ""
+            quote.initial_approved_by = user.user_id
+            quote.status_code, quote.return_reason = "sales_adjustment", ""
             note = "；".join(filter(None, [body.note, "经授权审核本人提交的报价" if is_self_review else ""]))
             self.touch(session, quote, user, "approve", note)
             await session.flush()
@@ -472,11 +514,42 @@ class QuotationService:
             await session.commit()
             return result
 
+    async def submit_final_review(self, identifier, body, user):
+        require(user, "mes:quotation:manage")
+        async with get_session_context() as session:
+            quote = await repo.get(session, identifier, user, "mes:quotation:manage", lock=True)
+            version(quote, body.version_no)
+            check_status(quote, {"sales_adjustment"})
+            if quote.submitted_by != user.user_id:
+                raise AppException("仅原业务发起人可补充报价并提交复审", 403)
+            items = body.additional_items
+            line_ids = {item.line_id for item in items}
+            if len(line_ids) != len(items):
+                raise AppException("同一询价货品的增加项目不能重复", 422)
+            names = {}
+            if items:
+                if line_ids - {line.id for line in await repo.lines(session, quote)}:
+                    raise AppException("增加项目必须属于本版询价的有效货品", 422)
+                options = await dictionaries.options_in_session(session, [QUOTATION_ADDITIONAL_ITEM_DICT])
+                names = {option["item_code"]: option["item_name"] for option in options[QUOTATION_ADDITIONAL_ITEM_DICT]}
+                if any(item.item_code not in names for item in items):
+                    raise AppException("询价增加项目不存在或已停用，请刷新后重新选择", 422)
+            await repo.replace_additional_items(session, quote, items, names, user)
+            quote.discount_quantity = body.discount.quantity if body.discount else None
+            quote.discount_unit_price = body.discount.unit_price if body.discount else None
+            quote.status_code, quote.return_reason = "final_review", ""
+            self.touch(session, quote, user, "submit_final_review", body.note)
+            await session.flush()
+            result = await self.data(session, quote, user)
+            await session.commit()
+            return result
+
     async def command(self, identifier, action, body, user):
         permission = {
             "submit": "manage", "finish": "price", "return": "price",
             "approve": "approve", "reject": "approve",
-            "final_approve": "final_approve", "final_reject": "final_approve", "void": "manage",
+            "final_approve": "final_approve", "final_reject": "final_approve",
+            "final_return_to_sales": "final_approve", "void": "manage",
         }.get(action)
         if permission is None:
             raise AppException("不支持的询价动作", 422)
@@ -494,6 +567,7 @@ class QuotationService:
                     if not await repo.files(session, line.id):
                         raise AppException(f"{line.drawing_no}：请上传图纸或模型", 422)
                 quote.status_code, quote.return_reason = "pending", ""
+                quote.submitted_by = user.user_id
             elif action == "finish":
                 check_status(quote, {"pending", "pricing"})
                 lines = await repo.lines(session, quote)
@@ -509,13 +583,13 @@ class QuotationService:
                     raise AppException("请填写退回原因", 422)
                 quote.status_code = "pricing" if action == "reject" else "draft"
                 quote.return_reason = body.note
-            elif action in {"final_approve", "final_reject"}:
+            elif action in {"final_approve", "final_reject", "final_return_to_sales"}:
                 check_status(quote, {"final_review"})
-                # 初审通过时 touch 记录当前版本的初审人，复审中不允许编辑。
+                # 历史待复审报价最后由初审人修改，新报价还要排除业务补充提交人。
                 if not quote.updated_by or not quote.engineer_user_id:
                     raise AppException("缺少报价人或初审人，无法复审", 409)
-                if user.user_id in (quote.updated_by, quote.engineer_user_id):
-                    raise AppException("报价人和初审人不能复审同一份报价", 403)
+                if user.user_id in (quote.updated_by, quote.engineer_user_id, quote.initial_approved_by):
+                    raise AppException("报价人、初审人和业务补充提交人不能复审同一份报价", 403)
                 if action == "final_approve":
                     lines = await repo.lines(session, quote)
                     check_engineering(lines)
@@ -524,12 +598,19 @@ class QuotationService:
                         if line.lead_days is None or not 1 <= line.lead_days <= 3650:
                             raise AppException(f"{line.drawing_no}：请退回初审补齐最终交期", 422)
                     quote.status_code, quote.return_reason = "quoted", ""
+                elif action == "final_return_to_sales":
+                    if not note:
+                        raise AppException("请填写退回业务补充的原因", 422)
+                    await self.ensure_business_submitter(session, quote)
+                    # 历史单据的初审人由最后修改人推断，退回前保留该身份。
+                    quote.initial_approved_by = quote.initial_approved_by or quote.updated_by
+                    quote.status_code, quote.return_reason = "sales_adjustment", note
                 else:
                     if not body.note:
                         raise AppException("请填写退回初审的原因", 422)
                     quote.status_code, quote.return_reason = "review", body.note
             elif action == "void":
-                check_status(quote, {"pending", "pricing", "review", "final_review", "quoted"})
+                check_status(quote, {"pending", "pricing", "review", "sales_adjustment", "final_review", "quoted"})
                 if not note:
                     raise AppException("请填写作废原因", 422)
                 # 订单创建也先锁定来源报价，避免检查后又生成订单。
