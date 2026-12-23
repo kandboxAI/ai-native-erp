@@ -1,12 +1,13 @@
 from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.exc import IntegrityError
-from app.auth.dependencies import require_any_permissions
+from app.auth.dependencies import require_any_permissions, require_permissions
 from app.core.exceptions import AppException
 from app.core.response import success_response, paginated_response
 from app.framework.db.session import get_session_context
 from app.modules.organization.public import list_writable_org_options
+from .archive_repository import CUSTOMER_ASSIGN_PERMISSION, CUSTOMER_LIST_PERMISSION
 from .archive_schemas import ArchiveQuery
 from .archive_service import archive_service as service, ARCHIVES, permission, require
 
@@ -15,6 +16,17 @@ LIST = [permission(kind, "list") for kind in ARCHIVES]
 MANAGE = [permission(kind, "manage") for kind in ARCHIVES]
 OPTIONS = MANAGE + ["mes:work_order:create", "mes:work_order:manage", "mes:process_template:manage", "mes:schedule:list", "mes:schedule:manage"]
 router = APIRouter(tags=["mes-archives"])
+
+
+@router.get("/archives/customers")
+async def customer_page(query: ArchiveQuery = Depends(), user=Depends(require_permissions([CUSTOMER_LIST_PERMISSION]))):
+    return paginated_response(**await service.page("customers", query, user))
+
+
+@router.get("/archives/customers/salespeople")
+async def salespeople(org_id: UUID, keyword: str = Query("", max_length=128),
+        user=Depends(require_permissions([permission("customers", "manage"), CUSTOMER_ASSIGN_PERMISSION]))):
+    return success_response(await service.salespeople(org_id, keyword, user))
 
 
 @router.get("/archives/{kind}")

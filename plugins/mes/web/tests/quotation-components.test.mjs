@@ -467,19 +467,53 @@ async function fixture(configure = () => {}) {
     } else if (method === "post" && url.endsWith("/approve")) {
       for (const supplied of options.data.lines) {
         const line = f.server.lines.find((row) => row.id === supplied.id);
-        line.unit_price = supplied.unit_price;
+        const rate = supplied.first_review_rate ?? 1;
+        const base = line.engineering_unit_price ?? line.unit_price;
+        line.engineering_unit_price = base;
+        line.first_review_rate = supplied.first_review_rate ?? null;
+        line.final_review_rate = null;
+        line.unit_price = Number((base * rate).toFixed(2));
         line.lead_days = supplied.lead_days;
-        for (const tier of supplied.quantity_tiers) {
-          line.quantity_tiers.find((row) => row.id === tier.id).unit_price =
-            tier.unit_price;
+        line.status_code = "final_review";
+        for (const tier of line.quantity_tiers || []) {
+          const tierBase = tier.engineering_unit_price ?? tier.unit_price;
+          tier.engineering_unit_price = tierBase;
+          tier.unit_price = Number((tierBase * rate).toFixed(2));
         }
       }
       f.server.version_no++;
       f.server.status_code = "final_review";
       data = f.server;
-    } else if (method === "post" && url.endsWith("/actions/final_approve")) {
+    } else if (method === "post" && url.endsWith("/actions/final_return_to_sales")) {
+      assert.equal(options.data.version_no, f.server.version_no);
+      f.server.version_no++;
+      f.server.return_reason = options.data.note;
+      f.server.status_code = "sales_adjustment";
+      f.server.can_final_approve = false;
+      data = f.server;
+    } else if (method === "post" && url.endsWith("/submit-final-review")) {
+      assert.equal(f.server.status_code, "sales_adjustment");
+      assert.equal(options.data.version_no, f.server.version_no);
+      f.server.version_no++;
+      f.server.status_code = "final_review";
+      f.server.can_submit_final_review = false;
+      data = f.server;
+    } else if (method === "post" && url.endsWith("/final-approve")) {
       assert.equal(f.server.status_code, "final_review");
       assert.equal(options.data.version_no, f.server.version_no);
+      for (const supplied of options.data.lines) {
+        const line = f.server.lines.find((row) => row.id === supplied.id);
+        const rate =
+          supplied.final_review_rate ?? line.first_review_rate ?? 1;
+        const base = line.engineering_unit_price ?? line.unit_price;
+        line.final_review_rate = supplied.final_review_rate ?? null;
+        line.unit_price = Number((base * rate).toFixed(2));
+        line.status_code = "quoted";
+        for (const tier of line.quantity_tiers || []) {
+          const tierBase = tier.engineering_unit_price ?? tier.unit_price;
+          tier.unit_price = Number((tierBase * rate).toFixed(2));
+        }
+      }
       f.server.version_no++;
       f.server.status_code = "quoted";
       data = f.server;
@@ -490,6 +524,8 @@ async function fixture(configure = () => {}) {
       data = f.server;
     } else if (method === "delete" && url === `/api/mes/quotations/quote?version_no=${f.server.version_no}`) {
       data = { id: f.server.id };
+    } else if (method === "get" && url.endsWith("/export-contact")) {
+      data = { contact_name: "测试", contact_phone: "" };
     } else if (method === "get" && url.endsWith("/quote")) data = f.server;
     else throw Error(`unexpected request ${method} ${url}`);
     return { code: 0, data: clone(data) };
@@ -504,6 +540,16 @@ async function fixture(configure = () => {}) {
   const app = renderer.createApp(Page);
   const page = app.mount({ children: [] }).$.setupState;
   await flush();
+  if (f.route.query.mode === "sales_adjustment" || f.route.query.mode === "final_review" || f.route.query.notice_open) {
+    return {
+      ...f,
+      page,
+      cleanup() {
+        app.unmount();
+        delete globalThis.document;
+      },
+    };
+  }
   const wrapper = {
     render: () =>
       h(Panel, {
@@ -1172,7 +1218,8 @@ test("approval validation displays a temporary viewport toast without setting th
     state.server.status_code = "review";
     state.server.can_approve = true;
     state.server.lines.forEach(line => Object.assign(line, {
-      unit_price: 20, quoted_material: "AL6082", lead_days: 14,
+      unit_price: 20, engineering_unit_price: 20, quoted_material: "AL6082",
+      lead_days: 14, status_code: "review",
     }));
     state.server.lines.at(-1).lead_days = null;
   });
@@ -1202,8 +1249,10 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
     state.server.lines.forEach((line) =>
       Object.assign(line, {
         unit_price: 20,
+        engineering_unit_price: 20,
         quoted_material: "AL6082",
         lead_days: 14,
+        status_code: "review",
       }),
     );
     state.server.lines[0].quantity_tiers = [
@@ -1211,6 +1260,7 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
         id: "tier-1",
         quantity: 100,
         unit_price: 10,
+        engineering_unit_price: 10,
         calculation_note: "工程依据",
       },
     ];
@@ -1218,9 +1268,10 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
   try {
     assert.equal(f.page.review, true);
     assert.equal(f.page.price, false);
-    f.page.draft.lines[0].unit_price = 25;
-    f.page.draft.lines[0].quantity_tiers[0].unit_price = 12;
-    f.page.draft.lines[119].unit_price = 30;
+    f.page.draft.lines[0].first_review_rate = 1.25;
+    f.page.refreshCustomerPrices(f.page.draft.lines[0], false);
+    f.page.draft.lines[119].first_review_rate = 1.5;
+    f.page.refreshCustomerPrices(f.page.draft.lines[119], false);
     assert.equal(f.page.reviewOriginal.lines[0].unit_price, 20);
     assert.equal(
       f.page.reviewOriginal.lines[0].quantity_tiers[0].unit_price,
@@ -1238,12 +1289,11 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
     const payload = f.calls.find((call) => call.url.endsWith("/approve")).data;
     assert.equal(payload.price_adjustment_reason, "客户定价调整");
     assert.equal(payload.lines.length, 120);
-    assert.equal(payload.lines[0].unit_price, 25);
-    assert.deepEqual(payload.lines[0].quantity_tiers, [
-      { id: "tier-1", unit_price: 12 },
-    ]);
-    assert.equal(payload.lines[119].unit_price, 30);
+    assert.equal(payload.lines[0].first_review_rate, 1.25);
+    assert.equal(payload.lines[119].first_review_rate, 1.5);
     assert.equal(payload.lines[0].lead_days, 14);
+    assert.equal(f.page.draft.lines[0].unit_price, 25);
+    assert.equal(f.page.draft.lines[0].quantity_tiers[0].unit_price, 12.5);
     assert.equal(f.page.draft.status_code, "final_review");
     assert.equal(f.page.review, false);
     f.page.mode = "final_review";
@@ -1257,7 +1307,13 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
     await f.page.action("final_approve");
     assert.equal(f.page.draft.status_code, "quoted");
     assert.equal(f.page.finalReview, false);
-    assert.deepEqual(clone(f.page.draft.lines), beforeFinalReview);
+    assert.equal(f.page.draft.lines[0].unit_price, beforeFinalReview[0].unit_price);
+    assert.equal(f.page.draft.lines[0].status_code, "quoted");
+    assert.equal(
+      f.calls.find((call) => call.url.endsWith("/final-approve")).data.lines[0]
+        .final_review_rate,
+      null,
+    );
     assert.equal(
       f.server.lines[0].quantity_tiers[0].calculation_note,
       "工程依据",
@@ -1331,5 +1387,140 @@ test("engineering can create an archive and pricing rule from a pending operatio
     assert.equal(state.pendingProcesses.length, 1);
   } finally {
     app.unmount();
+  }
+});
+
+
+test("提交复审后停留在详情页，点击复审退回通知直接恢复补充报价", async () => {
+  const f = await fixture((state) => {
+    state.onReplace = ({ query }) => {
+      state.route.query = query;
+      state.route.fullPath = "/mes/quotations?" + new URLSearchParams(query);
+    };
+    state.onReplace({ query: { quote_id: "quote", mode: "sales_adjustment" } });
+    state.server.status_code = "sales_adjustment";
+    state.server.can_submit_final_review = true;
+  });
+  try {
+    assert.equal(f.page.salesAdjustment, true);
+    await f.page.submitFinalReview();
+    await flush();
+    assert.equal(f.route.query.mode, "view");
+    assert.equal(f.page.salesAdjustment, false);
+
+    f.server.status_code = "sales_adjustment";
+    f.server.can_submit_final_review = true;
+    f.server.return_reason = "请调整折扣";
+    f.server.version_no++;
+    f.onReplace({ query: { quote_id: "quote", mode: "sales_adjustment" } });
+    await flush();
+    assert.equal(f.page.salesAdjustment, true);
+    assert.equal(f.page.draft.return_reason, "请调整折扣");
+    assert.equal(f.page.draft.version_no, f.server.version_no);
+  } finally {
+    f.cleanup();
+  }
+});
+
+
+test("复审人退回业务后停留原页，再点复审通知加载新折扣并恢复复审", async () => {
+  const review = { quote_id: "quote", mode: "final_review" };
+  const f = await fixture((state) => {
+    state.onReplace = ({ query }) => {
+      const path = "/mes/quotations?" + new URLSearchParams(query);
+      if (state.route.fullPath === path) return;
+      state.route.query = query;
+      state.route.fullPath = path;
+    };
+    state.onReplace({ query: review });
+    state.principal.permissions.push("mes:quotation:final_approve");
+    state.promptValue = "请调整折扣";
+    state.server.status_code = "final_review";
+    state.server.can_final_approve = true;
+    state.server.adjustments = {
+      discount: { quantity: 1, unit_price: "150.00", amount: "150.00" },
+      additional_items: [],
+    };
+  });
+  try {
+    assert.equal(f.page.finalReview, true);
+    await f.page.action("final_return_to_sales");
+    await flush();
+    assert.equal(f.page.draft.status_code, "sales_adjustment");
+    assert.equal(f.page.finalReview, false);
+    assert.equal(f.page.draft.adjustments.discount.unit_price, 150);
+    f.server.version_no++;
+    f.server.status_code = "final_review";
+    f.server.return_reason = "";
+    f.server.can_final_approve = true;
+    f.server.adjustments.discount = { quantity: 1, unit_price: "160.00", amount: "160.00" };
+    f.onReplace({ query: review });
+    await flush();
+    assert.equal(f.page.draft.adjustments.discount.unit_price, 160);
+    assert.equal(f.page.draft.return_reason, "");
+    assert.equal(f.page.draft.version_no, f.server.version_no);
+    assert.equal(f.page.finalReview, true);
+  } finally {
+    f.cleanup();
+  }
+});
+
+
+test("同一详情页点击复审通过通知，读取新版本并可直接打开导出窗口", async () => {
+  const f = await fixture((state) => {
+    state.principal.permissions.push("mes:quotation:export");
+    state.route.query = { quote_id: "quote", mode: "view", notice_open: "1" };
+    state.route.fullPath = "/mes/quotations?" + new URLSearchParams(state.route.query);
+    state.server.status_code = "final_review";
+    state.server.can_export = true;
+  });
+  try {
+    const open = async (id) => {
+      f.route.query.notice_open = id;
+      f.route.fullPath = "/mes/quotations?" + new URLSearchParams(f.route.query);
+      await flush();
+    };
+    f.server.status_code = "quoted";
+    f.server.version_no++;
+    await open("2");
+    assert.equal(f.page.draft.status_code, "quoted");
+    assert.equal(f.page.draft.version_no, f.server.version_no);
+    assert.equal(f.page.canExport, true);
+    await f.page.prepareExport();
+    assert.equal(f.page.exportForm.filename, "BJ-TEST_R1.xlsx");
+    f.server.can_export = false;
+    await open("3");
+    assert.equal(f.page.exportForm, undefined);
+    assert.equal(f.page.canExport, false);
+    assert.match(f.page.noticeHint, /导出权限/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("旧提醒根据最新状态和权限切换到当前可办理环节", async () => {
+  const f = await fixture((state) => {
+    state.principal.permissions.push("mes:quotation:approve", "mes:quotation:final_approve");
+    state.route.query.notice_open = "1";
+  });
+  try {
+    for (const [status, action, flags] of [
+      ["draft", "sales", { can_manage: true }],
+      ["pricing", "engineering", { can_price: true }],
+      ["review", "review", { can_approve: true }],
+      ["sales_adjustment", "sales_adjustment", { can_submit_final_review: true }],
+      ["final_review", "final_review", { can_final_approve: true }],
+      ["pricing", "view", { can_price: false }],
+      ["voided", "view", {}],
+    ]) {
+      Object.assign(f.server, flags, { status_code: status });
+      f.route.query.notice_open = String(++f.server.version_no);
+      f.route.fullPath = "/mes/quotations?" + new URLSearchParams(f.route.query);
+      await flush();
+      assert.equal(f.page.mode, action);
+      assert.equal(f.page.draft.version_no, f.server.version_no);
+    }
+  } finally {
+    f.cleanup();
   }
 });

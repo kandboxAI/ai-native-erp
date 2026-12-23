@@ -29,6 +29,13 @@ export type OrderSource = {
   quotation_version_no: number;
   quote_no: string;
   revision: number;
+  quotation_line_count: number;
+  quotation_discount_amount: string;
+  additional_item: {
+    item_code: string;
+    item_name_snapshot: string;
+    amount: string;
+  } | null;
   org_id: string;
   customer_id: string;
   customer_name_snapshot: string;
@@ -51,6 +58,9 @@ export type OrderLine = {
   id: string;
   quotation_line_id: string;
   quotation_tier_id?: string;
+  additional_item_code_snapshot: string | null;
+  additional_item_name_snapshot: string | null;
+  additional_item_amount_snapshot: string | null;
   quote_no_snapshot: string;
   quotation_revision_snapshot: number;
   drawing_no_snapshot: string;
@@ -84,6 +94,16 @@ export type CustomerOrder = {
   currency: string;
   status_code: "confirmed" | "approved" | "cancelled";
   amount: string;
+  goods_amount: string;
+  additional_amount: string;
+  discount_amount: string;
+  quotation_discounts?: {
+    quotation_id: string;
+    quote_no: string;
+    revision: number;
+    amount: string;
+    max_amount: string;
+  }[];
   line_count: number;
   remaining_count: number;
   note: string;

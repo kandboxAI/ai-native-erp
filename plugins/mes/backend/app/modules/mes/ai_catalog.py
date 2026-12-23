@@ -16,6 +16,8 @@ PROVIDER = AiProvider(
         ("GET", "/api/mes/quality/tasks"),
         ("GET", "/api/mes/quality/tasks/{identifier}"),
         ("POST", "/api/mes/quality/tasks/{identifier}/inspections"),
+        ("GET", "/api/mes/archives/customers"),
+        ("GET", "/api/mes/archives/customers/salespeople"),
     }),
     read_routes=(("GET", "/api/mes/work-orders"), ("GET", "/api/mes/operation-tasks"), ("GET", "/api/mes/production-reports")),
     resources=(

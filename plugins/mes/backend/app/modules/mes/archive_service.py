@@ -3,9 +3,10 @@ from app.auth.scope_filters import resolve_write_org_id
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
+from app.modules.user_profile.public import business_assignee_options, business_assignee_reference, user_display_names
 from .archive_models import MesCustomer, MesProjectStage, MesProcess, MesEquipment, MesProcessRequirement
 from .archive_schemas import ArchiveBody, CustomerBody, EquipmentBody, ProcessBody, RequirementBody, ArchiveQuery
-from .archive_repository import archive_repository as repo
+from .archive_repository import CUSTOMER_ASSIGN_PERMISSION, CUSTOMER_LIST_PERMISSION, archive_repository as repo
 
 # 明确白名单，不从请求导入模型或拼接表名。
 ARCHIVES = {
@@ -70,11 +71,46 @@ class ArchiveService:
         require(user, key)
         async with get_session_context() as session:
             rows, total = await repo.page(session, ARCHIVES[kind], query, user, key)
-            return dict(items=[await self.item(session, kind, row) for row in rows], total=total, page=query.page, page_size=query.page_size)
+            items = [await self.item(session, kind, row) for row in rows]
+            if kind == "customers":
+                await self.add_customer_salespeople(session, items)
+            return dict(items=items, total=total, page=query.page, page_size=query.page_size)
 
-    async def reference(self, session, model, identifier, org_id, *, allow_inactive=False):
+    async def add_customer_salespeople(self, session, items):
+        assignments = await repo.customer_assignments(session, [item["id"] for item in items])
+        names = await user_display_names(session, {row.sales_user_id for row in assignments.values()})
+        for item in items:
+            assignment = assignments.get(item["id"])
+            item["sales_user_id"] = assignment.sales_user_id if assignment else None
+            item["sales_user_name"] = names.get(assignment.sales_user_id) if assignment else None
+
+    async def salespeople(self, org_id, keyword, user):
+        require(user, permission("customers", "manage"))
+        require(user, CUSTOMER_ASSIGN_PERMISSION)
+        resolve_write_org_id(user, org_id, permission("customers", "manage"))
+        async with get_session_context() as session:
+            return await business_assignee_options(session, user, org_id, CUSTOMER_ASSIGN_PERMISSION,
+                required_permissions=[CUSTOMER_LIST_PERMISSION], keyword=keyword)
+
+    async def save_customer_assignment(self, session, row, sales_user_id, user, *, is_new):
+        if sales_user_id is None:
+            if not is_new:
+                return
+            sales_user_id = user.user_id
+        current = (await repo.customer_assignments(session, [row.id])).get(row.id) if not is_new else None
+        if current and current.sales_user_id == sales_user_id:
+            return
+        if not is_new or sales_user_id != user.user_id:
+            require(user, CUSTOMER_ASSIGN_PERMISSION)
+            if not is_new and await repo.get(session, MesCustomer, row.id, user=user, permission=CUSTOMER_ASSIGN_PERMISSION) is None:
+                raise AppException("档案不存在或无权分配业务员", 404)
+            await business_assignee_reference(session, user, row.org_id, CUSTOMER_ASSIGN_PERMISSION, sales_user_id,
+                required_permissions=[CUSTOMER_LIST_PERMISSION])
+        await repo.set_customer_assignment(session, row, current, sales_user_id, user.user_id)
+
+    async def reference(self, session, model, identifier, org_id, *, allow_inactive=False, user=None, permission=None):
         if identifier is None: return None
-        row = await repo.get(session, model, identifier)
+        row = await repo.get(session, model, identifier, user=user, permission=permission)
         if row is None or row.org_id != org_id or not row.is_active and not allow_inactive:
             raise AppException("关联档案不存在、已停用或不属于当前组织", 409)
         return row
@@ -83,6 +119,8 @@ class ArchiveService:
         async with get_session_context() as session:
             row = await self.save_in_session(session, kind, values, user, identifier)
             result = await self.item(session, kind, row)
+            if kind == "customers":
+                await self.add_customer_salespeople(session, [result])
             await session.commit()
             return result
 
@@ -123,7 +161,7 @@ class ArchiveService:
                 process=await self.reference(session, MesProcess, process_identifier, org_id,
                     allow_inactive=process_identifier in current_process_ids)
                 if process.is_equipment_required is False:raise AppException("不占用本厂机器的工艺不能绑定加工设备",409)
-        fields = body.model_dump(exclude={"org_id", "record_no", "record_name", "version_no", "previous_process_ids", "process_ids"})
+        fields = body.model_dump(exclude={"org_id", "record_no", "record_name", "version_no", "previous_process_ids", "process_ids", "sales_user_id"})
         if kind=="processes":
             for field in ("is_equipment_required","execution_kind_code"):
                 if field not in body.model_fields_set:fields.pop(field,None)
@@ -133,6 +171,8 @@ class ArchiveService:
         row.updated_at, row.updated_by = utc_now(), user.user_id
         repo.add(session, row)
         await session.flush()
+        if kind == "customers":
+            await self.save_customer_assignment(session, row, body.sales_user_id, user, is_new=identifier is None)
         if kind == "processes": await repo.replace_dependencies(session, org_id, row.id, body.previous_process_ids, user.user_id)
         if kind == "equipment": await repo.replace_equipment_processes(session, row, process_ids, user.user_id)
         await session.flush()

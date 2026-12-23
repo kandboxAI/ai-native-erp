@@ -5,13 +5,13 @@ from .archive_repository import archive_repository as repo
 from .archive_models import MesCustomer, MesProcess, MesEquipment, MesProcessRequirement, MesProjectStage
 
 
-async def customer_snapshot(session, body, org_id, existing=None):
+async def customer_snapshot(session, body, org_id, existing=None, *, user=None, permission=None):
     identifier = getattr(body, "customer_id", None)
     if not identifier: return body.customer_no, body.customer_name
     if existing is not None and getattr(existing, "customer_id", None) == identifier:
         return existing.customer_no_snapshot, existing.customer_name_snapshot
     await repo.lock_organization(session, org_id)
-    row = await archive_service.reference(session, MesCustomer, identifier, org_id)
+    row = await archive_service.reference(session, MesCustomer, identifier, org_id, user=user, permission=permission)
     return row.customer_no, row.customer_name
 
 

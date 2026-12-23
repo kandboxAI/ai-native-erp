@@ -9,7 +9,7 @@ import {
   pluginSourcePath,
   pluginWebSourceRoots
 } from "../../../../plugin-sources.mjs";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { defaultSidebarItems } from "../src/router/sidebarLayout";
 
@@ -107,6 +107,7 @@ export function deploymentViews(plugins: string[]): Plugin {
       return [];
     },
     resolveId(id) {
+      if (id === "virtual:browser-notices") return "\0virtual:browser-notices";
       if (id === "virtual:workbench-calendar")
         return "\0virtual:workbench-calendar";
       if (id === "virtual:sidebar-layouts") return "\0virtual:sidebar-layouts";
@@ -120,6 +121,21 @@ export function deploymentViews(plugins: string[]): Plugin {
       if (id === moduleId) return resolvedId;
     },
     load(id) {
+      if (id === "\0virtual:browser-notices") {
+        const entries = pluginWebSourceRoots(plugins)
+          .map(root => normalizePath(join(root, "browserNotices.ts")))
+          .filter(path => existsSync(path));
+        const imports = entries.map(
+          (path, i) =>
+            `import channels${i} from ${JSON.stringify("/@fs/" + path)};`
+        );
+        return (
+          imports.join("\n") +
+          "\nexport default [" +
+          entries.map((_, i) => `...channels${i}`).join(",") +
+          "];"
+        );
+      }
       if (id === "\0virtual:workbench-calendar") {
         const entry = plugins
           .map(key => ({

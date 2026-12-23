@@ -1,6 +1,6 @@
 """销售询价：关系明细、附件引用及追加审计，不把整张单据存入 JSON。"""
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
 
 from sqlalchemy import CheckConstraint, Index, Numeric, Text, text
@@ -27,7 +27,15 @@ class MesQuotation(QuotationFields, table=True):
         Index("uk_mes_quotation_org_id_quote_no_revision", "org_id", "quote_no", "revision", unique=True),
         Index("uk_mes_quotation_open_revision", "org_id", "quote_no", unique=True,
             postgresql_where=text("status_code NOT IN ('quoted', 'voided') AND deleted_at IS NULL")),
+        Index("idx_mes_quotation_submitted_by_status_code", "submitted_by", "status_code",
+            postgresql_where=text("deleted_at IS NULL")),
         CheckConstraint("version_no > 0 AND revision > 0", name="positive_versions"),
+        CheckConstraint(
+            "(discount_quantity IS NULL AND discount_unit_price IS NULL) OR "
+            "(discount_quantity IS NOT NULL AND discount_unit_price IS NOT NULL "
+            "AND discount_quantity > 0 AND discount_unit_price >= 0)",
+            name="valid_discount",
+        ),
         {"comment": "销售询价报价；一行代表一张报价单的一个修订，不代表客户已成交。"},
     )
     quote_no: str = Field(max_length=64, sa_column_kwargs={"comment": "报价单号；服务端生成，同单修订共用"})
@@ -38,18 +46,55 @@ class MesQuotation(QuotationFields, table=True):
     customer_name_snapshot: str = Field(max_length=128, sa_column_kwargs={"comment": "客户业务简称快照，不进入 AI"})
     currency: str = Field(max_length=3, sa_column_kwargs={"comment": "ISO 币种标识；CNY、EUR、USD，不是字典字段"})
     deadline: date | None = Field(default=None, sa_column_kwargs={"comment": "报价截止日期；非订单交付日期"})
-    status_code: str = Field(default="draft", max_length=32, sa_column_kwargs={"comment": "字典 mes_quotation_status；业务录入、待工程、工程中、待初审、待复审、审核通过、已作废"})
+    status_code: str = Field(default="draft", max_length=32, sa_column_kwargs={"comment": "字典 mes_quotation_status；业务录入、待工程、工程中、待初审、待业务补充报价、待复审、审核通过、已作废"})
+    submitted_by: UUID | None = audit_user_field("提交工程的业务发起人；租户用户", ondelete="RESTRICT")
+    initial_approved_by: UUID | None = audit_user_field("本轮报价初审通过人；租户用户", ondelete="RESTRICT")
+    discount_quantity: Decimal | None = Field(default=None, sa_type=Numeric(18, 3),
+        sa_column_kwargs={"comment": "业务提交复审的整单折扣数量；未填折扣时为空"})
+    discount_unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2),
+        sa_column_kwargs={"comment": "业务提交复审的每单位折扣金额；报价币种；未填折扣时为空"})
     owner_user_id: UUID | None = Field(default=None, foreign_key="sys_user.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "业务负责人；租户用户，可空时以创建人负责"})
     engineer_user_id: UUID | None = Field(default=None, foreign_key="sys_user.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "工程负责人；租户用户，可空表示待工程领取"})
     note: str = Field(default="", max_length=1000, sa_column_kwargs={"comment": "询价说明；不进入 AI"})
     return_reason: str = Field(default="", max_length=1000, sa_column_kwargs={"comment": "退回补充或审核退回原因；不进入 AI"})
+
+    @property
+    def discount_amount(self) -> Decimal | None:
+        if self.discount_quantity is None or self.discount_unit_price is None:
+            return None
+        return (self.discount_quantity * self.discount_unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+class MesQuotationAdditionalItem(QuotationFields, table=True):
+    __tablename__ = "mes_quotation_additional_item"
+    __table_args__ = (
+        Index("idx_mes_quotation_additional_item_quotation_id", "quotation_id"),
+        # 独立命名让迁移识别历史整单索引的替换。Alembic 不比较 PostgreSQL 的索引过滤条件。
+        Index("uk_mes_quotation_additional_item_quotation_id_item_code_legacy", "quotation_id", "item_code",
+            unique=True, postgresql_where=text("deleted_at IS NULL AND line_id IS NULL")),
+        Index("uk_mes_quotation_additional_item_line_id", "line_id",
+            unique=True, postgresql_where=text("deleted_at IS NULL AND line_id IS NOT NULL")),
+        CheckConstraint("amount >= 0", name="nonnegative_amount"),
+        {"comment": "询价增加项目：一行代表某项询价货品提交复审时的一项附加费用；历史整单项目保留。"},
+    )
+    quotation_id: UUID = Field(foreign_key="mes_quotation.id", ondelete="CASCADE",
+        sa_column_kwargs={"comment": "所属询价修订"})
+    line_id: UUID | None = Field(default=None, foreign_key="mes_quotation_line.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "所属询价货品明细；历史整单项目为空"})
+    item_code: str = Field(max_length=64,
+        sa_column_kwargs={"comment": "增加项目；字典 mes_quotation_additional_item"})
+    item_name_snapshot: str = Field(max_length=128,
+        sa_column_kwargs={"comment": "增加项目名称；快照：提交复审时的字典项名称，通过 item_code 对应字典项"})
+    amount: Decimal = Field(sa_type=Numeric(18, 2),
+        sa_column_kwargs={"comment": "增加项目金额；币种同所属报价"})
 
 
 class MesQuotationLine(QuotationFields, table=True):
     __tablename__ = "mes_quotation_line"
     __table_args__ = (
         Index("uk_mes_quotation_line_quotation_id_sequence_no", "quotation_id", "sequence_no", unique=True, postgresql_where=text("deleted_at IS NULL")),
-        CheckConstraint("quantity > 0 AND (unit_price IS NULL OR unit_price >= 0) AND (weight_kg IS NULL OR weight_kg >= 0) AND (lead_days IS NULL OR lead_days > 0)", name="valid_values"),
+        Index("idx_mes_quotation_line_quotation_id_status_code", "quotation_id", "status_code"),
+        CheckConstraint("quantity > 0 AND (unit_price IS NULL OR unit_price >= 0) AND (engineering_unit_price IS NULL OR engineering_unit_price >= 0) AND (first_review_rate IS NULL OR first_review_rate > 0) AND (final_review_rate IS NULL OR final_review_rate > 0) AND (weight_kg IS NULL OR weight_kg >= 0) AND (lead_days IS NULL OR lead_days > 0)", name="valid_values"),
         {"comment": "询价货品明细；一行代表某修订中一个图号版本的一次数量询价。"},
     )
     quotation_id: UUID = Field(foreign_key="mes_quotation.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属询价修订"})
@@ -62,13 +107,17 @@ class MesQuotationLine(QuotationFields, table=True):
     customer_material: str = Field(default="", max_length=128, sa_column_kwargs={"comment": "客户要求材料；保留原始要求"})
     quoted_material: str = Field(default="", max_length=128, sa_column_kwargs={"comment": "工程采用材料；与客户要求分开保存"})
     weight_kg: Decimal | None = Field(default=None, sa_type=Numeric(18, 6), sa_column_kwargs={"comment": "工程填写的单件净重量；kg，不是毛坯重量"})
-    unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={"comment": "工程确认的对客未税单价；币种同报价头"})
+    unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={"comment": "当前对客未税单价；审核按有效系数由工程原价计算，币种同报价头"})
+    engineering_unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={"comment": "工程原价；未税单价，审核乘系数的基准，币种同报价头"})
+    first_review_rate: Decimal | None = Field(default=None, sa_type=Numeric(8, 4), sa_column_kwargs={"comment": "初审价格系数；小数倍率，1.2 表示工程原价乘以 1.2，空表示未填"})
+    final_review_rate: Decimal | None = Field(default=None, sa_type=Numeric(8, 4), sa_column_kwargs={"comment": "复审价格系数；小数倍率，有值时优先于初审系数，空表示沿用初审"})
     lead_days: int | None = Field(default=None, sa_column_kwargs={"comment": "报价交期；自然日，实际订单日期另行确认"})
     heat_treatment: str = Field(default="", max_length=256, sa_column_kwargs={"server_default": "", "comment": "货品热处理要求；不自动进入 AI"})
     surface_treatment: str = Field(default="", max_length=500, sa_column_kwargs={"comment": "客户表面处理要求；仅确认的制造字段可用于加工分析"})
     note: str = Field(default="", max_length=1000, sa_column_kwargs={"comment": "客户备注；不自动进入 AI"})
     engineering_note: str = Field(default="", max_length=1000, sa_column_kwargs={"comment": "工程内部说明；不对客导出或发送 AI"})
     adopted_cnc_quote_id: UUID | None = Field(default=None, foreign_key="mes_cnc_quote.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "本次人工采用的真实加工核价快照；非自动对客价格"})
+    status_code: str = Field(default="pending", max_length=32, sa_column_kwargs={"comment": "货品报价进度；字典 mes_quotation_line_status；待报价、待初审、待业务补充报价、待复审、已通过、已退回"})
 
 
 class MesQuotationFile(QuotationFields, table=True):
@@ -84,12 +133,13 @@ class MesQuotationPriceTier(QuotationFields, table=True):
     __tablename__ = "mes_quotation_price_tier"
     __table_args__ = (
         Index("uk_mes_quotation_price_tier_line_id_quantity", "line_id", "quantity", unique=True),
-        CheckConstraint("quantity > 0 AND (unit_price IS NULL OR unit_price >= 0)", name="valid_values"),
+        CheckConstraint("quantity > 0 AND (unit_price IS NULL OR unit_price >= 0) AND (engineering_unit_price IS NULL OR engineering_unit_price >= 0)", name="valid_values"),
         {"comment": "报价额外数量档；一行代表货品主数量以外一个明确数量及对应价格，不是自动折扣区间。"},
     )
     line_id: UUID = Field(foreign_key="mes_quotation_line.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属报价修订的货品"})
     quantity: Decimal = Field(sa_type=Numeric(18, 3), sa_column_kwargs={"comment": "本档询价数量；单位沿用货品，不能与主数量重复"})
-    unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={"comment": "本档工程确认对客未税单价；币种同报价"})
+    unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={"comment": "本档当前对客未税单价；审核按货品有效系数由工程原价计算，币种同报价"})
+    engineering_unit_price: Decimal | None = Field(default=None, sa_type=Numeric(18, 2), sa_column_kwargs={"comment": "本档工程原价；未税单价，审核乘系数的基准，币种同报价"})
     calculation_note: str = Field(default="", max_length=1000, sa_column_kwargs={"comment": "本档人工核算依据；不默认对客导出或发送 AI"})
 
 

@@ -5,22 +5,38 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const ts = createRequire(
-  new URL("../../../../web/package.json", import.meta.url),
+  new URL("../../../core/web/package.json", import.meta.url),
 )("typescript");
+const approvalExports = {};
+runInNewContext(
+  ts.transpileModule(
+    readFileSync(
+      new URL("../src/views/mes/quotations/approval.ts", import.meta.url),
+      "utf8",
+    ).replace(/import type[\s\S]*?;\n/, ""),
+    {
+      compilerOptions: { module: ts.ModuleKind.CommonJS },
+    },
+  ).outputText,
+  { exports: approvalExports },
+);
 const exports = {};
 runInNewContext(
   ts.transpileModule(
     readFileSync(
       new URL("../src/views/mes/quotations/validation.ts", import.meta.url),
       "utf8",
-    ),
+    ).replace(/import type[\s\S]*?;\n/, ""),
     {
       compilerOptions: { module: ts.ModuleKind.CommonJS },
     },
-  ).outputText,
-  { exports },
+  ).outputText.replace(
+    /const approval_1 = require\("\.\/approval"\);/,
+    "const approval_1 = approval;",
+  ),
+  { exports, approval: approvalExports },
 );
-const { validateRequirements, validateEngineering, validateApproval } = exports;
+const { validateRequirements, validateEngineering, validateApproval, engineeringSubmitCounts } = exports;
 const goods = () => ({
   drawing_no: "P1",
   description: "连接板",
@@ -28,6 +44,7 @@ const goods = () => ({
   customer_material: "6082",
   files: [],
   quoted_material: "AL6082",
+  weight_kg: 0.5,
   unit_price: 0,
   lead_days: 5,
 });
@@ -73,37 +90,104 @@ test("invalid quantity, empty inquiry and missing header data are blocked", () =
   );
 });
 
-test("engineering submission requires material and price but not final delivery", () => {
+test("engineering submission requires at least one completed item and not final delivery", () => {
   validateEngineering(quote());
   validateEngineering({ ...quote(), lines: [{ ...goods(), lead_days: null }] });
-  for (const [field, value, label] of [
-    ["quoted_material", "", "材料"],
-    ["unit_price", null, "单价"],
+  validateEngineering({
+    ...quote(),
+    lines: [goods(), { ...goods(), drawing_no: "P2", quoted_material: "", unit_price: null }],
+  });
+  for (const [field, value] of [
+    ["quoted_material", ""],
+    ["unit_price", null],
   ]) {
     const body = quote();
     body.lines[0][field] = value;
-    assert.throws(() => validateEngineering(body), new RegExp(`P1.*${label}`));
+    assert.throws(() => validateEngineering(body), /至少完成一项/);
   }
 });
 
-test("approval requires final delivery for every item", () => {
-  validateApproval(quote());
+test("engineering submit counts ignore items already sent for review", () => {
+  const incomplete = (drawing_no) => ({
+    ...goods(),
+    drawing_no,
+    quoted_material: "",
+    unit_price: null,
+    status_code: "pending",
+  });
+  const first = {
+    ...quote(),
+    lines: [
+      { ...goods(), drawing_no: "P1", status_code: "pending" },
+      incomplete("P2"),
+      incomplete("P3"),
+    ],
+  };
+  assert.equal(engineeringSubmitCounts(first).readyCount, 1);
+  assert.equal(engineeringSubmitCounts(first).remainCount, 2);
+
+  const second = {
+    ...quote(),
+    lines: [
+      { ...goods(), drawing_no: "P1", status_code: "review" },
+      { ...goods(), drawing_no: "P2", status_code: "pending" },
+      incomplete("P3"),
+    ],
+  };
+  assert.equal(engineeringSubmitCounts(second).readyCount, 1);
+  assert.equal(engineeringSubmitCounts(second).remainCount, 1);
+
+  const last = {
+    ...quote(),
+    lines: [
+      { ...goods(), drawing_no: "P1", status_code: "review" },
+      { ...goods(), drawing_no: "P2", status_code: "final_review" },
+      { ...goods(), drawing_no: "P3", status_code: "pending" },
+    ],
+  };
+  assert.equal(engineeringSubmitCounts(last).readyCount, 1);
+  assert.equal(engineeringSubmitCounts(last).remainCount, 0);
+});
+
+test("approval requires final delivery for items waiting first review", () => {
+  const body = quote();
+  body.lines[0].status_code = "review";
+  validateApproval(body);
   for (const days of [null, 0, -1, 1.5, 3651]) {
-    const body = quote();
-    body.lines[0].lead_days = days;
-    assert.throws(() => validateApproval(body), /P1.*最终交期/);
+    const current = quote();
+    current.lines[0].status_code = "review";
+    current.lines[0].lead_days = days;
+    assert.throws(() => validateApproval(current), /P1.*最终交期/);
   }
 });
 
-test("approval rejects cleared, invalid main or quantity-tier prices before submitting", () => {
+test("approval rejects cleared, invalid engineering prices or review rates before submitting", () => {
   for (const value of [null, NaN, Infinity, -1]) {
     const body = quote();
+    body.lines[0].status_code = "review";
     body.lines[0].unit_price = value;
-    assert.throws(() => validateApproval(body), /有效单价/);
+    body.lines[0].engineering_unit_price = value;
+    assert.throws(() => validateApproval(body), /有效工程原价/);
     body.lines[0].unit_price = 10;
+    body.lines[0].engineering_unit_price = 10;
     body.lines[0].quantity_tiers = [
-      { id: "tier", quantity: 100, unit_price: value },
+      { id: "tier", quantity: 100, unit_price: value, engineering_unit_price: value },
     ];
     assert.throws(() => validateApproval(body), /所有数量档/);
+  }
+  const rated = quote();
+  rated.lines[0].status_code = "review";
+  rated.lines[0].first_review_rate = 0;
+  assert.throws(() => validateApproval(rated), /初审系数/);
+});
+
+
+test("单件净重为正数才可提交，分批提交只计算已填净重的货品", () => {
+  for (const weight_kg of [null, undefined, 0, -1, NaN]) {
+    const body = quote();
+    body.lines[0].weight_kg = weight_kg;
+    assert.throws(() => validateEngineering(body), /P1.*单件净重/);
+    body.lines.push({ ...goods(), drawing_no: "P2", weight_kg: 0.000001 });
+    assert.deepEqual({ ...engineeringSubmitCounts(body) }, { readyCount: 1, remainCount: 1 });
   }
 });

@@ -55,7 +55,7 @@ def test_global_page_combines_priority_deadlines_and_projection_arrival(monkeypa
     async def session():
         yield NS()
     monkeypatch.setattr(service, "get_session_context", session)
-    monkeypatch.setattr(service, "registered_types", lambda user: {"work": NS(sources=AsyncMock(return_value=[]))})
+    monkeypatch.setattr(service, "registered_types", lambda user: {"work": NS(prepare=None, sources=AsyncMock(return_value=[]))})
     rows = [dict(id="urgent", priority_code="urgent", arrived_at=NOW, due_at=None),
             dict(id="due", priority_code="normal", arrived_at=NOW, due_at=NOW),
             dict(id="ordinary", priority_code="normal", arrived_at=NOW-timedelta(minutes=2), due_at=None)]
@@ -86,3 +86,15 @@ def test_projection_only_user_sees_business_tasks_without_persisted_assignees(mo
     result = asyncio.run(service.mine(TodoQuery(), NS(user_id="user")))
     assert result["total"] == 1 and result["items"][0]["id"] == "quote"
     read.assert_not_awaited()
+
+
+def test_independent_todo_sources_in_one_module(monkeypatch):
+    first = TodoSource("first", ("first:list",), AsyncMock())
+    second = TodoSource("second", ("second:list", "second:approve"), AsyncMock())
+    module = NS(__name__="app.modules.business.todos", TODO_SOURCE=first, TODO_SOURCES=(first, second))
+    monkeypatch.setattr(todos, "iter_module_attr", lambda key: [module] if key == "todos" else [])
+    monkeypatch.setattr(todos, "module_plugin_owner", lambda name: "business")
+    user = NS(permissions=["second:list", "second:approve"], enabled_plugin_keys=["business"])
+    assert list(todos.sources(user, exclude_registered=True)) == [second]
+    user.permissions = ["first:list", "second:list"]
+    assert list(todos.sources(user, exclude_registered=True)) == [first]

@@ -2,12 +2,15 @@ from sqlalchemy import select, func, or_, and_, delete, case, tuple_
 from sqlalchemy.orm import aliased
 from uuid import UUID
 from app.auth.scope_filters import scoped_conditions
+from app.modules.user_profile.models import SysUser
 from app.modules.user_profile.public import same_department_condition
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from .quotation_models import MesQuotation as Quote, MesQuotationLine as Line, MesQuotationFile as File, MesQuotationCnc as Cnc, MesQuotationEvent as Event
 from .archive_models import MesCustomer
+from .archive_repository import customer_scope_conditions
 from .quotation_models import MesQuotationPriceTier as Tier
+from .quotation_models import MesQuotationAdditionalItem as AdditionalItem
 from .cnc.models import CncQuote
 
 
@@ -115,9 +118,9 @@ class QuotationRepository:
                     row = Tier(org_id=line.org_id, line_id=line.id, quantity=quantity, created_by=user.user_id)
                     session.add(row)
                 row.deleted_at = row.deleted_by = None
-                row.unit_price, row.calculation_note = None, ""
+                row.unit_price, row.engineering_unit_price, row.calculation_note = None, None, ""
             elif clear_prices:
-                row.unit_price, row.calculation_note = None, ""
+                row.unit_price, row.engineering_unit_price, row.calculation_note = None, None, ""
             row.updated_at, row.updated_by = utc_now(), user.user_id
 
     async def historical_prices(self, session, user, drawing_no, customer_id, page, size):
@@ -131,6 +134,11 @@ class QuotationRepository:
         total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
         rows = (await session.execute(statement.order_by(Quote.updated_at.desc(), Quote.id.desc(), Line.sequence_no).offset((page-1)*size).limit(size))).all()
         return rows, total
+    def line_exists(self, status_codes):
+        return select(Line.id).where(Quote.status_code.not_in(("draft", "voided", "quoted")),
+            Line.quotation_id == Quote.id, Line.org_id == Quote.org_id,
+            Line.deleted_at.is_(None), Line.status_code.in_(tuple(status_codes))).correlate(Quote).exists()
+
     def review_stages(self, user):
         stages = []
         if "mes:quotation:approve" in user.permissions:
@@ -138,34 +146,67 @@ class QuotationRepository:
             if "mes:quotation:approve_self" in user.permissions:
                 reviewers.append(and_(Quote.engineer_user_id == user.user_id,
                     *scoped_conditions(Quote, user, "mes:quotation:approve_self")))
-            stages.append(and_(Quote.status_code == "review",
+            stages.append(("review", and_(self.line_exists(("review",)),
                 same_department_condition(Quote.engineer_user_id, user.user_id),
                 or_(*reviewers),
-                *scoped_conditions(Quote, user, "mes:quotation:approve")))
+                *scoped_conditions(Quote, user, "mes:quotation:approve"))))
         if "mes:quotation:final_approve" in user.permissions:
-            stages.append(and_(Quote.status_code == "final_review",
-                Quote.updated_by != user.user_id, Quote.engineer_user_id != user.user_id,
-                *scoped_conditions(Quote, user, "mes:quotation:final_approve")))
+            approved_by_user = select(Event.id).where(Event.quotation_id == Quote.id, Event.org_id == Quote.org_id,
+                Event.action_key.in_(("approve", "submit_final_review")), Event.created_by == user.user_id).correlate(Quote).exists()
+            stages.append(("final_review", and_(self.line_exists(("final_review",)),
+                Quote.engineer_user_id != user.user_id, ~approved_by_user,
+                or_(Quote.initial_approved_by.is_(None), Quote.initial_approved_by != user.user_id),
+                *scoped_conditions(Quote, user, "mes:quotation:final_approve"))))
         return stages
 
-    async def approvable_ids(self, session, rows, user):
-        ids = [row.id for row in rows if row.status_code in ("review", "final_review")]
+    async def approvable_ids(self, session, rows, user, *, stage="review"):
+        ids = [row.id for row in rows]
         if not ids:
             return set()
-        stages = self.review_stages(user)
+        stages = [condition for key, condition in self.review_stages(user) if key == stage]
         if not stages:
             return set()
         query = select(Quote.id).where(Quote.id.in_(ids),
             *scoped_conditions(Quote, user, "mes:quotation:list"), or_(*stages))
         return set((await session.execute(query)).scalars())
 
+    def sales_adjustment_stage(self, user):
+        return and_(Quote.status_code == "sales_adjustment", Quote.submitted_by == user.user_id,
+            *scoped_conditions(Quote, user, "mes:quotation:manage"))
+
+    async def adjustable_ids(self, session, rows, user):
+        ids = [row.id for row in rows if row.status_code == "sales_adjustment" and row.submitted_by == user.user_id]
+        if not ids or "mes:quotation:manage" not in user.permissions:
+            return set()
+        query = select(Quote.id).where(Quote.id.in_(ids), self.sales_adjustment_stage(user),
+            *scoped_conditions(Quote, user, "mes:quotation:list"))
+        return set((await session.execute(query)).scalars())
+
+    async def line_progress(self, session, quote_ids):
+        if not quote_ids:
+            return {}
+        rows = (await session.execute(select(Line.quotation_id, Line.status_code, func.count()).where(
+            Line.quotation_id.in_(quote_ids), Line.deleted_at.is_(None)
+            ).group_by(Line.quotation_id, Line.status_code))).all()
+        progress = {quote_id: dict(pending=0, review=0, sales_adjustment=0, final_review=0, quoted=0, returned=0, total=0) for quote_id in quote_ids}
+        for quote_id, status_code, count in rows:
+            item = progress[quote_id]
+            item["total"] += count
+            if status_code in item:
+                item[status_code] += count
+            else:
+                item["pending"] += count
+        return progress
+
     async def todos(self, session, user, limit, *, keyword=""):
-        stages = self.review_stages(user)
+        stages = [condition for _, condition in self.review_stages(user)]
         if "mes:quotation:price" in user.permissions:
-            # 工程是共享待办池；保存不完成交接，提交审核后所有候选人的待办同步消失。
-            stages.append(and_(Quote.status_code.in_(("pending", "pricing")),
+            # 工程是共享待办池；保存不完成交接。仍有待报价或退回货品时，工程待办保留。
+            stages.append(and_(Quote.status_code.in_(("pending", "pricing", "review", "sales_adjustment", "final_review")),
+                self.line_exists(("pending", "returned")),
                 *scoped_conditions(Quote, user, "mes:quotation:price")))
         if "mes:quotation:manage" in user.permissions:
+            stages.append(self.sales_adjustment_stage(user))
             stages.append(and_(Quote.status_code == "draft", Quote.return_reason != "",
                 or_(Quote.owner_user_id == user.user_id,
                     and_(Quote.owner_user_id.is_(None), Quote.created_by == user.user_id)),
@@ -180,8 +221,40 @@ class QuotationRepository:
         rows = (await session.execute(statement.order_by(Quote.updated_at.desc(), Quote.id.desc()).limit(limit))).scalars().all()
         return rows, total
 
+    async def backfill_line_status(self, session):
+        mapping = {"sales_adjustment": "sales_adjustment", "review": "review", "final_review": "final_review", "quoted": "quoted"}
+        quotes = (await session.execute(select(Quote).where(Quote.deleted_at.is_(None),
+            Quote.status_code.in_(tuple(mapping))))).scalars().all()
+        for quote in quotes:
+            lines = await self.lines(session, quote)
+            if lines and all(line.status_code == "pending" for line in lines):
+                for line in lines:
+                    line.status_code = mapping[quote.status_code]
+
+    async def backfill_engineering_prices(self, session):
+        lines = (await session.execute(select(Line).where(Line.deleted_at.is_(None),
+            Line.engineering_unit_price.is_(None), Line.unit_price.is_not(None)))).scalars().all()
+        for line in lines:
+            line.engineering_unit_price = line.unit_price
+        tiers = (await session.execute(select(Tier).where(Tier.deleted_at.is_(None),
+            Tier.engineering_unit_price.is_(None), Tier.unit_price.is_not(None)))).scalars().all()
+        for tier in tiers:
+            tier.engineering_unit_price = tier.unit_price
+
     def add(self, session, row):
         session.add(row)
+
+    async def detail_actions(self, session, quote, user):
+        """详情页按单据范围判断可办理动作，与操作接口同时要求列表范围。"""
+        flags = {"can_manage": "mes:quotation:manage", "can_price": "mes:quotation:price",
+                 "can_export": "mes:quotation:export"}
+        columns = [and_(*scoped_conditions(Quote, user, key)).label(name)
+                   for name, key in flags.items() if key in user.permissions]
+        allowed = {}
+        if columns:
+            statement = select(*columns).where(Quote.id == quote.id, *scoped_conditions(Quote, user, "mes:quotation:list"))
+            allowed = (await session.execute(statement)).mappings().one_or_none() or {}
+        return {name: bool(allowed.get(name)) for name in flags}
 
     async def get(self, session, identifier, user, permission, *, lock=False):
         identifier = UUID(str(identifier))
@@ -203,23 +276,76 @@ class QuotationRepository:
         statement = select(Quote).where(*scoped_conditions(Quote, user, "mes:quotation:list"))
         if keyword:
             statement = statement.where(or_(Quote.quote_no.icontains(keyword, autoescape=True), Quote.title.icontains(keyword, autoescape=True), Quote.customer_name_snapshot.icontains(keyword, autoescape=True)))
-        if status:
+        if status == "review":
+            statement = statement.where(or_(Quote.status_code == "review", self.line_exists(("review",))))
+        elif status == "final_review":
+            statement = statement.where(or_(Quote.status_code == "final_review", self.line_exists(("final_review",))))
+        elif status == "pricing":
+            statement = statement.where(or_(Quote.status_code == "pricing",
+                and_(Quote.status_code.in_(("review", "sales_adjustment", "final_review")), self.line_exists(("pending", "returned")))))
+        elif status:
             statement = statement.where(Quote.status_code == status)
         total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
         rows = (await session.execute(statement.order_by(Quote.created_at.desc(), Quote.id.desc()).offset((page-1)*size).limit(size))).scalars().all()
         return rows, total
 
-    async def customer(self, session, identifier, org_id):
-        row = (await session.execute(select(MesCustomer).where(MesCustomer.id == identifier, MesCustomer.org_id == org_id, MesCustomer.deleted_at.is_(None), MesCustomer.is_active.is_(True)))).scalar_one_or_none()
+    @staticmethod
+    def customers_statement(org_id, user):
+        return select(MesCustomer).where(MesCustomer.org_id == org_id, MesCustomer.is_active.is_(True),
+            *customer_scope_conditions(user, "mes:quotation:manage"))
+
+    async def customer(self, session, identifier, org_id, user):
+        statement = self.customers_statement(org_id, user).where(MesCustomer.id == identifier)
+        row = (await session.execute(statement)).scalar_one_or_none()
         if row is None:
-            raise AppException("客户不存在、停用或不属于所选组织", 422)
+            raise AppException("客户不存在、已停用或无权选用", 422)
         return row
 
-    async def customers(self, session, org_id):
-        return (await session.execute(select(MesCustomer).where(MesCustomer.org_id == org_id, MesCustomer.deleted_at.is_(None), MesCustomer.is_active.is_(True)).order_by(MesCustomer.customer_no).limit(500))).scalars().all()
+    async def customers(self, session, org_id, user):
+        statement = self.customers_statement(org_id, user).order_by(MesCustomer.customer_no).limit(500)
+        return (await session.execute(statement)).scalars().all()
 
     async def lines(self, session, quote):
         return (await session.execute(select(Line).where(Line.quotation_id == quote.id, Line.org_id == quote.org_id, Line.deleted_at.is_(None)).order_by(Line.sequence_no))).scalars().all()
+
+    async def line_counts(self, session, quotation_ids):
+        if not quotation_ids:
+            return {}
+        statement = (select(Line.quotation_id, func.count()).join(Quote, Quote.id == Line.quotation_id)
+            .where(Line.quotation_id.in_(quotation_ids), Line.org_id == Quote.org_id, Line.deleted_at.is_(None))
+            .group_by(Line.quotation_id))
+        return {quote_id: count for quote_id, count in (await session.execute(statement)).all()}
+
+    async def line_additional_items(self, session, line_ids):
+        if not line_ids:
+            return {}
+        statement = (select(AdditionalItem).join(Line, Line.id == AdditionalItem.line_id)
+            .where(Line.id.in_(line_ids), Line.deleted_at.is_(None), AdditionalItem.deleted_at.is_(None),
+                AdditionalItem.quotation_id == Line.quotation_id, AdditionalItem.org_id == Line.org_id))
+        return {item.line_id: item for item in (await session.execute(statement)).scalars()}
+
+    async def additional_items(self, session, quote):
+        statement = select(AdditionalItem).where(
+            AdditionalItem.quotation_id == quote.id,
+            AdditionalItem.org_id == quote.org_id,
+            AdditionalItem.deleted_at.is_(None),
+        ).order_by(AdditionalItem.id)
+        return (await session.execute(statement)).scalars().all()
+
+    async def replace_additional_items(self, session, quote, items, names, user):
+        current = {row.line_id: row for row in await self.additional_items(session, quote) if row.line_id is not None}
+        now = utc_now()
+        for item in items:
+            row = current.pop(item.line_id, None)
+            if row is None:
+                row = AdditionalItem(quotation_id=quote.id, org_id=quote.org_id, line_id=item.line_id,
+                    created_by=user.user_id)
+                session.add(row)
+            row.item_code, row.item_name_snapshot, row.amount = item.item_code, names[item.item_code], item.amount
+            row.updated_at, row.updated_by = now, user.user_id
+        for row in current.values():
+            row.deleted_at, row.deleted_by = now, user.user_id
+            row.updated_at, row.updated_by = now, user.user_id
 
     async def files(self, session, line_id):
         return (await session.execute(select(File).where(File.line_id == line_id, File.deleted_at.is_(None)))).scalars().all()
@@ -240,6 +366,15 @@ class QuotationRepository:
     async def history(self, session, quote):
         return (await session.execute(select(Event).where(Event.quotation_id == quote.id, Event.org_id == quote.org_id).order_by(Event.created_at, Event.id))).scalars().all()
 
+    async def last_submitter(self, session, quote):
+        statement = select(Event.created_by).where(
+            Event.quotation_id == quote.id, Event.org_id == quote.org_id, Event.action_key == "submit",
+        ).order_by(Event.version_no_snapshot.desc()).limit(1)
+        return (await session.execute(statement)).scalar_one_or_none()
+
+    async def first_reviewer_ids(self, session, quote):
+        return {row.created_by for row in await self.history(session, quote) if row.action_key == "approve" and row.created_by}
+
     async def family(self, session, quote):
         return (await session.execute(select(Quote).where(Quote.org_id == quote.org_id, Quote.quote_no == quote.quote_no, Quote.deleted_at.is_(None)).order_by(Quote.revision))).scalars().all()
 
@@ -251,6 +386,14 @@ class QuotationRepository:
 
     async def revisions_in_progress(self, session, quote):
         return any(row.status_code not in {"quoted", "voided"} for row in await self.family(session, quote))
+
+    async def active_user_ids(self, session, user_ids):
+        if not user_ids:
+            return []
+        statement = select(SysUser.id).where(
+            SysUser.id.in_(user_ids), SysUser.deleted_at.is_(None), SysUser.is_active.is_(True),
+        )
+        return list((await session.execute(statement)).scalars())
 
 
 repository = QuotationRepository()
