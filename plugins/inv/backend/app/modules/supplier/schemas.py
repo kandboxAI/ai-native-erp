@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -6,7 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.db.pagination import PageParams
 
 
-class SupplierCreate(BaseModel):
+class SupplierInvoiceFields(BaseModel):
+    invoice_type_code: Literal["ordinary", "special"] | None = None
+    tax_rate_code: Literal["1", "3", "13"] | None = None
+
+
+class SupplierCreate(SupplierInvoiceFields):
     supplier_no: str | None = Field(default=None, max_length=64, description="不传时自动生成")
     supplier_name: str = Field(..., min_length=1, max_length=128)
     category_id: UUID | None = None
@@ -19,7 +25,7 @@ class SupplierCreate(BaseModel):
     is_active: bool = True
 
 
-class SupplierUpdate(BaseModel):
+class SupplierUpdate(SupplierInvoiceFields):
     supplier_no: str | None = Field(default=None, max_length=64)
     supplier_name: str | None = Field(default=None, min_length=1, max_length=128)
     category_id: UUID | None = None
@@ -30,7 +36,7 @@ class SupplierUpdate(BaseModel):
     is_active: bool | None = None
 
 
-class SupplierItem(BaseModel):
+class SupplierItem(SupplierInvoiceFields):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID

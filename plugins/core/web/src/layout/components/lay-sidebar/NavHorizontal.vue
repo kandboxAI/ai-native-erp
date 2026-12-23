@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { emitter } from "@/utils/mitt";
 import { useNav } from "@/layout/hooks/useNav";
+import BrowserNotice from "../lay-navbar/BrowserNotice.vue";
 import LaySearch from "../lay-search/index.vue";
 import DesktopModeSwitch from "../lay-navbar/DesktopModeSwitch.vue";
 import { responsiveStorageNameSpace } from "@/config";
@@ -81,6 +82,7 @@ onMounted(() => {
     <div class="horizontal-header-right">
       <!-- 菜单搜索 -->
       <LaySearch id="header-search" />
+      <BrowserNotice />
       <span
         class="set-icon navbar-bg-hover hover:[&>svg]:animate-scale-bounce"
         :title="t('buttons.pureOpenSystemSet')"

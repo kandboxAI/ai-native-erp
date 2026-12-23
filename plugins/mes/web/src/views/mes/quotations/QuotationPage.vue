@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import { actionMessage } from "@/utils/message";
-import BrowserNotice from "./BrowserNotice.vue";
 import QuotationImports from "./QuotationImports.vue";
 import CncAdoptionPanel from "./CncAdoptionPanel.vue";
 import QuantityTiers from "./QuantityTiers.vue";
@@ -819,7 +818,6 @@ async function exportQuote() {
         </p>
       </div>
       <div class="quotation-page-actions">
-        <BrowserNotice v-if="!draft" />
         <ActionButton
           v-if="draft?.status_code === 'quoted' && canExport"
           intent="download"

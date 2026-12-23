@@ -37,7 +37,8 @@ def store(monkeypatch):
     for name in ("sys_org", "md_item", "md_supplier"):
         Table(name, metadata, Column("id", Uuid, primary_key=True))
     Table("sys_user", metadata, Column("id", Uuid, primary_key=True), Column("display_name", String), Column("deleted_at", DateTime))
-    models = (MesCustomer, MesCustomerAssignment, MesProjectStage, MesProcessRequirement, MesProcess, MesEquipment, MesProcessDependency, MesEquipmentProcess, InvSupplierPrice)
+    from app.modules.mes.archive_models import MesCustomerContact
+    models = (MesCustomerContact, MesCustomer, MesCustomerAssignment, MesProjectStage, MesProcessRequirement, MesProcess, MesEquipment, MesProcessDependency, MesEquipmentProcess, InvSupplierPrice)
     for model in models:
         table = model.__table__.to_metadata(metadata)
         for constraint in list(table.constraints):
@@ -361,6 +362,7 @@ def test_new_archives_and_prices_are_not_automatically_published_as_ai_tools():
     assert registry.resolve("GET", "/api/inventory_supplier_price") is None
     assert registry.resolve("POST", "/api/inventory_supplier_price") is None
     assert registry.resolve("GET", "/api/mes/archives/customers") is None
+    assert registry.resolve("POST", "/api/mes/archives/customers/search") is None
     assert registry.resolve("GET", "/api/mes/archives/customers/salespeople") is None
 
 
@@ -382,4 +384,61 @@ def test_scheduling_equipment_options_filter_compatible_devices_before_paginatio
         assert "description" not in selected["items"][0]
         generic = await service.options("equipment", ArchiveQuery(org_id=store.org, generic_equipment_only=True), store.actor)
         assert generic["total"] == 1 and generic["items"][0]["record_no"] == "Y-GENERIC"
+    asyncio.run(run())
+
+
+def test_customer_contact_scope_encryption_and_partial_updates(store, monkeypatch):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from app.modules.mes import customer_contact
+    from app.modules.mes.archive_models import MesCustomerContact
+    from app.modules.mes.archive_repository import CUSTOMER_CONTACT_PERMISSION as key
+    cipher = AESGCM(AESGCM.generate_key(bit_length=256))
+    monkeypatch.setattr(customer_contact, "contact_cipher", lambda: cipher)
+    owner = store.actor.model_copy(update={
+        "permissions": [*store.actor.permissions, key],
+        "permission_scopes": {**store.actor.permission_scopes, key: "self"},
+    })
+    other = owner.model_copy(update={"user_id": store.other_user_id})
+    fields = dict(company_name="示例公司", company_address="示例地址", contact_name="测试人", contact_info="test@example.org")
+
+    async def read(actor):
+        return (await service.page("customers", ArchiveQuery(), actor))["items"][0]
+
+    async def run():
+        created = await service.save("customers", body(store, contact=fields), owner)
+        assert (await read(owner))["contact"] == fields
+        assert "contact" not in await read(other)
+        assert "contact" not in await read(store.actor)
+        for word in ("示例公", "试人", " TEST@Example ", "A-01", "档案一"):
+            page = await service.page("customers", ArchiveQuery(keyword=word), owner)
+            assert page["total"] == 1 and page["items"][0]["id"] == created["id"]
+        for actor in (store.actor, other):
+            assert (await service.page("customers", ArchiveQuery(keyword="示例公"), actor))["total"] == 0
+            assert (await service.page("customers", ArchiveQuery(keyword="A-01"), actor))["total"] == 1
+        for word in ("示例地址", "_", "%"):
+            assert (await service.page("customers", ArchiveQuery(keyword=word), owner))["total"] == 0
+        assert (await service.options("customers", ArchiveQuery(org_id=store.org, keyword="示例公"), owner))["total"] == 0
+        assert "contact" not in (await service.options("customers", ArchiveQuery(org_id=store.org), owner))["items"][0]
+        with Session(store.engine) as session:
+            row = session.scalars(select(MesCustomerContact)).one()
+            assert all(value not in row.contact_encrypted for value in fields.values())
+            with pytest.raises(AppException):
+                customer_contact.decrypt_contact(owner.model_copy(update={"tenant_id": uuid4()}), row)
+        for actor in (store.actor, other):
+            with pytest.raises(AppException):
+                await service.save("customers", body(store, version_no=1, contact=fields), actor, created["id"])
+        await service.save("customers", body(store, version_no=1), store.actor, created["id"])
+        assert (await read(owner))["contact"] == fields
+        await service.save("customers", body(store, version_no=2, contact={"contact_info": None}), owner, created["id"])
+        assert (await read(owner))["contact"] == {**fields, "contact_info": None}
+        assert (await service.page("customers", ArchiveQuery(keyword="test@"), owner))["total"] == 0
+        second = await service.save("customers", {
+            **body(store), "record_no": "A-02", "record_name": "示例公司二", "is_active": False,
+            "contact": {"company_name": "示例公司二", "contact_info": "13812345678"},
+        }, owner)
+        page = await service.page("customers", ArchiveQuery(keyword="示例公司", page=2, page_size=1), owner)
+        assert page["total"] == 2 and page["items"][0]["id"] == second["id"]
+        assert (await service.page("customers", ArchiveQuery(keyword="123456", is_active=False), owner))["total"] == 1
+        assert (await service.page("customers", ArchiveQuery(keyword="示例公司", is_active=True), owner))["total"] == 1
+
     asyncio.run(run())

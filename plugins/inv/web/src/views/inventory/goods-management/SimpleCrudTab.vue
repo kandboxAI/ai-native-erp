@@ -143,10 +143,14 @@
               v-if="f.type === 'select'"
               v-model="form[f.prop]"
               :clearable="!f.required"
+              :value-on-clear="null"
               filterable
               style="width: 100%"
               :disabled="editing && f.readonlyOnEdit"
             >
+              <template v-if="f.selectedLabel" #label="{ value }">
+                <span>{{ f.selectedLabel(value) }}</span>
+              </template>
               <el-option
                 v-for="o in f.options ? f.options(form) : []"
                 :key="String(o.value)"
@@ -227,6 +231,7 @@ export type CrudField = {
   placeholder?: string;
   hint?: string;
   options?: (form: Row) => Option[];
+  selectedLabel?: (value: any) => string;
   createOnly?: boolean;
   readonlyOnEdit?: boolean;
   resetOnOrgChange?: boolean;
@@ -254,7 +259,7 @@ const props = defineProps<{
   dialogAppendToBody?: boolean;
   deleteConfirmMessage?: string;
 }>();
-const emit = defineEmits<{ changed: [] }>();
+const emit = defineEmits<{ changed: []; open: [] }>();
 
 const loading = ref(false);
 const saving = ref(false);
@@ -308,6 +313,7 @@ function openDialog(row?: Row) {
       ? (row[f.prop] ?? null)
       : (f.default ?? (f.type === "switch" ? false : null));
   });
+  emit("open");
   dialogVisible.value = true;
 }
 

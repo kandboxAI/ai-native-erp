@@ -1,14 +1,16 @@
 """制造档案的数据访问，所有查询均限定租户上下文及业务组织范围。"""
 from datetime import UTC, timedelta
 
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, any_, bindparam, Uuid
+from sqlalchemy.dialects.postgresql import ARRAY
 from app.auth.data_scope import DATA_SCOPE_RELATED, DATA_SCOPE_SELF
 from app.auth.scope_filters import alive_condition, org_column_scope_condition, resolve_effective_data_scope, scoped_conditions
 from app.framework.db.models import utc_now
-from .archive_models import MesCustomer, MesCustomerAssignment, MesProcess, MesProcessDependency, MesEquipment, MesEquipmentProcess
+from .archive_models import MesCustomer, MesCustomerContact, MesCustomerAssignment, MesProcess, MesProcessDependency, MesEquipment, MesEquipmentProcess
 
 
 CUSTOMER_LIST_PERMISSION = "mes:archive:customer:list"
+CUSTOMER_CONTACT_PERMISSION = "mes:archive:customer:contact"
 CUSTOMER_ASSIGN_PERMISSION = "mes:archive:customer:assign"
 
 
@@ -48,6 +50,39 @@ def generic_equipment_condition(equipment):
 
 
 class ArchiveRepository:
+    async def searchable_contacts(self, session, query, user):
+        """先按客户及联系资料权限过滤，再分批取密文，避免一次载入全部联系资料。"""
+        if CUSTOMER_CONTACT_PERMISSION not in user.permissions:
+            return
+        contact = MesCustomerContact
+        statement = select(contact).join(
+            MesCustomer, (contact.customer_id == MesCustomer.id) & (contact.org_id == MesCustomer.org_id)
+        ).where(*customer_scope_conditions(user, CUSTOMER_CONTACT_PERMISSION))
+        if query.org_id:
+            statement = statement.where(MesCustomer.org_id == query.org_id)
+        if query.is_active is not None:
+            statement = statement.where(MesCustomer.is_active == query.is_active)
+        statement = statement.order_by(contact.id).limit(256)
+        cursor = None
+        while True:
+            batch = statement if cursor is None else statement.where(contact.id > cursor)
+            rows = (await session.execute(batch)).scalars().all()
+            for row in rows:
+                yield row
+            if len(rows) < 256:
+                break
+            cursor = rows[-1].id
+
+    async def customer_contacts(self, session, customer_ids, user):
+        """仅返回有联系资料权限且在客户数据范围内的客户，区分未录入和无权限。"""
+        if not customer_ids or CUSTOMER_CONTACT_PERMISSION not in user.permissions:
+            return {}
+        contact = MesCustomerContact
+        statement = select(MesCustomer.id, contact).outerjoin(
+            contact, (contact.customer_id == MesCustomer.id) & (contact.org_id == MesCustomer.org_id)
+        ).where(MesCustomer.id.in_(customer_ids), *customer_scope_conditions(user, CUSTOMER_CONTACT_PERMISSION))
+        return {identifier: row for identifier, row in (await session.execute(statement)).all()}
+
     async def customer_assignments(self, session, customer_ids):
         if not customer_ids:
             return {}
@@ -88,7 +123,7 @@ class ArchiveRepository:
         # 同组织的档案修改串行，防止前置关系并发成环或刚校验的引用被停用。
         await session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"mes.archive:{org_id}", 0))))
 
-    async def page(self, session, spec, query, user, permission):
+    async def page(self, session, spec, query, user, permission, *, contact_matches=()):
         model, no, name = spec[:3]
         conditions = (customer_scope_conditions(user, permission) if model is MesCustomer
                       else scoped_conditions(model, user, permission))
@@ -99,8 +134,20 @@ class ArchiveRepository:
                 conditions.append(or_(equipment_process_condition(model, query.applicable_process_id), generic_equipment_condition(model)))
             if query.generic_equipment_only: conditions.append(generic_equipment_condition(model))
         if query.keyword:
-            value = f"%{query.keyword.strip()}%"
-            conditions.append(or_(getattr(model, no).ilike(value), getattr(model, name).ilike(value)))
+            value = query.keyword.strip()
+            if model is MesCustomer:
+                matches = [model.customer_no.icontains(value, autoescape=True),
+                           model.customer_name.icontains(value, autoescape=True)]
+                if contact_matches:
+                    # 大量匹配时用单个 UUID 数组，避免超过驱动的绑定参数上限。
+                    if len(contact_matches) > 10000 and session.get_bind().dialect.name == "postgresql":
+                        ids = bindparam("contact_ids", contact_matches, type_=ARRAY(Uuid()))
+                        matches.append(model.id == any_(ids))
+                    else:
+                        matches.append(model.id.in_(contact_matches))
+                conditions.append(or_(*matches))
+            else:
+                conditions.append(or_(getattr(model, no).ilike(f"%{value}%"), getattr(model, name).ilike(f"%{value}%")))
         total = (await session.execute(select(func.count()).select_from(model).where(*conditions))).scalar_one()
         rows = (await session.execute(select(model).where(*conditions).order_by(model.sort_no, getattr(model, no), model.id)
             .offset((query.page-1)*query.page_size).limit(query.page_size))).scalars().all()

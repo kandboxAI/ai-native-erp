@@ -23,6 +23,12 @@ async def customer_page(query: ArchiveQuery = Depends(), user=Depends(require_pe
     return paginated_response(**await service.page("customers", query, user))
 
 
+@router.post("/archives/customers/search")
+async def search_customers(query: ArchiveQuery, user=Depends(require_permissions([CUSTOMER_LIST_PERMISSION]))):
+    """联系资料关键词使用请求体传递，避免在访问日志网址中记录电话或邮箱。"""
+    return paginated_response(**await service.page("customers", query, user))
+
+
 @router.get("/archives/customers/salespeople")
 async def salespeople(org_id: UUID, keyword: str = Query("", max_length=128),
         user=Depends(require_permissions([permission("customers", "manage"), CUSTOMER_ASSIGN_PERMISSION]))):

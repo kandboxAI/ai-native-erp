@@ -10,9 +10,8 @@ async function loadCard(id: string) {
     margin: 4,
     errorCorrectionLevel: "M",
   });
-  const brand = __PRODUCT_BRANDING__;
   return {
-    page: renderCardPage(data, qr, brand.company_name || brand.title),
+    page: renderCardPage(data, qr),
     number: data.work_order_no,
   };
 }

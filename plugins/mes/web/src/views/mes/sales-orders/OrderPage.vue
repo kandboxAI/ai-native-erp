@@ -6,7 +6,6 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { hasPerms } from "@/utils/auth";
 import { notifyTodosChanged } from "@/utils/todoRefresh";
-import BrowserNotice from "../quotations/BrowserNotice.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import ActionButton from "@/components/ActionButton/index.vue";
 import RemoteSelect from "../components/RemoteSelect.vue";
@@ -716,7 +715,6 @@ async function back() {
           }}
         </p>
       </div>
-      <BrowserNotice v-if="!isNew && !order" />
       <el-button v-if="isNew || order" @click="back">返回列表</el-button
       ><ActionButton
         v-else-if="canCreate"

@@ -177,6 +177,7 @@
               noun="供应商"
               permission="supplier"
               :api="supplierApi"
+              @open="refreshSupplierOptions"
               :action-width="200"
               :filters="[
                 {
@@ -212,9 +213,22 @@
                 {
                   prop: 'settlement_cycle_code',
                   label: '结算周期',
-                  width: 90,
+                  width: 110,
+                  format: (r) => settlementLabel(r.settlement_cycle_code),
+                },
+                {
+                  prop: 'invoice_type_code',
+                  label: '发票类别',
+                  width: 100,
                   format: (r) =>
-                    label('md_settlement_cycle', r.settlement_cycle_code),
+                    label('md_supplier_invoice_type', r.invoice_type_code),
+                },
+                {
+                  prop: 'tax_rate_code',
+                  label: '税率',
+                  width: 100,
+                  format: (r) =>
+                    label('md_supplier_tax_rate', r.tax_rate_code),
                 },
                 {
                   prop: 'is_active',
@@ -259,7 +273,20 @@
                   prop: 'settlement_cycle_code',
                   label: '结算周期',
                   type: 'select',
-                  options: () => dictOptions('md_settlement_cycle'),
+                  options: settlementOptions,
+                  selectedLabel: settlementLabel,
+                },
+                {
+                  prop: 'invoice_type_code',
+                  label: '发票类别',
+                  type: 'select',
+                  options: () => dictOptions('md_supplier_invoice_type'),
+                },
+                {
+                  prop: 'tax_rate_code',
+                  label: '税率',
+                  type: 'select',
+                  options: () => dictOptions('md_supplier_tax_rate'),
                 },
                 {
                   prop: 'is_active',
@@ -549,6 +576,25 @@ const { meta, loadMeta, label } = useInventoryMeta();
 const dictOptions = (code: string) =>
   (meta.value[code] ?? []).map((o) => ({ label: o.label, value: o.value }));
 
+const settlementOptions = () =>
+  dictOptions("md_settlement_cycle").filter(o => o.value !== "monthly");
+const settlementLabel = (value?: string | null) =>
+  value === "monthly" ? "月结（历史）" : label("md_settlement_cycle", value);
+
+async function refreshSupplierOptions() {
+  await loadMeta(true);
+  const missing = [
+    ["md_settlement_cycle", "结算周期"],
+    ["md_supplier_invoice_type", "供应商发票类别"],
+    ["md_supplier_tax_rate", "供应商税率"],
+  ].filter(([code]) => !meta.value[code]?.length);
+  if (missing.length) {
+    ElMessage.warning(
+      `未加载到${missing.map(([, name]) => name).join("、")}，请检查服务连接及「系统管理 → 字典管理」中的字典项后重新打开表单`,
+    );
+  }
+}
+
 const categories = ref<{ id: string; category_name: string }[]>([]);
 const categoryOptions = computed(() =>
   categories.value.map((c) => ({ label: c.category_name, value: c.id })),
@@ -714,7 +760,10 @@ async function refreshPermissions() {
   try {
     await useUserStoreHook().refreshCurrentUser();
     if (!availableTabs.value.length) return;
-    await Promise.all([loadMeta(), loadOrgOptions()]);
+    await Promise.all([
+      loadMeta(availableTabs.value.includes("suppliers")),
+      loadOrgOptions(),
+    ]);
     await Promise.all([
       hasPerms("inventory_product_category:list") ||
       hasPerms("inventory_product:list")

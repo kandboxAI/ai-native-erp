@@ -22,7 +22,7 @@ const sample = {
 };
 
 const render = (overrides = {}) =>
-  renderWorkOrderCard({ ...sample, ...overrides }, "data:image/png;base64,TEST", "示例公司");
+  renderWorkOrderCard({ ...sample, ...overrides }, "data:image/png;base64,TEST");
 
 test("批量打印按选择顺序分页并只调用一次打印，失败不输出部分卡片", async () => {
   const require = createRequire(new URL("../../../core/web/package.json", import.meta.url));
@@ -54,6 +54,7 @@ test("批量打印按选择顺序分页并只调用一次打印，失败不输�
   assert.deepEqual(progress, [4, 5]);
   assert.equal(printed.length, 2);
   assert.equal(printed[1], "print");
+  assert.doesNotMatch(printed[0], /<h1|示例公司/);
   assert.match(printed[0], /main \+ main \{ break-before: page/);
   assert.deepEqual(printed[0].match(/QR-P-\d/g), orders.map(order => "QR-" + order.id));
   await assert.rejects(module.exports.printProjectCards("P", [
@@ -64,7 +65,8 @@ test("批量打印按选择顺序分页并只调用一次打印，失败不输�
 
 test("工单卡使用产品工单编码、实际下单日及工单快照，工序说明安全转义", () => {
   const html = render();
-  assert.ok(html.includes("<h1>示例公司</h1>"));
+  assert.doesNotMatch(html, /<h1|示例公司/);
+  assert.match(html, /工单二维码/);
   assert.ok(!html.includes(sample.product_item_no));
   assert.ok(!html.includes(sample.note));
   assert.ok(!render({ product_note: null }).includes(sample.note));

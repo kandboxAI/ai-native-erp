@@ -21,6 +21,8 @@ class MdSupplier(SQLModel, table=True):
     contact_phone: str | None = Field(default=None, max_length=32, nullable=True, sa_column_kwargs={'comment': '联系电话；敏感：个人'})
     settlement_method_code: str | None = Field(default=None, max_length=64, nullable=True, sa_column_kwargs={'comment': '结算方式；字典 md_settlement_method'})
     settlement_cycle_code: str | None = Field(default=None, max_length=64, nullable=True, sa_column_kwargs={'comment': '结算周期；字典 md_settlement_cycle'})
+    invoice_type_code: str | None = Field(default=None, max_length=64, nullable=True, sa_column_kwargs={'comment': '发票类别；字典 md_supplier_invoice_type'})
+    tax_rate_code: str | None = Field(default=None, max_length=64, nullable=True, sa_column_kwargs={'comment': '税率（%）；字典 md_supplier_tax_rate'})
     is_active: bool = bool_field('是否启用', default=True)
     created_at: datetime = created_at_field()
     created_by: UUID | None = audit_user_field('创建人；系统任务创建时为空', ondelete='SET NULL')

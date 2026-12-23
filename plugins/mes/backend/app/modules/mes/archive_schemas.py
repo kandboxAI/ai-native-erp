@@ -22,7 +22,16 @@ class ArchiveBody(BaseModel):
     version_no: int | None = Field(default=None, ge=1)
 
 
+class CustomerContact(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    company_name: str | None = Field(default=None, max_length=256)
+    company_address: str | None = Field(default=None, max_length=512)
+    contact_name: str | None = Field(default=None, max_length=128)
+    contact_info: str | None = Field(default=None, max_length=256)
+
+
 class CustomerBody(ArchiveBody):
+    contact: CustomerContact | None = None
     reconciliation_mode_code: Literal["by_item", "by_order"] = "by_item"
     sales_user_id: UUID | None = None
 

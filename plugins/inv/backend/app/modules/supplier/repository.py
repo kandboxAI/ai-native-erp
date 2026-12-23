@@ -27,6 +27,8 @@ PARTY_TYPE_PERSON = "person"
 
 
 async def _normalize_supplier(session: AsyncSession, data: dict[str, Any], current_user: AuthenticatedUser, entity) -> dict[str, Any]:
+    if data.get("settlement_cycle_code") == "monthly" and getattr(entity, "settlement_cycle_code", None) != "monthly":
+        raise AppException("原月结选项已停用，请选择具体结算周期", status_code=status.HTTP_400_BAD_REQUEST)
     if entity is None and not data.get("supplier_no"):
         data["supplier_no"] = f"GYS-{uuid7().hex[-8:].upper()}"
     category_id = data.get("category_id")
@@ -304,6 +306,8 @@ repository = SupplierRepository(
         "contact_phone",
         "settlement_method_code",
         "settlement_cycle_code",
+        "invoice_type_code",
+        "tax_rate_code",
         "is_active",
     ],
     searchable_columns=["supplier_no", "contact_name"],

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useNav } from "@/layout/hooks/useNav";
+import BrowserNotice from "./BrowserNotice.vue";
 import LaySearch from "../lay-search/index.vue";
 import { useTranslationLang } from "@/layout/hooks/useTranslationLang";
 import DesktopModeSwitch from "./DesktopModeSwitch.vue";
@@ -29,10 +30,11 @@ const {
 
 const { t, locale, translationCh, translationEn } = useTranslationLang();
 
+const noticeVisible = ref(false);
 const userMenuVisible = ref(false);
 const languageMenuVisible = ref(false);
 const menuObscuresAssistant = computed(
-  () => userMenuVisible.value || languageMenuVisible.value
+  () => userMenuVisible.value || languageMenuVisible.value || noticeVisible.value
 );
 
 // 原生助手不参与网页层叠，顶部菜单展开时复用静态预览让出显示区域。
@@ -53,6 +55,7 @@ onBeforeUnmount(() => {
   <div :class="['navbar-actions', compact && 'navbar-actions--compact']">
     <!-- 菜单搜索 -->
     <LaySearch id="header-search" />
+    <BrowserNotice @visible-change="noticeVisible = $event" />
     <span
       class="set-icon navbar-bg-hover hover:[&>svg]:animate-scale-bounce"
       :title="t('buttons.pureOpenSystemSet')"
