@@ -8,6 +8,7 @@ import { getToken, hasPerms } from "@/utils/auth";
 
 const POLL_MS = 8000;
 const SEEN_KEY = "erp.browserNotify.seen";
+const CLEARED_KEY = "erp.browserNotify.cleared.";
 
 type BrowserAlert = {
   id: string;
@@ -22,6 +23,8 @@ let generation = 0;
 let todosDirty = false;
 let owner = "";
 let seen = new Set<string>();
+let cleared = new Set<string>();
+let syncedIds: string[] = [];
 const popups = new Set<ReturnType<typeof ElNotification>>();
 
 function permission() {
@@ -69,9 +72,11 @@ export function testNotice() {
   }
 }
 
-function readSeen(): Set<string> {
+function readIds(persistent = false): Set<string> {
   try {
-    const raw = sessionStorage.getItem(SEEN_KEY + "." + owner);
+    const raw = persistent
+      ? window.localStorage.getItem(CLEARED_KEY + owner)
+      : sessionStorage.getItem(SEEN_KEY + "." + owner);
     const values = raw ? (JSON.parse(raw) as unknown) : [];
     return new Set(
       Array.isArray(values)
@@ -80,6 +85,29 @@ function readSeen(): Set<string> {
     );
   } catch {
     return new Set();
+  }
+}
+
+export function clearNotices() {
+  if (!owner || owner !== account() || !noticeState.items.length) return;
+  const persist = !!getToken()?.userId;
+  if (persist) {
+    for (const id of readIds(true)) cleared.add(id);
+  }
+  for (const item of noticeState.items) cleared.add(item.id);
+  noticeState.items = [];
+  noticeState.feedback = "";
+  for (const popup of popups) popup.close();
+  popups.clear();
+  if (persist) {
+    try {
+      window.localStorage.setItem(
+        CLEARED_KEY + owner,
+        JSON.stringify([...cleared]),
+      );
+    } catch {
+      noticeState.feedback = "浏览器未能保存清空记录，刷新后可能再次显示。";
+    }
   }
 }
 
@@ -131,7 +159,8 @@ export function openRecentNotice(row: BrowserAlert) {
 
 function deliver(row: BrowserAlert, router: Router, current: number) {
   const title = row.title;
-  const valid = () => current === generation && owner === account();
+  const valid = () =>
+    current === generation && owner === account() && !cleared.has(row.id);
   const open = () => {
     if (valid()) openNotice(row, router);
   };
@@ -178,6 +207,8 @@ function resetInbox() {
   popups.clear();
   owner = "";
   seen.clear();
+  cleared.clear();
+  syncedIds = [];
   Object.assign(noticeState, {
     loading: false,
     failed: false,
@@ -197,7 +228,7 @@ export async function refreshNotices() {
   if (!sources.length) return;
   if (!owner) {
     owner = id;
-    if (getToken()?.userId) seen = readSeen();
+    if (getToken()?.userId) seen = readIds();
   }
   const current = generation;
   noticeState.loading = true;
@@ -216,13 +247,18 @@ export async function refreshNotices() {
     if (current !== generation || id !== account()) return;
     noticeState.failed = results.some((result) => result.status === "rejected");
     if (results.every((result) => result.status === "rejected")) return;
-    const items = results.flatMap((result) =>
+    const received = results.flatMap((result) =>
       result.status === "fulfilled" ? result.value : [],
     );
-    const previous = noticeState.items;
+    // 待办刷新依据服务端原始列表，清空面板不会改变业务待办。
     const changed =
-      previous.length !== items.length ||
-      previous.some((item, i) => item.id !== items[i].id);
+      syncedIds.length !== received.length ||
+      syncedIds.some((id, i) => id !== received[i].id);
+    syncedIds = received.map((row) => row.id);
+    if (getToken()?.userId) {
+      for (const id of readIds(true)) cleared.add(id);
+    }
+    const items = received.filter((row) => !cleared.has(row.id));
     noticeState.checked = new Date().toLocaleTimeString();
     noticeState.items = items;
     if (changed) todosDirty = true;

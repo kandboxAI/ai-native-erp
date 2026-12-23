@@ -159,7 +159,7 @@ def test_import_rejects_environment_files_and_secret_templates_even_with_valid_h
         inspect_package(source, package)
 
 
-def test_mes_template_covers_every_cnc_setting_without_credentials():
+def test_mes_template_covers_cnc_and_contact_settings_without_credentials():
     root = Path(__file__).resolve().parents[4]
     if not (root / "plugins/mes/plugin.toml").is_file():
         pytest.skip("纯底座未安装 MES")
@@ -167,6 +167,13 @@ def test_mes_template_covers_every_cnc_setting_without_credentials():
 
     manifest = read_plugin_manifest(root / "plugins/mes/plugin.toml")
     values = dotenv_values(root / "plugins/mes" / manifest.configuration.template)
-    assert set(values) == {"MES_CNC_" + name.upper() for name in Settings.model_fields}
+    from app.modules.mes.customer_contact import ContactSettings
+
+    assert set(values) == {
+        cls.model_config["env_prefix"] + name.upper()
+        for cls in (Settings, ContactSettings)
+        for name in cls.model_fields
+    }
+    assert "MES_CUSTOMER_CONTACT_KEY" in manifest.configuration.secret_keys
     assert all(not values[name] for name in manifest.configuration.secret_keys)
     assert not (root / "plugins/core/backend/config/plugin/mes.env").is_file() or "plugins/core/backend/config/plugin/*.env" in (root / ".gitignore").read_text(encoding="utf-8")

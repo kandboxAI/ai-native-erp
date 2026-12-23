@@ -45,6 +45,10 @@ async function setup(permission, allowed = "mes:quotation:list") {
     close() {}
   }
   const win = {
+    localStorage: {
+      getItem: key => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+    },
     isSecureContext: true,
     Notification,
     addEventListener() {},
@@ -54,12 +58,12 @@ async function setup(permission, allowed = "mes:quotation:list") {
   };
   const modules = {
     "virtual:browser-notices": registered.exports.default,
-    "@/utils/todoRefresh": { notifyTodosChanged: () => {} },
+    "@/utils/todoRefresh": { notifyTodosChanged: () => { env.refreshes = (env.refreshes || 0) + 1; } },
     vue: { reactive: (x) => x },
     "element-plus": {
       ElNotification: (options) => {
         page.push(options);
-        return { close() {} };
+        return { close() { options.closed = true; } };
       },
     },
     "@/utils/auth": {
@@ -106,6 +110,36 @@ async function setup(permission, allowed = "mes:quotation:list") {
   await new Promise(resolve => setImmediate(resolve));
   return { desktop, page, links, env, api };
 }
+
+test("清空只影响本账号的提醒，轮询、切换账号和新版本互不干扰", async () => {
+  const { api, env, page } = await setup("denied");
+  const refreshed = env.refreshes;
+  const syncing = api.refreshNotices();
+  api.clearNotices();
+  assert.equal(api.noticeState.items.length, 0);
+  assert.equal(page[0].closed, true);
+  await syncing;
+  await api.refreshNotices();
+  assert.equal(api.noticeState.items.length, 0);
+  assert.equal(env.refreshes, refreshed);
+  env.userId = "another";
+  await api.refreshNotices();
+  assert.equal(api.noticeState.items.length, 1);
+  env.userId = "engineer";
+  await api.refreshNotices();
+  assert.equal(api.noticeState.items.length, 0);
+  env.id = "2";
+  await api.refreshNotices();
+  assert.equal(api.noticeState.items[0].id, "2");
+  assert.equal(page.length, 3);
+});
+
+test("清空后延迟的桌面通知失败回调不再弹出旧提醒", async () => {
+  const { api, desktop, page } = await setup("granted");
+  api.clearNotices();
+  desktop[0].onerror();
+  assert.equal(page.length, 0);
+});
 
 test("授权前页面提示，显式授权后测试与新单提醒，轮询去重", async () => {
   const { api, desktop, page, links, env } = await setup("default");

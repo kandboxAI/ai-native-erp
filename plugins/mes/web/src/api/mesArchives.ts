@@ -15,6 +15,12 @@ export type ArchiveRecord = {
   sort_no: number;
   is_active: boolean;
   description?: string;
+  contact?: {
+    company_name?: string | null;
+    company_address?: string | null;
+    contact_name?: string | null;
+    contact_info?: string | null;
+  };
   reconciliation_mode_code?: string;
   sales_user_id?: string | null;
   sales_user_name?: string | null;
@@ -51,16 +57,23 @@ export type ArchiveOption = MesOption & {
 };
 export const archivePermission = (kind: ArchiveKind) =>
   `mes:archive:${{ customers: "customer", "project-stages": "stage", processes: "process", equipment: "equipment", requirements: "requirement" }[kind]}:manage`;
+export const customerContactPermission = "mes:archive:customer:contact";
 export const customerAssignmentPermission = "mes:archive:customer:assign";
 export const getArchives = (
   kind: ArchiveKind,
   params: Record<string, unknown>,
 ) =>
-  http.request<ApiResponse<MesPage<ArchiveRecord>>>(
-    "get",
-    `/api/mes/archives/${kind}`,
-    { params: deliveryParams(params) },
-  );
+  kind === "customers" && String(params.keyword ?? "").trim()
+    ? http.request<ApiResponse<MesPage<ArchiveRecord>>>(
+        "post",
+        "/api/mes/archives/customers/search",
+        { data: deliveryParams(params) },
+      )
+    : http.request<ApiResponse<MesPage<ArchiveRecord>>>(
+        "get",
+        `/api/mes/archives/${kind}`,
+        { params: deliveryParams(params) },
+      );
 export const saveArchive = (
   kind: ArchiveKind,
   id: string | undefined,

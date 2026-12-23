@@ -214,6 +214,8 @@ export type Supplier = {
   contact_phone?: string | null;
   settlement_method_code?: string | null;
   settlement_cycle_code?: string | null;
+  invoice_type_code?: "ordinary" | "special" | null;
+  tax_rate_code?: "1" | "3" | "13" | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -228,6 +230,8 @@ export type SupplierBody = {
   contact_phone?: string | null;
   settlement_method_code?: string | null;
   settlement_cycle_code?: string | null;
+  invoice_type_code?: "ordinary" | "special" | null;
+  tax_rate_code?: "1" | "3" | "13" | null;
   is_active?: boolean;
 };
 

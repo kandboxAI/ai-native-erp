@@ -24,4 +24,4 @@ package_files = ["miniprogram/src/api/mesProduction.ts", "web/src/api/mes.ts", "
 [configuration]
 env_prefix = "MES_"
 template = "config/.env.example"
-secret_keys = ["MES_CNC_AI_API_KEY", "MES_CNC_PADDLEOCR_ACCESS_TOKEN"]
+secret_keys = ["MES_CUSTOMER_CONTACT_KEY", "MES_CNC_AI_API_KEY", "MES_CNC_PADDLEOCR_ACCESS_TOKEN"]

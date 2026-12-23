@@ -34,6 +34,25 @@ class MesCustomer(ArchiveFields, table=True):
     reconciliation_mode_code: str = Field(default="by_item", max_length=64, sa_column_kwargs={"comment": "对账展示方式；字典 mes_reconciliation_mode；当前对账仍以本司已出货数量为准"})
 
 
+class MesCustomerContact(SQLModel, table=True):
+    __tablename__ = "mes_customer_contact"
+    __table_args__ = (
+        Index("uk_mes_customer_contact_customer_id", "customer_id", unique=True),
+        {"comment": "客户联系资料；每个制造客户至多一条加密资料，访问受客户范围与联系资料权限限制。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete="RESTRICT")
+    customer_id: UUID = Field(foreign_key="mes_customer.id", ondelete="RESTRICT",
+                              sa_column_kwargs={"comment": "同组织制造客户档案"})
+    contact_encrypted: str = Field(sa_type=Text, sa_column_kwargs={
+        "comment": "公司全称、公司地址、联系人和联系方式的认证加密密文；敏感：机密"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="SET NULL")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="SET NULL")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
 class MesCustomerAssignment(SQLModel, table=True):
     __tablename__ = "mes_customer_assignment"
     __table_args__ = (

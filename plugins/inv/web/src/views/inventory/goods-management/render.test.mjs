@@ -25,7 +25,7 @@ const compiled = ts.transpileModule(
   },
 ).outputText;
 
-async function render(grants, error, props = {}) {
+async function render(grants, error, props = {}, meta = {}, inspectCrud) {
   const menuView = typeof props === "string" ? props : undefined;
   props = typeof props === "string" ? {} : props;
   const permissions = ref([]); // Reproduce the stale login cache before /auth/me returns.
@@ -89,7 +89,10 @@ async function render(grants, error, props = {}) {
     },
   };
   const crudTab = {
-    props: ["noun"],
+    props: ["noun", "fields", "columns", "onOpen"],
+    mounted() {
+      inspectCrud?.(this.$props);
+    },
     setup:
       (props, { slots }) =>
       () =>
@@ -144,11 +147,17 @@ async function render(grants, error, props = {}) {
             orgOptions: ref([]),
             loadOrgOptions: async () => {},
           }),
-          useInventoryMeta: () => ({
-            meta: ref({}),
-            loadMeta: async () => {},
-            label: () => "",
-          }),
+          useInventoryMeta: () => {
+            const current = ref({});
+            return {
+              meta: current,
+              loadMeta: async (force) => {
+                if (force) current.value = { ...meta };
+              },
+              label: (key, value) =>
+                current.value[key]?.find(o => o.value === value)?.label,
+            };
+          },
         };
       if (id === "./tabAccess") return tabModule;
       if (id === "./ItemTab.vue") return { __esModule: true, default: itemTab };
@@ -259,6 +268,48 @@ test("MES supplier archive displays only the authorized shared supplier pane", a
   );
   assert.ok(text.includes("供应商档案") && text.includes("供应商列表"));
   assert.ok(!text.includes("物料列表") && !text.includes("仓库列表"));
+});
+
+test("供应商档案的结算周期、发票类别和税率下拉与列表使用相同字典", async () => {
+  const meta = {
+    md_settlement_cycle: [
+      { value: "monthly_60", label: "月结60天" },
+      { value: "monthly", label: "月结" },
+    ],
+    md_supplier_invoice_type: [{ value: "special", label: "专票" }],
+    md_supplier_tax_rate: [{ value: "13", label: "13%" }],
+  };
+  let supplier;
+  await render(
+    ["supplier:list"],
+    undefined,
+    { onlyTab: "suppliers", title: "供应商档案" },
+    meta,
+    props => {
+      if (props.noun === "供应商") supplier = props;
+    },
+  );
+  for (const [prop, key] of [
+    ["settlement_cycle_code", "md_settlement_cycle"],
+    ["invoice_type_code", "md_supplier_invoice_type"],
+    ["tax_rate_code", "md_supplier_tax_rate"],
+  ]) {
+    const field = supplier.fields.find(f => f.prop === prop);
+    const column = supplier.columns.find(c => c.prop === prop);
+    assert.equal(field.type, "select");
+    const [option] = field.options();
+    assert.equal(option.value, meta[key][0].value);
+    assert.equal(column.format({ [prop]: option.value }), meta[key][0].label);
+  }
+  const cycle = supplier.fields.find(f => f.prop === "settlement_cycle_code");
+  assert.equal(cycle.options().length, 1);
+  assert.equal(cycle.selectedLabel("monthly"), "月结（历史）");
+  const column = supplier.columns.find(c => c.prop === cycle.prop);
+  assert.equal(column.format({ settlement_cycle_code: "monthly" }), "月结（历史）");
+  meta.md_supplier_tax_rate = [{ value: "3", label: "3%" }];
+  await supplier.onOpen();
+  const rate = supplier.fields.find(f => f.prop === "tax_rate_code");
+  assert.equal(rate.options()[0].label, "3%");
 });
 
 test("a warehouse menu stays on its requested function after the login cache is refreshed", async () => {

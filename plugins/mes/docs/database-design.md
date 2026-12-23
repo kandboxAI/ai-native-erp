@@ -108,6 +108,7 @@ MES 业务表与 L1、inv 位于当前租户 schema，以 mes_ 前缀及模块�
 | mes_exception_event | 一次异常登记、办理、复核或提醒的追加事实 | case_id → 异常单；责任人与期限按当时保留 |
 | mes_quality_inspection | 一次整工序检验与放行/退回事实 | operation_id / execution_id；保存报工累计及工序修订快照，只追加 |
 | mes_customer | 本组织业务客户代号及简称 | 项目可空 customer_id 引用；名称按选用时快照保存 |
+| mes_customer_contact | 一个客户的一份加密联系资料 | 同组织 customer_id 唯一关联 mes_customer，包含公司全称、地址、联系人和联系方式。随客户范围过滤，需独立联系资料权限。 |
 | mes_customer_assignment | 客户分配给业务员的一段有效期间 | 同组织 customer_id → mes_customer；sales_user_id → sys_user；valid_to 为空表示当前归属；改派时关闭原期间并新建连续期间。旧客户由管理员确认并分配 |
 | mes_project_stage | 工艺归类阶段 | 供工艺与工序阶段快照引用，不替代状态机 |
 | mes_process_requirement | 可复用操作要求和定价说明 | 工艺和路线选用；定价不自动执行 |

@@ -44,7 +44,7 @@ DEMO_REMARK = "演示："
 
 SUPPLIER_CATEGORIES = ["办公用品", "教学设备", "清洁卫生"]
 SUPPLIERS = [
-    ("GYS-DEMO-01", "演示办公用品供应商", "办公用品", "bank_transfer", "monthly"),
+    ("GYS-DEMO-01", "演示办公用品供应商", "办公用品", "bank_transfer", "monthly_30"),
     ("GYS-DEMO-02", "演示设备供应商", "教学设备", "bank_transfer", "per_order"),
     ("GYS-DEMO-03", "演示清洁用品供应商", "清洁卫生", "cash", "per_order"),
 ]

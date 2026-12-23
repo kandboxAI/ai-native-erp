@@ -4,9 +4,10 @@ from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from app.modules.user_profile.public import business_assignee_options, business_assignee_reference, user_display_names
-from .archive_models import MesCustomer, MesProjectStage, MesProcess, MesEquipment, MesProcessRequirement
+from .customer_contact import decrypt_contact, encrypt_contact
+from .archive_models import MesCustomer, MesCustomerContact, MesProjectStage, MesProcess, MesEquipment, MesProcessRequirement
 from .archive_schemas import ArchiveBody, CustomerBody, EquipmentBody, ProcessBody, RequirementBody, ArchiveQuery
-from .archive_repository import CUSTOMER_ASSIGN_PERMISSION, CUSTOMER_LIST_PERMISSION, archive_repository as repo
+from .archive_repository import CUSTOMER_CONTACT_PERMISSION, CUSTOMER_ASSIGN_PERMISSION, CUSTOMER_LIST_PERMISSION, archive_repository as repo
 
 # 明确白名单，不从请求导入模型或拼接表名。
 ARCHIVES = {
@@ -70,10 +71,24 @@ class ArchiveService:
         key = permission(kind, "list")
         require(user, key)
         async with get_session_context() as session:
-            rows, total = await repo.page(session, ARCHIVES[kind], query, user, key)
+            contact_matches = []
+            keyword = (query.keyword or "").strip().casefold()
+            if kind == "customers" and keyword and CUSTOMER_CONTACT_PERMISSION in user.permissions:
+                async for row in repo.searchable_contacts(session, query, user):
+                    contact = decrypt_contact(user, row)
+                    if any(keyword in (value or "").casefold() for value in (
+                        contact.company_name, contact.contact_name, contact.contact_info
+                    )):
+                        contact_matches.append(row.customer_id)
+            rows, total = await repo.page(session, ARCHIVES[kind], query, user, key, contact_matches=contact_matches)
             items = [await self.item(session, kind, row) for row in rows]
             if kind == "customers":
                 await self.add_customer_salespeople(session, items)
+                contacts = await repo.customer_contacts(session, [item["id"] for item in items], user)
+                for item in items:
+                    if item["id"] in contacts:
+                        row = contacts[item["id"]]
+                        item["contact"] = decrypt_contact(user, row).model_dump() if row else {}
             return dict(items=items, total=total, page=query.page, page_size=query.page_size)
 
     async def add_customer_salespeople(self, session, items):
@@ -91,6 +106,25 @@ class ArchiveService:
         async with get_session_context() as session:
             return await business_assignee_options(session, user, org_id, CUSTOMER_ASSIGN_PERMISSION,
                 required_permissions=[CUSTOMER_LIST_PERMISSION], keyword=keyword)
+
+    async def save_contact(self, session, customer, contact, user):
+        require(user, CUSTOMER_CONTACT_PERMISSION)
+        contacts = await repo.customer_contacts(session, [customer.id], user)
+        if customer.id not in contacts:
+            raise AppException("无权维护该客户的联系资料", 403)
+        row = contacts[customer.id]
+        if row is None:
+            if not any(contact.model_dump().values()):
+                return
+            row = MesCustomerContact(org_id=customer.org_id, customer_id=customer.id, created_by=user.user_id)
+        else:
+            previous = decrypt_contact(user, row)
+            contact = previous.model_copy(update=contact.model_dump(exclude_unset=True))
+            if previous == contact:
+                return
+        row.contact_encrypted = encrypt_contact(user, row, contact)
+        row.updated_at, row.updated_by = utc_now(), user.user_id
+        repo.add(session, row)
 
     async def save_customer_assignment(self, session, row, sales_user_id, user, *, is_new):
         if sales_user_id is None:
@@ -161,7 +195,7 @@ class ArchiveService:
                 process=await self.reference(session, MesProcess, process_identifier, org_id,
                     allow_inactive=process_identifier in current_process_ids)
                 if process.is_equipment_required is False:raise AppException("不占用本厂机器的工艺不能绑定加工设备",409)
-        fields = body.model_dump(exclude={"org_id", "record_no", "record_name", "version_no", "previous_process_ids", "process_ids", "sales_user_id"})
+        fields = body.model_dump(exclude={"contact", "org_id", "record_no", "record_name", "version_no", "previous_process_ids", "process_ids", "sales_user_id"})
         if kind=="processes":
             for field in ("is_equipment_required","execution_kind_code"):
                 if field not in body.model_fields_set:fields.pop(field,None)
@@ -172,7 +206,12 @@ class ArchiveService:
         repo.add(session, row)
         await session.flush()
         if kind == "customers":
+            if identifier and body.contact is not None:
+                await self.save_contact(session, row, body.contact, user)
             await self.save_customer_assignment(session, row, body.sales_user_id, user, is_new=identifier is None)
+            if not identifier and body.contact is not None:
+                await session.flush()
+                await self.save_contact(session, row, body.contact, user)
         if kind == "processes": await repo.replace_dependencies(session, org_id, row.id, body.previous_process_ids, user.user_id)
         if kind == "equipment": await repo.replace_equipment_processes(session, row, process_ids, user.user_id)
         await session.flush()

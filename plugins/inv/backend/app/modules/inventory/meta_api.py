@@ -17,6 +17,8 @@ INVENTORY_DICTS = (
     "md_party_type",
     "md_settlement_method",
     "md_settlement_cycle",
+    "md_supplier_invoice_type",
+    "md_supplier_tax_rate",
     "md_currency",
     "inv_stock_status",
     "inv_stock_direction",
@@ -37,4 +39,8 @@ async def inventory_options(current_user: AuthenticatedUser = Depends(get_curren
             dict_code: [{"value": code, "label": name} for code, name in await repository.dict_items(session, dict_code)]
             for dict_code in INVENTORY_DICTS
         }
+    # 已开通的租户可能仍有旧版“月结”字典项，仅供历史档案展示。
+    data["md_settlement_cycle"] = [
+        item for item in data["md_settlement_cycle"] if item["value"] != "monthly"
+    ]
     return success_response(data)

@@ -31,8 +31,8 @@ export function useOrgOptions() {
 
 export function useInventoryMeta() {
   const meta = ref<InventoryMetaOptions>({});
-  async function loadMeta() {
-    meta.value = await loadInventoryMeta();
+  async function loadMeta(force = false) {
+    meta.value = await loadInventoryMeta(force);
   }
   const label = (dictCode: string, value?: string | null) =>
     dictLabel(meta.value, dictCode, value);

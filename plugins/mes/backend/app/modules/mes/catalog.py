@@ -46,6 +46,7 @@ PERMISSIONS = [
     PermissionDef("mes:sales_order:manage", "确认客户订单", "mes"),
     PermissionDef("mes:sales_order:final_approve", "客户订单终审（可跨部门）", "mes"),
     PermissionDef("mes:sales_order:release", "按客户订单下达生产需求", "mes"),
+    PermissionDef("mes:archive:customer:contact", "访问客户公司及联系资料", "mes"),
     PermissionDef("mes:archive:customer:assign", "分配客户业务员", "mes"),
     PermissionDef("mes:production_report:external", "委外工序报工", "mes"),
     PermissionDef("mes:production_report:create", "提交现场报工", "mes"),

@@ -14,6 +14,7 @@ import {
   archiveOrganizations,
   archiveOptions,
   customerAssignmentPermission,
+  customerContactPermission,
   customerSalespeople,
   type ArchiveKind,
   type ArchiveRecord,
@@ -62,6 +63,19 @@ const empty = () => ({
 });
 const form = reactive(empty());
 const canManage = computed(() => hasPerms(archivePermission(props.kind)));
+const contactFields = [
+  { key: "company_name", label: "客户公司名称", max: 256, width: 200, hint: "请输入公司全称" },
+  { key: "company_address", label: "公司地址", max: 512, width: 220, hint: "请输入详细地址" },
+  { key: "contact_name", label: "联系人", max: 128, width: 120, hint: "请输入联系人姓名" },
+  { key: "contact_info", label: "联系方式", max: 256, width: 180, hint: "电话、邮箱或其他联系方式" },
+] as const;
+const contact = reactive({ company_name: "", company_address: "", contact_name: "", contact_info: "" });
+const canAccessContact = computed(
+  () => props.kind === "customers" && hasPerms(customerContactPermission),
+);
+const canEditContact = computed(
+  () => canAccessContact.value && (!editing.value || !!editing.value.contact),
+);
 const canAssign = computed(
   () => props.kind === "customers" && hasPerms(customerAssignmentPermission),
 );
@@ -114,6 +128,7 @@ function search() {
 function edit(row?: ArchiveRecord) {
   editing.value = row;
   Object.assign(form, empty(), row || {});
+  for (const { key } of contactFields) contact[key] = row?.contact?.[key] ?? "";
   form.sales_user_id = initialSalesperson.value?.value || "";
   form.previous_process_ids = [...(row?.previous_process_ids || [])];
   form.process_ids = [
@@ -200,6 +215,12 @@ async function save() {
   };
   if (props.kind === "customers") {
     data.reconciliation_mode_code = form.reconciliation_mode_code;
+    if (canEditContact.value) {
+      const changes = contactFields
+        .filter(({ key }) => contact[key].trim() !== (editing.value?.contact?.[key] ?? ""))
+        .map(({ key }) => [key, contact[key].trim() || null]);
+      if (changes.length) data.contact = Object.fromEntries(changes);
+    }
     if (
       canAssign.value &&
       form.sales_user_id &&
@@ -254,7 +275,12 @@ onMounted(load);
         ><el-form-item
           ><el-input
             v-model="keyword"
-            placeholder="编号 / 名称"
+            :placeholder="
+              canAccessContact
+                ? '编号 / 简称 / 公司名称 / 联系人 / 联系方式'
+                : kind === 'customers' ? '编号 / 简称' : '编号 / 名称'
+            "
+            :style="canAccessContact ? { width: 'min(360px, 72vw)' } : undefined"
             clearable
             @keyup.enter="search" /></el-form-item
         ><el-form-item
@@ -284,7 +310,19 @@ onMounted(load);
           prop="record_no"
           label="编号"
           min-width="140"
-        /><el-table-column prop="record_name" label="名称" min-width="170" />
+        /><el-table-column prop="record_name" :label="kind === 'customers' ? '客户简称' : '名称'" min-width="170" />
+        <template v-if="canAccessContact">
+          <el-table-column
+            v-for="field in contactFields"
+            :key="field.key"
+            :prop="`contact.${field.key}`"
+            :label="field.label"
+            :min-width="field.width"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">{{ row.contact?.[field.key] || "—" }}</template>
+          </el-table-column>
+        </template>
         <el-table-column
           v-if="kind === 'customers'"
           label="归属业务员"
@@ -360,7 +398,8 @@ onMounted(load);
     <el-dialog
       v-model="visible"
       :title="`${editing ? '编辑' : '新增'}${title}`"
-      width="680px"
+      width="min(680px, 94vw)"
+      :top="kind === 'customers' ? '4vh' : '15vh'"
       :close-on-click-modal="false"
       destroy-on-close
     >
@@ -382,12 +421,24 @@ onMounted(load);
             v-model="form.record_no"
             :disabled="!!editing"
             :maxlength="64" /></el-form-item
-        ><el-form-item label="名称" required
+        ><el-form-item :label="kind === 'customers' ? '客户简称' : '名称'" required
           ><el-input
             v-model="form.record_name"
             :maxlength="128"
             :placeholder="kind === 'customers' ? '业务简称或代号' : '名称'"
         /></el-form-item>
+        <template v-if="canEditContact">
+          <el-form-item v-for="field in contactFields" :key="field.key" :label="field.label">
+            <el-input
+              v-model="contact[field.key]"
+              :placeholder="field.hint"
+              :maxlength="field.max"
+              :type="field.key === 'company_address' ? 'textarea' : 'text'"
+              :rows="2"
+              clearable
+            />
+          </el-form-item>
+        </template>
         <el-form-item v-if="kind === 'customers'" label="归属业务员">
           <RemoteSelect
             v-if="canAssign"
