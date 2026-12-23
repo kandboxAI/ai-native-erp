@@ -54,12 +54,14 @@ def sources(user: AuthenticatedUser, *, exclude_registered=False):
         owner = module_plugin_owner(module.__name__.split(".")[-2])
         if owner and owner not in user.enabled_plugin_keys:
             continue
-        source = module.TODO_SOURCE
-        if source.key in seen:
-            raise ValueError(f"重复的待办来源：{source.key}")
-        seen.add(source.key)
-        if set(source.permissions).issubset(user.permissions):
-            yield source
+        # 同一模块可以按不同的办理权限声明多个独立来源。
+        declared = getattr(module, "TODO_SOURCES", None)
+        for source in declared if declared is not None else (module.TODO_SOURCE,):
+            if source.key in seen:
+                raise ValueError(f"重复的待办来源：{source.key}")
+            seen.add(source.key)
+            if set(source.permissions).issubset(user.permissions):
+                yield source
 
 
 async def list_my_todos(user: AuthenticatedUser, params: PageParams) -> dict:

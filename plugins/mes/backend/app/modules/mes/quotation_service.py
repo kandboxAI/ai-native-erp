@@ -100,7 +100,7 @@ def editable_line(line):
     return line_status(line) in LINE_EDITABLE
 
 
-def check_engineering(lines):
+def check_engineering(lines, *, require_weight=False):
     lines = tuple(lines)
     if not lines:
         raise AppException("请至少录入一项货品", 422)
@@ -110,12 +110,18 @@ def check_engineering(lines):
             missing.append("报价采用材料")
         if line.unit_price is None:
             missing.append("单价")
+        if require_weight and not valid_net_weight(line):
+            missing.append("大于 0 的单件净重（kg）")
         if missing:
             raise AppException(f"{line.drawing_no}：请填写{'、'.join(missing)}", 422)
 
 
+def valid_net_weight(line):
+    return line.weight_kg is not None and line.weight_kg > 0
+
+
 def line_ready(line, tiers):
-    return bool(line.quoted_material.strip()) and line.unit_price is not None and all(
+    return valid_net_weight(line) and bool(line.quoted_material.strip()) and line.unit_price is not None and all(
         tier.unit_price is not None for tier in tiers)
 
 
@@ -196,9 +202,9 @@ class QuotationService:
         if ready:
             return ready
         if incomplete:
-            check_engineering(incomplete)
+            check_engineering(incomplete, require_weight=True)
             await self.check_tier_prices(session, incomplete)
-        raise AppException("请至少完成一项货品的材料、单价和数量档后再提交初审", 422)
+        raise AppException("请至少完成一项货品的材料、工程原价、单件净重和数量档后再提交初审", 422)
 
     async def snapshot_engineering_prices(self, session, line, user):
         line.engineering_unit_price = line.unit_price
@@ -412,7 +418,10 @@ class QuotationService:
 
     async def detail(self, identifier, user):
         async with get_session_context() as session:
-            return await self.data(session, await repo.get(session, identifier, user, "mes:quotation:list"), user)
+            quote = await repo.get(session, identifier, user, "mes:quotation:list")
+            result = await self.data(session, quote, user)
+            result.update(await repo.detail_actions(session, quote, user))
+            return result
 
     async def customers(self, org_id, user):
         org_id = resolve_write_org_id(user, org_id, "mes:quotation:manage")
@@ -647,6 +656,10 @@ class QuotationService:
         ):
             raise AppException("报价人、初审人和业务补充提交人不能复审同一份报价", 403)
 
+    def completion_alert(self, quote, user):
+        # 分批复审时只在最后一批通过、整单可交付时通知业务。
+        return alert_snapshot(quote, user, "quoted") if quote.status_code == "quoted" else None
+
     async def final_approve(self, identifier, body, user):
         require(user, "mes:quotation:final_approve")
         async with get_session_context() as session:
@@ -692,7 +705,10 @@ class QuotationService:
             self.touch(session, quote, user, "final_approve", body.note)
             await session.flush()
             result = await self.data(session, quote, user)
+            alert = self.completion_alert(quote, user)
             await session.commit()
+            if alert:
+                await publish_quote_alert(user, alert)
             return result
 
     async def delete_draft(self, identifier, version_no, user):
@@ -895,6 +911,8 @@ class QuotationService:
                 "reject": "engineering_return", "final_return_to_sales": "sales_adjustment", "final_reject": "review_return",
             }.get(action)
             alert = alert_snapshot(quote, user, scene) if scene else None
+            if action == "final_approve":
+                alert = self.completion_alert(quote, user)
             await session.commit()
             if alert:
                 await publish_quote_alert(user, alert)

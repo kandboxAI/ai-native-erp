@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import { actionMessage } from "@/utils/message";
+import BrowserNotice from "./BrowserNotice.vue";
 import QuotationImports from "./QuotationImports.vue";
 import CncAdoptionPanel from "./CncAdoptionPanel.vue";
 import QuantityTiers from "./QuantityTiers.vue";
@@ -97,6 +98,9 @@ const batchAdditionalItem = ref<{
   amount: number | null;
 }>({ visible: false, scope: "all", itemCode: "", amount: null });
 const mode = ref("view");
+const noticeHint = ref("");
+const exportForm = ref<{ quoteId: string; filename: string; zip: boolean; contact: QuotationExportContact }>();
+const canExport = computed(() => !!draft.value?.id && draft.value.can_export !== false && hasPerms("mes:quotation:export"));
 const progressMessage = ref("");
 const detailTable = ref<TableInstance>();
 const history = ref<InstanceType<typeof HistoricalPrices>>();
@@ -202,6 +206,7 @@ const business = computed(
   () =>
     mode.value === "sales" &&
     draft.value?.status_code === "draft" &&
+    draft.value.can_manage !== false &&
     hasPerms("mes:quotation:manage"),
 );
 const lineLabels: Record<string, string> = {
@@ -240,6 +245,7 @@ function progressText(row?: Quote) {
 const price = computed(
   () =>
     mode.value === "engineering" &&
+    draft.value?.can_price !== false &&
     pendingLineCount(draft.value) > 0 &&
     !["draft", "quoted", "voided"].includes(draft.value?.status_code || "") &&
     hasPerms("mes:quotation:price"),
@@ -365,10 +371,38 @@ async function resetFilters() {
   status.value = "";
   await search();
 }
+function noticeMode(row: Quote, requested: string) {
+  if (row.status_code === "quoted") {
+    if (!canExport.value)
+      noticeHint.value = "报价已通过复审。当前账号没有这张报价单的导出权限，请联系管理员核对导出权限和数据范围。";
+    return "view";
+  }
+  const actions: string[] = [];
+  if (row.status_code !== "voided") {
+    if (row.status_code === "draft" && row.can_manage !== false && hasPerms("mes:quotation:manage"))
+      actions.push("sales");
+    if (row.status_code === "sales_adjustment" && row.can_submit_final_review && hasPerms("mes:quotation:manage"))
+      actions.push("sales_adjustment");
+    if (finalReviewLineCount(row) && row.can_final_approve && hasPerms("mes:quotation:final_approve"))
+      actions.push("final_review");
+    if (reviewLineCount(row) && row.can_approve && hasPerms("mes:quotation:approve"))
+      actions.push("review");
+    if (row.status_code !== "draft" && pendingLineCount(row) && row.can_price !== false && hasPerms("mes:quotation:price"))
+      actions.push("engineering");
+  }
+  if (actions.includes(requested)) return requested;
+  noticeHint.value = actions.length
+    ? "原提醒对应的环节已变更，已打开当前可办理的环节。"
+    : "该提醒已处理或当前账号没有办理权限，以下为最新报价。";
+  return actions[0] || "view";
+}
+
 async function loadPage() {
   if (!active || route.path !== "/mes/quotations") return;
   const token = ++generation;
   error.value = "";
+  noticeHint.value = "";
+  exportForm.value = undefined;
   draft.value = undefined;
   reviewOriginal.value = undefined;
   priceAdjustmentReason.value = "";
@@ -401,7 +435,8 @@ async function loadPage() {
       if (token !== generation) return;
       draft.value = result;
       reviewOriginal.value = JSON.parse(JSON.stringify(result));
-      mode.value = String(route.query.mode || "view");
+      const requested = String(route.query.mode || "view");
+      mode.value = route.query.notice_open ? noticeMode(result, requested) : requested;
       if (mode.value === "engineering" && hasPerms("mes:quotation:price")) {
         fillHistoricalPrices(result);
         fillHistoricalRoutes(result);
@@ -588,7 +623,20 @@ async function persistForAdoption(): Promise<Quote> {
   await savePrice(false);
   return draft.value!;
 }
+// 办理结束后同步切回详情地址，下一次同一工序的通知才能触发重新加载。
+async function showActionResult(result: Quote) {
+  draft.value = normalize(result);
+  mode.value = "view";
+  const query = { ...route.query };
+  delete query.new;
+  delete query.notice_open;
+  await router.replace({
+    path: "/mes/quotations",
+    query: { ...query, quote_id: result.id, mode: "view" },
+  });
+}
 async function action(key: string) {
+  const token = generation;
   if (
     (key === "approve" || key === "final_approve") &&
     reviewPriceChanged.value &&
@@ -629,7 +677,8 @@ async function action(key: string) {
     if (confirmation)
       await ElMessageBox.confirm(confirmation, "确认报价", { type: "warning" });
   }
-  const old = draft.value!;
+  if (!active || token !== generation || !draft.value) return;
+  const old = draft.value;
   const path =
     key === "submit"
       ? `${old.id ? `/${old.id}` : ""}/submit`
@@ -650,15 +699,10 @@ async function action(key: string) {
           : key === "final_approve"
             ? finalApprovalBody(old, priceAdjustmentReason.value, note)
             : { version_no: old.version_no, note };
-  draft.value = normalize(await request<Quote>(path, "post", body));
+  const result = await request<Quote>(path, "post", body);
   notifyTodosChanged();
-  if (route.query.new === "1") {
-    await router.replace({
-      path: "/mes/quotations",
-      query: { quote_id: draft.value.id, mode: "view" },
-    });
-  }
-  mode.value = "view";
+  if (!active || token !== generation || draft.value !== old) return;
+  await showActionResult(result);
   ElMessage.success(
     {
       submit: "已提交工程报价",
@@ -685,8 +729,7 @@ async function submitFinalReview() {
   const result = await request<Quote>(`/${quote.id}/submit-final-review`, "post", body);
   notifyTodosChanged();
   if (!active || token !== generation || draft.value?.id !== quote.id) return;
-  draft.value = normalize(result);
-  mode.value = "view";
+  await showActionResult(result);
   ElMessage.success("已提交报价复审");
 }
 async function revise() {
@@ -739,12 +782,12 @@ async function analyze() {
     actionMessage(`已创建 ${success} 项核价任务`, "success");
   }
 }
-const exportForm = ref<{ quoteId: string; filename: string; zip: boolean; contact: QuotationExportContact }>();
 async function prepareExport(zip = false) {
   const quote = draft.value;
-  if (!quote?.id) return;
+  if (!quote?.id || !canExport.value) return;
+  const token = generation;
   const contact = await request<QuotationExportContact>(`/${quote.id}/export-contact`);
-  if (!active || draft.value?.id !== quote.id) return;
+  if (!active || token !== generation || draft.value?.id !== quote.id) return;
   exportForm.value = {
     quoteId: quote.id,
     filename: `${quote.quote_no}_R${quote.revision}.${zip ? "zip" : "xlsx"}`,
@@ -776,6 +819,14 @@ async function exportQuote() {
         </p>
       </div>
       <div class="quotation-page-actions">
+        <BrowserNotice v-if="!draft" />
+        <ActionButton
+          v-if="draft?.status_code === 'quoted' && canExport"
+          intent="download"
+          :disabled="busy"
+          @click="run(() => prepareExport())"
+          >导出报价单</ActionButton
+        >
         <el-button
           v-if="!draft && hasPerms('mes:sales_order:list')"
           @click="router.push('/mes/sales-orders')"
@@ -841,6 +892,7 @@ async function exportQuote() {
       :closable="false"
       show-icon
     />
+    <el-alert v-if="noticeHint" :title="noticeHint" type="info" show-icon :closable="false" />
     <template v-if="!draft && route.query.new !== '1' && !route.query.quote_id">
       <el-form inline class="quotation-panel" @submit.prevent="run(search)"
         ><el-form-item label="搜索"
@@ -1078,7 +1130,7 @@ async function exportQuote() {
           按同名图号配对，每项最多一份 PDF 和一份其他原件。自动报价支持 PDF、图片、DXF、单实体 STEP / IGES 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。需同时保留原件和配套 STEP 时，请使用「加工询价」。
         </p>
         <p v-if="price" class="quotation-muted">
-          工程确认采用并完善单价。已完成的货品可先提交初审，其余货品可继续报价。
+          请确认报价材料、工程原价和单件净重（必须大于 0 kg），并填写各数量档单价。已完成的货品可先提交初审，其余货品可继续报价。
         </p>
         <p v-if="review" class="quotation-muted">
           初审可调整价格系数和交期。改价须填写说明，初审通过后由业务发起人补充报价。
@@ -1342,6 +1394,20 @@ async function exportQuote() {
             ></el-table-column
           >
           <el-table-column
+            v-if="draft.status_code !== 'draft'"
+            :label="price ? '* 单件净重（kg）' : '单件净重（kg）'"
+            min-width="160"
+            ><template #default="{ row }"
+              ><el-input-number
+                v-model="row.weight_kg"
+                :disabled="!canPriceLine(row as QuoteLine)"
+                :min="0"
+                :max="1000000"
+                :placeholder="canPriceLine(row as QuoteLine) ? '必填' : '—'"
+                :precision="6"
+                controls-position="right" /></template
+          ></el-table-column>
+          <el-table-column
             v-if="!business && !price"
             label="初审系数"
             min-width="180"
@@ -1448,18 +1514,6 @@ async function exportQuote() {
                 v-model="row.unit_name"
                 :disabled="!business"
                 maxlength="16" /></template
-          ></el-table-column>
-          <el-table-column
-            v-if="draft.status_code !== 'draft'"
-            label="单件净重（kg）"
-            min-width="160"
-            ><template #default="{ row }"
-              ><el-input-number
-                v-model="row.weight_kg"
-                :disabled="!canPriceLine(row as QuoteLine)"
-                :min="0"
-                :precision="6"
-                controls-position="right" /></template
           ></el-table-column>
           <el-table-column label="热处理 / 表面处理 / 客户备注" min-width="245"
             ><template #default="{ row }"
@@ -1612,7 +1666,7 @@ async function exportQuote() {
       </section>
       <footer class="erp-form-actions quotation-panel">
         <div
-          v-if="draft.id && hasPerms('mes:quotation:export')"
+          v-if="canExport"
           class="erp-form-actions__secondary"
         >
           <ActionButton intent="download" @click="run(() => prepareExport())">

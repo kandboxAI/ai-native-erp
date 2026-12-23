@@ -7,7 +7,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from fastapi import APIRouter, Depends, File, UploadFile, Query
 from fastapi.responses import Response
 from sqlalchemy.exc import IntegrityError
-from app.auth.dependencies import get_current_user, require_permissions, require_plugin_enabled
+from app.auth.dependencies import require_permissions, require_plugin_enabled
 from app.core.exceptions import AppException
 from app.core.response import success_response, paginated_response
 from app.framework.db.session import get_session_context
@@ -64,7 +64,7 @@ async def customers(org_id: UUID | None = None, user=Depends(require_permissions
 
 
 @router.get("/browser-alerts")
-async def browser_alerts(user=Depends(get_current_user)):
+async def browser_alerts(user=Depends(require_permissions([LIST]))):
     return success_response({"items": await quotation_alerts.list_alerts(user)})
 
 

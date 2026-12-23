@@ -16,6 +16,11 @@ async def page(query: SalesOrderQuery = Depends(), user=Depends(require_permissi
     return paginated_response(**await service.page(user, query))
 
 
+@router.get("/browser-alerts")
+async def browser_alerts(user=Depends(require_permissions([LIST]))):
+    return success_response({"items": await service.browser_alerts(user)})
+
+
 @router.get("/sources")
 async def sources(keyword: str = Query(default="", max_length=128), quotation_id: UUID | None = None,
         page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),

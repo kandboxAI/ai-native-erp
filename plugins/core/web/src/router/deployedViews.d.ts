@@ -8,3 +8,9 @@ declare module "virtual:workbench-calendar" {
   const loader: null | (() => Promise<{ loadEvents: (start: string, end: string) => Promise<CalendarEvent[]> }>);
   export default loader;
 }
+
+
+declare module "virtual:browser-notices" {
+  const channels: { permission: string; url: string }[];
+  export default channels;
+}

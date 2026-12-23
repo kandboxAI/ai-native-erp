@@ -5,6 +5,8 @@ import { computed, ref, watch, onDeactivated, onBeforeUnmount } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { hasPerms } from "@/utils/auth";
+import { notifyTodosChanged } from "@/utils/todoRefresh";
+import BrowserNotice from "../quotations/BrowserNotice.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import ActionButton from "@/components/ActionButton/index.vue";
 import RemoteSelect from "../components/RemoteSelect.vue";
@@ -334,12 +336,27 @@ async function load() {
     const result = await orderRequest<CustomerOrder>(
       `/${route.query.order_id}`,
     );
-    if (token === generation) order.value = result;
+    if (token !== generation) return;
+    order.value = result;
+    if (route.query.mode === "approve") {
+      if (result.status_code === "confirmed" && result.can_approve && canApprove.value)
+        openApproval();
+      else {
+        ElMessage.warning(result.status_code === "approved" ? "该订单已审核" :
+          result.status_code === "cancelled" ? "该订单已取消" : "当前账号不能终审此版本");
+        notifyTodosChanged();
+      }
+    }
   } else await listing();
 }
 watch(
   () => route.fullPath,
   () => {
+    if (route.path !== "/mes/sales-orders") {
+      generation++;
+      approvalOpen.value = false;
+      return;
+    }
     busy.value = true;
     const pending = load();
     const token = generation;
@@ -502,6 +519,7 @@ async function confirmOrder() {
   );
   if (token !== generation) return;
   const result = await orderRequest<CustomerOrder>("", "post", payload);
+  notifyTodosChanged();
   if (token !== generation) return;
   ElMessage.success(
     result.status_code === "confirmed" ? "客户订单已确认，待审核" : "已打开客户订单",
@@ -513,13 +531,13 @@ async function confirmOrder() {
   order.value = result;
 }
 function openApproval() {
-  if (order.value?.status_code !== "confirmed" || !canApprove.value) return;
+  if (order.value?.status_code !== "confirmed" || !order.value.can_approve || !canApprove.value) return;
   autoGenerate.value = !automaticApprovalUnavailable.value && order.value.productions.length === 0;
   approvalOpen.value = true;
 }
 async function approveOrder() {
   const current = order.value;
-  if (!approvalOpen.value || current?.status_code !== "confirmed" || !canApprove.value) return;
+  if (!approvalOpen.value || current?.status_code !== "confirmed" || !current.can_approve || !canApprove.value) return;
   if (autoGenerate.value && automaticApprovalUnavailable.value)
     throw Error(automaticApprovalUnavailable.value);
   const token = generation;
@@ -528,9 +546,13 @@ async function approveOrder() {
     version_no: current.version_no,
     is_auto_generate: generate,
   });
+  notifyTodosChanged();
   if (token !== generation) return;
   order.value = result;
   approvalOpen.value = false;
+  if (route.query.mode === "approve") {
+    await router.replace({ path: "/mes/sales-orders", query: { order_id: result.id } });
+  }
   ElMessage.success(generate ? "已审核并生成生产工单，待工程复核" : "客户订单审核通过");
 }
 async function startRelease() {
@@ -641,20 +663,27 @@ async function release() {
   ElMessage.success("生产工单已生成，请复核工序后下单");
 }
 async function cancelOrder() {
+  const current = order.value;
+  if (!current) return;
+  const token = generation;
   const result = await ElMessageBox.prompt("请填写取消原因", "取消客户订单", {
     inputValidator: (value) => !!value?.trim() || "请输入取消原因",
   });
-  order.value = await orderRequest<CustomerOrder>(
-    `/${order.value!.id}/cancel`,
+  if (token !== generation) return;
+  const cancelled = await orderRequest<CustomerOrder>(
+    `/${current.id}/cancel`,
     "post",
-    { version_no: order.value!.version_no, note: result.value.trim() },
+    { version_no: current.version_no, note: result.value.trim() },
   );
+  notifyTodosChanged();
+  if (token !== generation) return;
+  order.value = cancelled;
   ElMessage.success("客户订单已取消");
 }
-function openOrder(id: string) {
+function openOrder(id: string, approve = false) {
   return router.push({
     path: "/mes/sales-orders",
-    query: { order_id: id },
+    query: { order_id: id, mode: approve ? "approve" : undefined },
   });
 }
 
@@ -687,6 +716,7 @@ async function back() {
           }}
         </p>
       </div>
+      <BrowserNotice v-if="!isNew && !order" />
       <el-button v-if="isNew || order" @click="back">返回列表</el-button
       ><ActionButton
         v-else-if="canCreate"
@@ -998,6 +1028,7 @@ async function back() {
             (value) => {
               order = value;
               editOpen = false;
+              notifyTodosChanged();
             }
           "
           @cancel="editOpen = false"
@@ -1220,7 +1251,7 @@ async function back() {
                     query: { production_order_id: row.production_order_id },
                   })
                 "
-                >查看并配置工单</el-button
+                >{{ hasPerms("mes:work_order:manage") ? "查看并配置工单" : "查看工单" }}</el-button
               ></template
             ></el-table-column
           ></el-table
@@ -1378,7 +1409,7 @@ async function back() {
                 v-if="row.status_code === 'confirmed' && row.can_approve && canApprove"
                 link
                 type="primary"
-                @click="openOrder(row.id)"
+                @click="openOrder(row.id, true)"
               >终审</el-button>
             </template>
           </el-table-column>
@@ -1398,6 +1429,7 @@ async function back() {
     <CustomerOrderApproval
       v-model="approvalOpen"
       v-model:auto-generate="autoGenerate"
+      :order="order"
       :order-no="order?.order_no"
       :customer-name="order?.customer_name_snapshot"
       :busy="busy"

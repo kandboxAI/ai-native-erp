@@ -1,5 +1,8 @@
 """询价弹窗按权限筛选接收人；不连接业务库或 Redis。"""
 import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
 from types import SimpleNamespace as NS
 from uuid import uuid4
 
@@ -130,3 +133,98 @@ def test_alert_path_opens_the_matching_work_page():
     assert alerts.alert_path(quote_id, "engineering_return") == f"/mes/quotations?quote_id={quote_id}&mode=engineering"
     assert alerts.alert_path(quote_id, "review_return") == f"/mes/quotations?quote_id={quote_id}&mode=review"
     assert alerts.alert_scene(f"{quote_id}:3:review_return") == "review_return"
+
+
+def test_alert_read_failure_is_not_an_empty_inbox(monkeypatch):
+    monkeypatch.setattr(alerts, "get_redis", lambda: NS(lrange=AsyncMock(side_effect=ConnectionError())))
+    monkeypatch.setattr(alerts, "require_tenant_schema", lambda: "t_default")
+    with pytest.raises(alerts.AppException) as error:
+        run(alerts.list_alerts(actor()))
+    assert error.value.status_code == 503
+
+
+def test_engineering_recipient_uses_login_primary_org(monkeypatch):
+    primary = uuid4()
+    account = NS(id=uuid4(), auth_user_id=uuid4(), org_id=uuid4(), department_id=None,
+                 org_access_mode_code="primary_only")
+    grants = NS(permissions=[alerts.LIST, "mes:quotation:price"], permission_scopes={}, data_scope_code="personal")
+    monkeypatch.setattr(alerts.authorization, "get_grants", AsyncMock(return_value=grants))
+    monkeypatch.setattr(alerts.authorization, "extend_grants", AsyncMock(return_value=grants))
+    monkeypatch.setattr(alerts.authorization, "get_user_orgs", AsyncMock(return_value=[
+        NS(org_id=account.org_id, is_primary=False), NS(org_id=primary, is_primary=True)]))
+    user = run(alerts.candidate_user(None, actor(), account))
+    assert user.org_id == primary
+    assert user.data_scope_code == grants.data_scope_code
+
+
+@pytest.mark.parametrize("same_user,returned", [(False, False), (True, False), (False, True)])
+def test_sales_handoff_inbox(monkeypatch, same_user, returned):
+    from contextlib import asynccontextmanager
+    from app.framework.db.tenant import use_tenant_schema
+
+    reviewer = actor()
+    submitter = reviewer.user_id if same_user else uuid4()
+    quote = NS(id=uuid4(), org_id=uuid4(), quote_no="TEST", revision=1, version_no=4,
+               engineer_user_id=uuid4(), owner_user_id=uuid4(), submitted_by=submitter,
+               return_reason="补充" if returned else "")
+    recipient = candidate(submitter, [alerts.LIST, "mes:quotation:manage"])
+
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    redis = AsyncMock()
+    accounts = AsyncMock(return_value=[(NS(id=submitter), None)])
+    monkeypatch.setattr(alerts, "get_session_context", session)
+    monkeypatch.setattr(alerts, "get_redis", lambda: redis)
+    monkeypatch.setattr(alerts.accounts, "business_assignees", accounts)
+    monkeypatch.setattr(alerts, "candidate_user", AsyncMock(return_value=recipient))
+    monkeypatch.setattr(alerts.repo, "get", AsyncMock(return_value=quote))
+    with use_tenant_schema(reviewer.tenant_schema):
+        run(alerts.publish_quote_alert(reviewer, alerts.alert_snapshot(quote, reviewer, "sales_adjustment")))
+        assert accounts.await_args.kwargs["user_id"] == submitter
+        key, raw = redis.lpush.await_args.args
+        assert key == alerts.alert_key(submitter)
+        redis.lrange.return_value = [raw]
+        item, = run(alerts.list_alerts(recipient))
+        assert ("复审退回" if returned else "初审通过") in item["title"]
+        assert item["path"] == f"/mes/quotations?quote_id={quote.id}&mode=sales_adjustment"
+        recipient.permissions = [alerts.LIST]
+        assert not run(alerts.recipient_ids(None, reviewer, alerts.alert_snapshot(quote, reviewer, "sales_adjustment")))
+
+
+@pytest.mark.parametrize("can_export", [True, False])
+def test_completed_quote_only_notifies_visible_submitter(monkeypatch, can_export):
+    from contextlib import asynccontextmanager
+    from app.framework.db.tenant import use_tenant_schema
+
+    reviewer = actor()
+    sales = candidate(uuid4(), [alerts.LIST] + (["mes:quotation:export"] if can_export else []))
+    quote = NS(id=uuid4(), org_id=uuid4(), quote_no="TEST", revision=2, version_no=8,
+               engineer_user_id=uuid4(), owner_user_id=uuid4(), submitted_by=sales.user_id)
+
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    redis = AsyncMock()
+    accounts = AsyncMock(return_value=[(NS(id=sales.user_id), None)])
+    monkeypatch.setattr(alerts, "get_session_context", session)
+    monkeypatch.setattr(alerts, "get_redis", lambda: redis)
+    monkeypatch.setattr(alerts.accounts, "business_assignees", accounts)
+    monkeypatch.setattr(alerts, "candidate_user", AsyncMock(return_value=sales))
+    monkeypatch.setattr(alerts.repo, "get", AsyncMock(return_value=quote))
+    with use_tenant_schema(reviewer.tenant_schema):
+        snapshot = alerts.alert_snapshot(quote, reviewer, "quoted")
+        run(alerts.publish_quote_alert(reviewer, snapshot))
+        assert accounts.await_args.kwargs["user_id"] == sales.user_id
+        key, raw = redis.lpush.await_args.args
+        assert key == alerts.alert_key(sales.user_id)
+        redis.lrange.return_value = [raw]
+        item, = run(alerts.list_alerts(sales))
+        assert item["title"] == "报价复审通过"
+        assert ("可以导出报价单发送给客户" if can_export else "联系有导出权限") in item["body"]
+        assert item["path"] == f"/mes/quotations?quote_id={quote.id}&mode=view"
+        sales.permissions = []
+        run(alerts.publish_quote_alert(reviewer, snapshot))
+        redis.lpush.assert_awaited_once()

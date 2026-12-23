@@ -29,9 +29,14 @@ export function lineEditable(line: Quote["lines"][number]) {
   return !line.status_code || ["pending", "returned"].includes(line.status_code);
 }
 
+function validWeight(weight: number | null) {
+  return weight != null && Number.isFinite(weight) && weight > 0;
+}
+
 export function lineReady(line: Quote["lines"][number]) {
   return (
     !!line.quoted_material.trim() &&
+    validWeight(line.weight_kg) &&
     line.unit_price != null &&
     Number.isFinite(line.unit_price) &&
     line.unit_price >= 0 &&
@@ -55,8 +60,14 @@ export function engineeringSubmitCounts(quote: Quote) {
 export function validateEngineering(quote: Quote) {
   if (!quote.lines.length) throw Error("请至少录入一项货品");
   const ready = quote.lines.filter((line) => lineEditable(line) && lineReady(line));
-  if (!ready.length)
-    throw Error("请至少完成一项货品的材料、单价和数量档后再提交初审");
+  if (!ready.length) {
+    const missing = quote.lines.find(
+      (line) => lineEditable(line) && !validWeight(line.weight_kg),
+    );
+    if (missing)
+      throw Error(`${missing.drawing_no}：请填写大于 0 的单件净重（kg）`);
+    throw Error("请至少完成一项货品的材料、工程原价、单件净重和数量档后再提交初审");
+  }
 }
 
 export function validateApproval(quote: Quote) {

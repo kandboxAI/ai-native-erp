@@ -44,6 +44,7 @@ const goods = () => ({
   customer_material: "6082",
   files: [],
   quoted_material: "AL6082",
+  weight_kg: 0.5,
   unit_price: 0,
   lead_days: 5,
 });
@@ -178,4 +179,15 @@ test("approval rejects cleared, invalid engineering prices or review rates befor
   rated.lines[0].status_code = "review";
   rated.lines[0].first_review_rate = 0;
   assert.throws(() => validateApproval(rated), /初审系数/);
+});
+
+
+test("单件净重为正数才可提交，分批提交只计算已填净重的货品", () => {
+  for (const weight_kg of [null, undefined, 0, -1, NaN]) {
+    const body = quote();
+    body.lines[0].weight_kg = weight_kg;
+    assert.throws(() => validateEngineering(body), /P1.*单件净重/);
+    body.lines.push({ ...goods(), drawing_no: "P2", weight_kg: 0.000001 });
+    assert.deepEqual({ ...engineeringSubmitCounts(body) }, { readyCount: 1, remainCount: 1 });
+  }
 });

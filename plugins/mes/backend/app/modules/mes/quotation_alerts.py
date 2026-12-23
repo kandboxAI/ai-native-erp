@@ -3,6 +3,7 @@ import json
 import logging
 from urllib.parse import urlencode
 
+from app.auth.data_scope import ORG_ACCESS_ALL, normalize_org_access_mode
 from app.auth.repository import repository as authorization
 from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import AppException
@@ -19,15 +20,17 @@ ALERT_TTL_SECONDS = 7 * 24 * 3600
 ALERT_LIMIT = 50
 LIST = "mes:quotation:list"
 SCENES = {
+    "quoted": ("报价复审通过", "已全部通过复审，可以导出报价单发送给客户了"),
     "engineering": ("待工程报价", "已提交，待工程报价"),
     "review": ("待报价初审", "已提交初审"),
     "final_review": ("待报价复审", "已提交复审"),
-    "sales_adjustment": ("待业务补充报价", "待业务补充报价"),
+    "sales_adjustment": ("报价初审通过，待业务补充", "初审已通过，请补充报价并提交复审"),
     "sales_return": ("询价已退回", "已退回业务补充"),
     "engineering_return": ("报价已退回", "已退回工程修改"),
     "review_return": ("复审已退回", "已退回初审"),
 }
 SCENE_MODES = {
+    "quoted": "view",
     "engineering": "engineering",
     "review": "review",
     "final_review": "final_review",
@@ -55,10 +58,14 @@ def alert_path(quote_id, scene):
 
 
 def alert_snapshot(quote, user, scene):
+    owner_id = quote.submitted_by if scene == "sales_adjustment" else quote.owner_user_id or quote.created_by
+    if scene == "quoted":
+        owner_id = quote.submitted_by or owner_id
     return dict(
+        returned_to_sales=scene == "sales_adjustment" and bool(getattr(quote, "return_reason", "")),
         scene=scene, quote_id=quote.id, quote_no=quote.quote_no, revision=quote.revision,
         version_no=quote.version_no, org_id=quote.org_id, submitted_by=getattr(quote, "submitted_by", None), engineer_user_id=quote.engineer_user_id,
-        owner_user_id=quote.submitted_by if scene == "sales_adjustment" else quote.owner_user_id or quote.created_by, actor_id=user.user_id,
+        owner_user_id=owner_id, actor_id=user.user_id,
     )
 
 
@@ -66,11 +73,14 @@ async def candidate_user(session, actor, account):
     grants = await authorization.get_grants(session, account.id, blocked_plugin_module_codes(actor.enabled_plugin_keys))
     grants = await authorization.extend_grants(session, account, grants, actor.enabled_plugin_keys)
     memberships = await authorization.get_user_orgs(session, account.id)
-    org_ids = [row.org_id for row in memberships] or ([account.org_id] if account.org_id else [])
+    # 与登录时的主组织及数据范围保持一致。
+    mode = normalize_org_access_mode(account.org_access_mode_code)
+    primary = next((row for row in memberships if row.is_primary), memberships[0] if memberships else None)
+    org_ids = [] if mode == ORG_ACCESS_ALL else [row.org_id for row in memberships]
     return AuthenticatedUser(
         auth_user_id=account.auth_user_id, tenant_id=actor.tenant_id, tenant_no=actor.tenant_no,
-        tenant_schema=actor.tenant_schema, user_id=account.id, org_id=account.org_id, org_ids=org_ids,
-        org_access_mode_code=account.org_access_mode_code, department_id=account.department_id,
+        tenant_schema=actor.tenant_schema, user_id=account.id, org_id=primary.org_id if primary else account.org_id, org_ids=org_ids,
+        org_access_mode_code=mode, data_scope_code=grants.data_scope_code, department_id=account.department_id,
         permissions=grants.permissions, permission_scopes=grants.permission_scopes,
         enabled_plugin_keys=list(actor.enabled_plugin_keys),
     )
@@ -111,6 +121,19 @@ async def review_recipient_ids(session, actor, alert):
     return set(recipients)
 
 
+async def sales_recipient(session, actor, alert, permission):
+    owner_id = alert["owner_user_id"]
+    if not owner_id:
+        return None
+    rows = await accounts.business_assignees(session, tenant_id=actor.tenant_id, user_id=owner_id, limit=1)
+    if not rows:
+        return None
+    candidate = await candidate_user(session, actor, rows[0][0])
+    if await visible_to(session, alert["quote_id"], candidate, permission):
+        return candidate
+    return None
+
+
 async def recipient_ids(session, actor, alert):
     scene = alert["scene"]
     actor_id = alert["actor_id"]
@@ -126,14 +149,8 @@ async def recipient_ids(session, actor, alert):
                 continue
             users.add(candidate.user_id)
     elif scene in {"sales_return", "sales_adjustment"}:
-        owner_id = alert["owner_user_id"]
-        users = set()
-        if owner_id:
-            rows = await accounts.business_assignees(session, tenant_id=actor.tenant_id, user_id=owner_id, limit=1)
-            if rows:
-                candidate = await candidate_user(session, actor, rows[0][0])
-                if await visible_to(session, alert["quote_id"], candidate, "mes:quotation:manage"):
-                    users.add(owner_id)
+        recipient = await sales_recipient(session, actor, alert, "mes:quotation:manage")
+        users = {recipient.user_id} if recipient else set()
     elif scene == "review_return":
         reviewers = await repo.first_reviewer_ids(session, NSQuote(alert))
         users = set()
@@ -144,7 +161,9 @@ async def recipient_ids(session, actor, alert):
             users = await review_recipient_ids(session, actor, alert)
     else:
         users = set()
-    users.discard(actor_id)
+    # 初审通过后只有原业务提交人能补充，即使兼任初审也要收到下一步提醒。
+    if scene != "sales_adjustment":
+        users.discard(actor_id)
     return users
 
 
@@ -158,11 +177,21 @@ async def publish_quote_alert(actor, alert):
     if get_tenant_schema() is None or not alert:
         return
     try:
+        title, action = SCENES[alert["scene"]]
         async with get_session_context() as session:
-            users = await recipient_ids(session, actor, alert)
+            if alert["scene"] == "quoted":
+                recipient = await sales_recipient(session, actor, alert, LIST)
+                if not recipient:
+                    return
+                users = {recipient.user_id}
+                if not await visible_to(session, alert["quote_id"], recipient, "mes:quotation:export"):
+                    action = "已全部通过复审，请联系有导出权限的同事导出报价单"
+            else:
+                users = await recipient_ids(session, actor, alert)
         if not users:
             return
-        title, action = SCENES[alert["scene"]]
+        if alert.get("returned_to_sales"):
+            title, action = "复审退回，待业务补充", "复审已退回，请补充报价并重新提交复审"
         payload = json.dumps({
             "id": f"{alert['quote_id']}:{alert['version_no']}:{alert['scene']}",
             "title": title,
@@ -183,9 +212,9 @@ async def publish_quote_alert(actor, alert):
 async def list_alerts(user):
     try:
         rows = await get_redis().lrange(alert_key(user.user_id), 0, ALERT_LIMIT - 1)
-    except Exception:
+    except Exception as exc:
         logger.exception("询价流转弹窗提醒读取失败")
-        return []
+        raise AppException("询价提醒服务暂时不可用", 503) from exc
     items, seen = [], set()
     for raw in rows:
         try:

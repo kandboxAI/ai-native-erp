@@ -313,7 +313,7 @@ def test_void_approved_quote_retains_audit_and_closes_order_source(sales):
     with pytest.raises(AppException, match="审核通过"):
         run(service.create(body(quote), sales.actor))
     sheet = load_workbook(BytesIO(workbook(voided))).active
-    assert sheet["F1"].value == "已作废，仅供存档"
+    assert sheet["A10"].value == "VOID · 已作废，仅供存档"
 
 
 def test_void_checks_order_references_even_without_order_permissions(sales):
@@ -881,7 +881,7 @@ def test_reorders_reuse_engineering_history_route_through_work_order_creation(sa
     assert line["historical_route"]["operation_names"] == ["CNC加工"]
     assert line["adopted_cnc_quote_id"] is None
 
-    selected = dict(id=line["id"], quoted_material="AL6082", unit_price="13.00",
+    selected = dict(id=line["id"], quoted_material="AL6082", weight_kg="0.5", unit_price="13.00",
                     historical_route_line_id=line["historical_route"]["quotation_line_id"])
     saved = run(quote_service.engineering(current["id"], EngineeringBody(version_no=current["version_no"], lines=[selected]), sales.user))
     assert saved["lines"][0]["adopted_cnc_quote_id"] == str(snapshot_id)
@@ -1046,15 +1046,16 @@ def test_quantity_tiers_are_individually_priced_and_selected_for_customer_order(
     assert line["quoted_quantity_snapshot"] == "50.000" and line["quotation_tier_id"] == tier["id"]
     assert quote["lines"][0]["unit_price"] == "12.80"
     book = load_workbook(BytesIO(workbook(quote)))
-    assert book.active.max_row == 6
-    assert [book.active.cell(row, 5).value for row in range(4, 7)] == [10, 50, 100]
+    # 当前英文模板从第 13 行开始，明细之后还包含合计和签名。
+    assert [book.active.cell(row, 6).value for row in range(13, 16)] == [10, 50, 100]
+    assert book.active["F16"].value not in (10, 50, 100)
     assert "内部核算依据" not in str(list(book.active.values))
 
 
 def test_incomplete_or_forged_tiers_cannot_submit_and_nothing_is_saved(sales):
     sales.body.lines[0].quantity_tiers = [Decimal("50")]
     quote = submit(sales); line = quote["lines"][0]
-    request = EngineeringBody(version_no=quote["version_no"], lines=[dict(id=line["id"], quoted_material="AL", unit_price="9",
+    request = EngineeringBody(version_no=quote["version_no"], lines=[dict(id=line["id"], quoted_material="AL", weight_kg="0.5", unit_price="9",
         quantity_tiers=[dict(id=line["quantity_tiers"][0]["id"], unit_price=None)])])
     with pytest.raises(AppException, match="数量档"):
         run(quote_service.engineering(quote["id"], request, sales.user, submit=True))
@@ -1313,3 +1314,42 @@ def test_genuinely_different_units_cannot_be_bypassed_by_legacy_confirmation(sal
         run(service.release(order["id"], release_body(order, sales), sales.actor))
     with Session(sales.engine) as session:
         assert session.scalar(select(func.count()).select_from(MesProductionOrder)) == 0
+
+
+def test_order_todo_and_alerts_follow_latest_submission_and_approval(sales, monkeypatch):
+    from app.modules.mes import todos
+    monkeypatch.setattr(todos, "get_session_context", sales.sessions)
+    order = run(service.create(body(approved(sales)), sales.actor))
+    reviewer = sales.order_reviewer
+    own = NS(**{**vars(reviewer), "user_id": sales.actor.user_id})
+    restricted = NS(**{**vars(reviewer), "permission_scopes": {
+        **reviewer.permission_scopes, "mes:sales_order:final_approve": "self"}})
+    for user in (own, restricted, sales.actor):
+        assert not run(todos.load_orders(user, 20)).items
+        assert not run(service.browser_alerts(user))
+    page = run(todos.search_orders(reviewer, order["order_no"], 20))
+    assert page.total == 1 and run(todos.search_orders(reviewer, "missing", 20)).total == 0
+    first, = run(service.browser_alerts(reviewer))
+    assert first["path"] == page.items[0].path == f"/mes/sales-orders?order_id={order['id']}&mode=approve"
+    editor = NS(**{**vars(sales.actor), "user_id": sales.final.user_id})
+    edit = SalesOrderEdit(version_no=order["version_no"], note="调整", lines=[
+        dict(id=line["id"], quantity=line["quantity"], unit_price=line["unit_price"], due_date="2026-12-03")
+        for line in order["lines"]])
+    updated = run(service.update(order["id"], edit, editor))
+    second, = run(service.browser_alerts(reviewer))
+    assert first["id"] != second["id"] and run(todos.load_orders(reviewer, 20)).total == 1
+    run(service.approve(order["id"], SalesOrderApproval(version_no=updated["version_no"]), reviewer))
+    assert not run(todos.load_orders(reviewer, 20)).items
+    assert not run(service.browser_alerts(reviewer))
+    assert not run(service.browser_alerts(sales.actor))
+    result, = run(service.browser_alerts(editor))
+    assert result["title"] == "客户订单审核通过" and result["path"].endswith(order["id"])
+
+
+def test_cancel_order_removes_pending_approval_and_alert(sales, monkeypatch):
+    from app.modules.mes import todos
+    monkeypatch.setattr(todos, "get_session_context", sales.sessions)
+    order = run(service.create(body(approved(sales)), sales.actor))
+    run(service.cancel(order["id"], SalesOrderCommand(version_no=order["version_no"], note="取消"), sales.actor))
+    assert run(todos.load_orders(sales.order_reviewer, 20)).total == 0
+    assert not run(service.browser_alerts(sales.order_reviewer))

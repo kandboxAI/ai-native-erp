@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { DocumentChecked } from "@element-plus/icons-vue";
+import type { CustomerOrder } from "./api";
 
 defineProps<{
+  order?: CustomerOrder;
   orderNo?: string;
   customerName?: string;
   busy: boolean;
@@ -18,7 +20,7 @@ const emit = defineEmits<{ approve: [] }>();
     v-model="open"
     class="mes-customer-order-approval"
     title="客户订单终审"
-    width="min(548px, calc(100vw - 32px))"
+    width="min(780px, calc(100vw - 32px))"
     align-center
     :show-close="!busy"
     :close-on-click-modal="false"
@@ -41,6 +43,28 @@ const emit = defineEmits<{ approve: [] }>();
     </template>
 
     <p class="approval-reminder">请核对客户、货品、数量、成交单价和承诺交期。</p>
+    <template v-if="order">
+      <el-table :data="order.lines" max-height="240" size="small" border>
+        <el-table-column label="图号 / 货品" min-width="180">
+          <template #default="{ row }">
+            <strong>{{ row.drawing_no_snapshot }}</strong>
+            <span v-if="row.drawing_revision_snapshot"> · {{ row.drawing_revision_snapshot }}</span>
+            <div>{{ row.description_snapshot }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="数量" min-width="110" align="right">
+          <template #default="{ row }">{{ row.quantity }} {{ row.unit_name_snapshot }}</template>
+        </el-table-column>
+        <el-table-column prop="unit_price" :label="`成交单价（${order.currency}）`" min-width="145" align="right" />
+        <el-table-column prop="due_date" label="承诺交期" width="112" />
+      </el-table>
+      <div class="approval-summary">
+        <span>货品金额 {{ order.goods_amount }}</span>
+        <span>项目金额 {{ order.additional_amount }}</span>
+        <span>折扣 {{ order.discount_amount }}</span>
+        <strong>订单金额 {{ order.amount }} {{ order.currency }}</strong>
+      </div>
+    </template>
     <div class="approval-field">
       <p class="approval-label">生产安排</p>
       <el-radio-group
@@ -113,6 +137,15 @@ const emit = defineEmits<{ approve: [] }>();
   right: 12px;
   width: 36px;
   height: 36px;
+}
+
+.approval-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  justify-content: flex-end;
+  margin: 12px 0 20px;
+  font-variant-numeric: tabular-nums;
 }
 
 .approval-heading {

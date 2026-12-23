@@ -244,6 +244,18 @@ class QuotationRepository:
     def add(self, session, row):
         session.add(row)
 
+    async def detail_actions(self, session, quote, user):
+        """详情页按单据范围判断可办理动作，与操作接口同时要求列表范围。"""
+        flags = {"can_manage": "mes:quotation:manage", "can_price": "mes:quotation:price",
+                 "can_export": "mes:quotation:export"}
+        columns = [and_(*scoped_conditions(Quote, user, key)).label(name)
+                   for name, key in flags.items() if key in user.permissions]
+        allowed = {}
+        if columns:
+            statement = select(*columns).where(Quote.id == quote.id, *scoped_conditions(Quote, user, "mes:quotation:list"))
+            allowed = (await session.execute(statement)).mappings().one_or_none() or {}
+        return {name: bool(allowed.get(name)) for name in flags}
+
     async def get(self, session, identifier, user, permission, *, lock=False):
         identifier = UUID(str(identifier))
         statement = select(Quote).where(Quote.id == identifier, *scoped_conditions(Quote, user, permission)).execution_options(populate_existing=True)

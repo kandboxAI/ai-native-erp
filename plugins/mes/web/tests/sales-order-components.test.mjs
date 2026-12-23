@@ -31,6 +31,7 @@ const bundle = await build({
           "element-plus": `export const ElMessage={success:t=>globalThis.__orderFixture.messages.push(t),warning:t=>globalThis.__orderFixture.messages.push(t)};export const ElMessageBox={confirm:async()=>{if(globalThis.__orderFixture.cancel)throw 'cancel';},prompt:async()=>({value:'取消测试'})};`,
           "@/utils/http": `export const http={request:(...args)=>globalThis.__orderFixture.request(...args)};export const getHttpErrorMessage=(e,fallback)=>e?.message || fallback;`,
           "@/utils/message": `export const actionMessage=text=>globalThis.__orderFixture.messages.push(text);export const message=actionMessage;`,
+          "@/utils/todoRefresh": `export const notifyTodosChanged=()=>{};`,
           "@/utils/auth": `export const getToken=()=>({userId:'user'});export const hasPerms=()=>true;`,
           "@plugins/mes/web/src/api/mes": `
             export const getMesProductOptions=async (keyword)=>globalThis.__orderFixture.catalog?.[keyword] || [];
@@ -562,6 +563,7 @@ test("confirmation requires order review before opening or submitting production
       id: "order",
       version_no: 1,
       status_code: "confirmed",
+      can_approve: true,
       remaining_count: 1,
       productions: [],
       lines: [{ id: "a", remaining_quantity: "10", unit_name_snapshot: "件" }],
@@ -594,6 +596,7 @@ test("whole-order approval defaults to automatic generation without submitting a
       id: "order",
       version_no: 1,
       status_code: "confirmed",
+      can_approve: true,
       remaining_count: 1,
       productions: [],
     };
@@ -1130,4 +1133,31 @@ test("production drawing batch applies configured limits beyond the former 20 MB
     state.addFiles([{name:"B.dxf", size:30 * 1024 ** 2 + 1}]);
     assert.match(state.review.issues[0].issue, /30 MB/);
   } finally { stop(); }
+});
+
+
+test("终审提醒每次打开均加载最新版本，已审、取消和无权限不弹出终审", async () => {
+  const { f, state, stop } = await fixture();
+  try {
+    const open = async (version, status, allowed) => {
+      f.orders.order = {
+        id: "order", version_no: version, status_code: status,
+        can_approve: allowed, productions: [], lines: [], remaining_count: 1,
+      };
+      await f.router.replace({ path: "/mes/sales-orders", query: {
+        order_id: "order", mode: "approve", notice_open: String(version),
+      }});
+      await flush();
+      assert.equal(state.order.version_no, version);
+      assert.equal(state.approvalOpen, allowed && status === "confirmed");
+    };
+    await open(1, "confirmed", true);
+    await open(2, "confirmed", true);
+    await open(3, "approved", false);
+    await open(4, "confirmed", false);
+    await open(5, "cancelled", false);
+    assert.equal(f.calls.some(call => call.url.endsWith("/approve")), false);
+  } finally {
+    stop();
+  }
 });

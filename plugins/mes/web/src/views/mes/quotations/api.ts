@@ -108,6 +108,9 @@ export type QuoteLineProgress = {
   total: number;
 };
 export type Quote = {
+  can_export?: boolean;
+  can_manage?: boolean;
+  can_price?: boolean;
   can_approve?: boolean;
   can_final_approve?: boolean;
   line_progress?: QuoteLineProgress;

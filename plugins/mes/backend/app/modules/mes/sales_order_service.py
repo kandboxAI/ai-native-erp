@@ -1,7 +1,7 @@
 import hashlib
 import json
 from collections import Counter
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 from uuid import UUID
@@ -79,6 +79,25 @@ def require_production_approval(order):
 
 
 class SalesOrderService:
+    async def browser_alerts(self, user):
+        from .todos import order_path
+        require(user, "mes:sales_order:list")
+        since = utc_now() - timedelta(days=7)
+        items = []
+        async with get_session_context() as session:
+            if "mes:sales_order:final_approve" in user.permissions:
+                pending, _ = await repo.pending_approvals(session, user, 50, since=since)
+                for row in pending:
+                    items.append((row.arrived_at, dict(
+                        id=f"order:{row.id}:{row.version_no}:approve", title="待客户订单终审",
+                        body=f"客户订单 {row.order_no} 待您终审（版本 {row.version_no}）",
+                        path=order_path(row.id, approve=True))))
+            for row in await repo.recent_approvals(session, user, 50, since):
+                items.append((row.arrived_at, dict(
+                    id=f"order:{row.id}:{row.event_id}:approved", title="客户订单审核通过",
+                    body=f"客户订单 {row.order_no} 已通过终审", path=order_path(row.id))))
+        return [item for _, item in sorted(items, key=lambda pair: pair[0], reverse=True)[:50]]
+
     async def production_defaults(self, identifier, user):
         require(user, "mes:sales_order:list", "mes:sales_order:release", "mes:work_order:create")
         async with get_session_context() as session:

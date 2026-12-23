@@ -551,6 +551,10 @@ def test_final_review_can_return_directly_to_sales_for_adjustment(store, monkeyp
     by_line = {item.get("line_id"): item["amount"] for item in resubmitted["adjustments"]["additional_items"]}
     assert by_line == ({None: "5.00", line_id: "30.00"} if legacy else {line_id: "30.00"})
     assert resubmitted["adjustments"]["discount"]["amount"] == "16.00"
+    refreshed = run(service.detail(quote["id"], store.final))
+    assert refreshed["can_final_approve"] and refreshed["status_code"] == "final_review"
+    assert refreshed["adjustments"]["discount"] == resubmitted["adjustments"]["discount"]
+    assert refreshed["version_no"] == resubmitted["version_no"]
     assert not run(service.detail(quote["id"], initial_reviewer))["can_approve"]
     completed = final_approval(resubmitted, store.final)
     assert all(line["status_code"] == "quoted" for line in completed["lines"])
@@ -874,7 +878,7 @@ def test_attachment_failure_rolls_back_entire_submission(store, monkeypatch, exi
 def test_engineering_submission_validates_before_commit(store):
     original = submit(store)
     body = EngineeringBody(version_no=original["version_no"], lines=[dict(
-        id=original["lines"][0]["id"], unit_price=99)])
+        id=original["lines"][0]["id"], unit_price=99, weight_kg="0.25")])
     with pytest.raises(AppException, match="P1.*采用材料"):
         run(service.engineering(original["id"], body, store.user, submit=True))
     loaded = run(service.detail(original["id"], store.user))
@@ -890,7 +894,19 @@ def test_engineering_submission_validates_before_commit(store):
     assert submitted["lines"][0]["status_code"] == "review"
 
 
-def test_partial_engineering_submit_lets_review_start_while_remaining_lines_continue(store):
+@pytest.mark.parametrize("weight", [None, "0"])
+def test_engineering_requires_positive_net_weight_before_review(store, weight):
+    quote = submit(store)
+    body = EngineeringBody(version_no=quote["version_no"], lines=[dict(
+        id=quote["lines"][0]["id"], quoted_material="AL6082", unit_price="12.80", weight_kg=weight)])
+    with pytest.raises(AppException, match="单件净重"):
+        run(service.engineering(quote["id"], body, store.user, submit=True))
+    saved = run(service.engineering(quote["id"], body, store.user))
+    with pytest.raises(AppException, match="单件净重"):
+        run(service.command(saved["id"], "finish", QuotationCommand(version_no=saved["version_no"]), store.user))
+
+
+def test_partial_engineering_submit_lets_review_start_while_remaining_lines_continue(store, monkeypatch):
     body = store.body.model_copy(update={"lines": [
         store.body.lines[0],
         store.body.lines[0].model_copy(update={"drawing_no": "P2", "description": "垫片"}),
@@ -905,7 +921,7 @@ def test_partial_engineering_submit_lets_review_start_while_remaining_lines_cont
     first, second = quote["lines"]
     quote = run(service.engineering(quote["id"], EngineeringBody(version_no=quote["version_no"], lines=[
         dict(id=first["id"], quoted_material="AL6082", weight_kg="0.5", unit_price="12.80"),
-        dict(id=second["id"], quoted_material="", unit_price=None),
+        dict(id=second["id"], quoted_material="AL6082", unit_price="8.50", weight_kg=None),
     ]), store.user, submit=True))
     assert quote["status_code"] == "pricing"
     assert quote["lines"][0]["status_code"] == "review" and quote["lines"][1]["status_code"] == "pending"
@@ -925,6 +941,20 @@ def test_partial_engineering_submit_lets_review_start_while_remaining_lines_cont
     assert continued["lines"][1]["status_code"] == "review"
     assert continued["line_progress"]["review"] == 1 and continued["line_progress"]["final_review"] == 1
     assert continued["status_code"] != "quoted"
+    calls = []
+
+    async def capture(_actor, alert):
+        calls.append(alert)
+
+    monkeypatch.setattr(module, "publish_quote_alert", capture)
+    partial = final_approval(continued, store.final)
+    assert partial["status_code"] != "quoted" and not calls
+    adjusted = run(service.approve(partial["id"], QuotationApprovalBody(version_no=partial["version_no"], lines=[
+        dict(id=second["id"], lead_days=10)]), store.reviewer))
+    completed = final_approval(submit_final_review(adjusted, store.user), store.final)
+    assert completed["status_code"] == "quoted"
+    assert [item["scene"] for item in calls] == ["sales_adjustment", "final_review", "quoted"]
+    assert calls[-1]["owner_user_id"] == store.user.user_id
 
 
 @pytest.mark.parametrize("scope", ["new", "existing", "engineering", "approval"])
@@ -1405,6 +1435,8 @@ def test_batch_http_routes(store, monkeypatch, action):
 def test_engineer_adopts_unreviewed_ai_results_then_boss_approves_final_quotation(store, monkeypatch):
     case = batch_case(store, monkeypatch)
     assert "mes:quote:approve" not in case.user.permissions
+    for snapshot in case.snapshots.values():
+        snapshot.result_snapshot["weight_estimate"] = {"method_key": "cad_volume", "net_weight_kg": "0.162000"}
     assert all(snapshot.approved_by is None for snapshot in case.snapshots.values())
     preview = run(service.adoption_preview(case.quote["id"], QuotationAdoptionPreview(
         version_no=case.quote["version_no"], line_ids=list(case.line_ids.values())), case.user))
@@ -1681,3 +1713,15 @@ def test_final_permission_does_not_grant_initial_review_or_expand_data_scope(sto
         with pytest.raises(AppException, match="不能复审"):
             run(service.command(quote["id"], "final_reject",
                 QuotationCommand(version_no=approved["version_no"], note="调整价格"), both))
+
+
+def test_notice_detail_actions_respect_each_permission_scope(store):
+    quote = submit(store)
+    owner = run(service.detail(quote["id"], store.user))
+    assert owner["can_export"] and owner["can_manage"] and owner["can_price"]
+    restricted = NS(**{**vars(store.reviewer), "permission_scopes": {
+        **store.reviewer.permission_scopes, "mes:quotation:export": "self",
+        "mes:quotation:manage": "self", "mes:quotation:price": "self"}})
+    detail = run(service.detail(quote["id"], restricted))
+    assert not detail["can_export"] and not detail["can_manage"] and not detail["can_price"]
+    assert not run(service.detail(quote["id"], store.final))["can_export"]

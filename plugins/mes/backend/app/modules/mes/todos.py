@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 from app.framework.db.session import get_session_context
 from app.framework.todos import TodoItem, TodoPage, TodoSource, todo_datetime
 from .quotation_repository import repository
+from .sales_order_repository import repository as orders
 
 
 def quote_todos(row, progress, user, first_approvable, final_approvable):
@@ -49,3 +50,28 @@ async def search(user, keyword, limit):
 
 
 TODO_SOURCE = TodoSource("mes.quotation", ("mes:quotation:list",), load, search)
+
+
+def order_path(identifier, *, approve=False):
+    params = {"order_id": str(identifier)}
+    if approve:
+        params["mode"] = "approve"
+    return "/mes/sales-orders?" + urlencode(params)
+
+
+async def load_orders(user, limit, *, keyword=""):
+    async with get_session_context() as session:
+        rows, total = await orders.pending_approvals(session, user, limit, keyword=keyword)
+        return TodoPage([TodoItem(
+            id=f"mes.sales_order:{row.id}:approve", title=f"客户订单 · {row.order_no}",
+            description="待客户订单终审", arrived_at=todo_datetime(row.arrived_at),
+            path=order_path(row.id, approve=True),
+        ) for row in rows], total)
+
+
+async def search_orders(user, keyword, limit):
+    return await load_orders(user, limit, keyword=keyword)
+
+
+TODO_SOURCES = (TODO_SOURCE, TodoSource("mes.sales_order", (
+    "mes:sales_order:list", "mes:sales_order:final_approve"), load_orders, search_orders))

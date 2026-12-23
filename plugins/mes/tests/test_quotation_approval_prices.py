@@ -138,3 +138,20 @@ def test_approval_price_has_same_money_constraints_as_engineering(value):
         QuotationApprovalBody(version_no=1, lines=[dict(id=uuid4(),lead_days=10,first_review_rate=value)])
     with pytest.raises(ValidationError):
         QuotationFinalApprovalBody(version_no=1, lines=[dict(id=uuid4(),final_review_rate=value)])
+
+
+def test_final_approval_notifies_sales_once(store, monkeypatch):
+    quote = ready(store)
+    approved = submit_final_review(run(service.approve(quote["id"], body(quote), store.reviewer)), store.user)
+    calls = []
+
+    async def capture(_actor, alert):
+        calls.append(alert)
+
+    monkeypatch.setattr("app.modules.mes.quotation_service.publish_quote_alert", capture)
+    result = run(service.final_approve(approved["id"], final_body(approved), store.final))
+    with pytest.raises(AppException):
+        run(service.final_approve(approved["id"], final_body(approved), store.final))
+    item, = calls
+    assert item["scene"] == "quoted" and item["version_no"] == result["version_no"]
+    assert item["owner_user_id"] == store.user.user_id

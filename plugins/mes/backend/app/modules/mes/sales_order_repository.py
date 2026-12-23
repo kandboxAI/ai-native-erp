@@ -76,16 +76,52 @@ class SalesOrderRepository:
             raise AppException("客户订单不存在或无权访问", 404)
         return row
 
-    async def approvable_ids(self, session, orders, user):
+    def approval_conditions(self, user):
         permission = "mes:sales_order:final_approve"
+        if permission not in user.permissions or "mes:sales_order:list" not in user.permissions:
+            return (False,)
+        return (Order.status_code == "confirmed",
+                func.coalesce(Order.updated_by, Order.created_by) != user.user_id,
+                *scoped_conditions(Order, user, "mes:sales_order:list"),
+                *scoped_conditions(Order, user, permission))
+
+    async def approvable_ids(self, session, orders, user):
         ids = [row.id for row in orders if row.status_code == "confirmed"]
-        if not ids or permission not in user.permissions:
+        if not ids or "mes:sales_order:final_approve" not in user.permissions:
             return set()
-        query = select(Order.id).where(Order.id.in_(ids), Order.status_code == "confirmed",
-            func.coalesce(Order.updated_by, Order.created_by) != user.user_id,
-            *scoped_conditions(Order, user, "mes:sales_order:list"),
-            *scoped_conditions(Order, user, permission))
+        query = select(Order.id).where(Order.id.in_(ids), *self.approval_conditions(user))
         return set((await session.execute(query)).scalars())
+
+    async def pending_approvals(self, session, user, limit, *, keyword="", since=None):
+        arrived = func.coalesce(Order.updated_at, Order.created_at)
+        statement = select(Order.id, Order.order_no, Order.version_no, arrived.label("arrived_at")).where(
+            *self.approval_conditions(user))
+        if keyword.strip():
+            statement = statement.where(or_(*(field.icontains(keyword.strip(), autoescape=True)
+                for field in (Order.order_no, Order.customer_po_no, Order.customer_name_snapshot))))
+        if since is not None:
+            statement = statement.where(arrived >= since)
+        else:
+            total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
+        rows = (await session.execute(statement.order_by(arrived.desc(), Order.id.desc()).limit(limit))).all()
+        return rows, total if since is None else len(rows)
+
+    async def recent_approvals(self, session, user, limit, since):
+        # 生产安排也会更新订单，通知身份与去重键以最后一次提交和终审流水为准。
+        def latest(actions, column):
+            return (select(column).where(Event.order_id == Order.id, Event.org_id == Order.org_id,
+                    Event.action_key.in_(actions)).order_by(Event.created_at.desc(), Event.id.desc())
+                    .limit(1).correlate(Order).scalar_subquery())
+
+        approval = aliased(Event)
+        statement = (select(Order.id, Order.order_no, approval.id.label("event_id"),
+                            approval.created_at.label("arrived_at")).select_from(Order)
+            .join(approval, approval.id == latest(["approve"], Event.id))
+            .where(Order.status_code == "approved", approval.created_at >= since,
+                   latest(["confirm", "update"], Event.created_by) == user.user_id,
+                   *scoped_conditions(Order, user, "mes:sales_order:list"))
+            .order_by(approval.created_at.desc(), approval.id.desc()).limit(limit))
+        return (await session.execute(statement)).all()
 
     async def page(self, session, user, query):
         statement = select(Order).where(*scoped_conditions(Order, user, "mes:sales_order:list"))
