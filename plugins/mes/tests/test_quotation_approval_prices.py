@@ -8,9 +8,11 @@ from sqlalchemy import select
 from sqlmodel import Session
 from app.core.exceptions import AppException
 from app.modules.mes.quotation_models import MesQuotationEvent
-from app.modules.mes.quotation_schemas import QuotationApprovalBody, QuotationCommand, EngineeringBody
+from app.modules.mes.quotation_schemas import (
+    QuotationApprovalBody, QuotationCommand, EngineeringBody, QuotationFinalApprovalBody,
+)
 from app.modules.mes.quotation_service import service
-from test_quotations import store, run, attach
+from test_quotations import store, run, attach, submit_final_review
 
 
 def ready(store):
@@ -25,10 +27,18 @@ def ready(store):
         quantity_tiers=[dict(id=tier["id"], unit_price=value, calculation_note="原核算依据") for tier,value in zip(row["quantity_tiers"], ("12", "11"))])]), store.user, submit=True))
 
 
-def body(quote):
+def body(quote, rate="1.2"):
     row = quote["lines"][0]
     return QuotationApprovalBody(version_no=quote["version_no"], price_adjustment_reason="结合客户要求调整最终售价", lines=[dict(
-        id=row["id"], lead_days=18, unit_price="15.00", quantity_tiers=[dict(id=t["id"], unit_price="13.00") for t in row["quantity_tiers"]])])
+        id=row["id"], lead_days=18, first_review_rate=rate)])
+
+
+def final_body(quote, rate=None, reason=""):
+    row = quote["lines"][0]
+    payload = dict(id=row["id"])
+    if rate is not None:
+        payload["final_review_rate"] = rate
+    return QuotationFinalApprovalBody(version_no=quote["version_no"], price_adjustment_reason=reason, lines=[payload])
 
 
 @pytest.mark.parametrize("missing", [False, True])
@@ -58,14 +68,16 @@ def test_reviewer_changes_primary_and_tier_prices_without_engineering_permission
     approved = run(service.approve(quote["id"], body(quote), reviewer))
     row = approved["lines"][0]
     assert approved["status_code"] == "sales_adjustment" and approved["version_no"] == quote["version_no"] + 1
-    assert row["unit_price"] == "15.00" and row["lead_days"] == 18
-    assert [t["unit_price"] for t in row["quantity_tiers"]] == ["13.00", "13.00"]
+    assert row["engineering_unit_price"] == "12.80" and Decimal(row["first_review_rate"]) == Decimal("1.2")
+    assert row["unit_price"] == "15.36" and row["lead_days"] == 18
+    assert [t["engineering_unit_price"] for t in row["quantity_tiers"]] == ["12.00", "11.00"]
+    assert [t["unit_price"] for t in row["quantity_tiers"]] == ["14.40", "13.20"]
     full = run(service.detail(quote["id"], store.user))["lines"][0]
     assert full["engineering_note"] == "工程核算说明" and full["quoted_material"] == "AL6082"
     assert all(t["calculation_note"] == "原核算依据" for t in full["quantity_tiers"])
     logs = [e for e in approved["events"] if e["action_key"] == "approval_price"]
     assert len(logs) == 3
-    assert "工程报价12.80 EUR → 审核定价15.00 EUR" in logs[0]["note"]
+    assert "工程原价12.80 EUR × 系数1.2" in logs[0]["note"] and "对客单价15.36 EUR" in logs[0]["note"]
     assert all("P1" in e["note"] and "结合客户要求" in e["note"] for e in logs)
     with Session(store.engine) as session:
         records = session.execute(select(MesQuotationEvent).where(MesQuotationEvent.quotation_id == UUID(quote["id"]), MesQuotationEvent.action_key == "approval_price")).scalars().all()
@@ -74,15 +86,35 @@ def test_reviewer_changes_primary_and_tier_prices_without_engineering_permission
         run(service.approve(quote["id"], body(approved), reviewer))
 
 
-@pytest.mark.parametrize("invalid", ["reason", "null", "missing_tier", "duplicate_tier", "foreign_tier", "stale", "self_review", "permission", "scope"])
+def test_final_review_blank_rate_keeps_first_review_and_override_uses_engineering_base(store):
+    quote = ready(store)
+    approved = run(service.approve(quote["id"], body(quote), store.reviewer))
+    approved = submit_final_review(approved, store.user)
+    kept = run(service.final_approve(approved["id"], final_body(approved), store.final))
+    assert kept["status_code"] == "quoted"
+    assert kept["lines"][0]["unit_price"] == "15.36"
+    assert kept["lines"][0]["final_review_rate"] is None
+    quote = ready(store)
+    approved = run(service.approve(quote["id"], body(quote), store.reviewer))
+    approved = submit_final_review(approved, store.user)
+    overridden = run(service.final_approve(approved["id"], final_body(approved, "1.3", "复审调整售价"), store.final))
+    row = overridden["lines"][0]
+    assert Decimal(row["first_review_rate"]) == Decimal("1.2") and Decimal(row["final_review_rate"]) == Decimal("1.3")
+    assert row["unit_price"] == "16.64"
+    assert [t["unit_price"] for t in row["quantity_tiers"]] == ["15.60", "14.30"]
+    logs = [e for e in overridden["events"] if e["action_key"] == "approval_price"]
+    assert any("系数1.3" in e["note"] and "对客单价16.64 EUR" in e["note"] for e in logs)
+
+
+@pytest.mark.parametrize("invalid", ["reason", "rate", "stale", "self_review", "permission", "scope"])
 def test_invalid_price_approval_rolls_back_prices_delivery_and_audit(store, invalid):
     quote = ready(store); supplied = body(quote); reviewer = store.reviewer
     before = run(service.detail(quote["id"], store.user))
     if invalid == "reason": supplied.price_adjustment_reason = ""
-    if invalid == "null": supplied.lines[0].unit_price = None
-    if invalid == "missing_tier": supplied.lines[0].quantity_tiers.pop()
-    if invalid == "duplicate_tier": supplied.lines[0].quantity_tiers[1].id = supplied.lines[0].quantity_tiers[0].id
-    if invalid == "foreign_tier": supplied.lines[0].quantity_tiers[1].id = uuid4()
+    if invalid == "rate":
+        with pytest.raises(ValidationError):
+            QuotationApprovalBody(version_no=quote["version_no"], lines=[dict(id=quote["lines"][0]["id"], lead_days=18, first_review_rate="0")])
+        return
     if invalid == "stale": supplied.version_no -= 1
     if invalid == "self_review": reviewer = store.user
     if invalid == "permission": reviewer = NS(**{**vars(reviewer), "permissions": ["mes:quotation:list", "mes:quotation:price"]})
@@ -96,12 +128,13 @@ def test_unchanged_prices_need_no_reason_and_backward_compatible_delivery_only_a
     quote = ready(store)
     approved = run(service.approve(quote["id"], QuotationApprovalBody(version_no=quote["version_no"],lines=[dict(id=quote["lines"][0]["id"],lead_days=14)]), store.reviewer))
     assert approved["lines"][0]["unit_price"] == "12.80"
+    assert approved["lines"][0]["engineering_unit_price"] == "12.80"
     assert not any(e["action_key"] == "approval_price" for e in approved["events"])
 
 
-@pytest.mark.parametrize("value", ["NaN", "Infinity", "-1", "100000001", "1.001"])
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-1", "0", "100.0001", "1.00001"])
 def test_approval_price_has_same_money_constraints_as_engineering(value):
     with pytest.raises(ValidationError):
-        QuotationApprovalBody(version_no=1, lines=[dict(id=uuid4(),lead_days=10,unit_price=value)])
+        QuotationApprovalBody(version_no=1, lines=[dict(id=uuid4(),lead_days=10,first_review_rate=value)])
     with pytest.raises(ValidationError):
-        QuotationApprovalBody(version_no=1, lines=[dict(id=uuid4(),lead_days=10,quantity_tiers=[dict(id=uuid4(),unit_price=value)])])
+        QuotationFinalApprovalBody(version_no=1, lines=[dict(id=uuid4(),final_review_rate=value)])

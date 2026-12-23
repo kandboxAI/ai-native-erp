@@ -7,12 +7,13 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from fastapi import APIRouter, Depends, File, UploadFile, Query
 from fastapi.responses import Response
 from sqlalchemy.exc import IntegrityError
-from app.auth.dependencies import require_permissions, require_plugin_enabled
+from app.auth.dependencies import get_current_user, require_permissions, require_plugin_enabled
 from app.core.exceptions import AppException
 from app.core.response import success_response, paginated_response
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
-from .quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationCncBody, QuotationAdoptBody, QuotationApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
+from .quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationCncBody, QuotationAdoptBody, QuotationApprovalBody, QuotationFinalApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
+from . import quotation_alerts
 from .quotation_schemas import QuotationExportContact, QuotationFinalReviewSubmission
 from .drawing_formats import drawing_limits_mb
 from .quotation_service import service
@@ -60,6 +61,11 @@ async def listing(keyword: str = Query("", max_length=128), status: str = Query(
 @router.get("/customers")
 async def customers(org_id: UUID | None = None, user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
     return success_response(await service.customers(org_id, user))
+
+
+@router.get("/browser-alerts")
+async def browser_alerts(user=Depends(get_current_user)):
+    return success_response({"items": await quotation_alerts.list_alerts(user)})
 
 
 @router.post("/files")
@@ -143,6 +149,11 @@ async def approve(identifier: UUID, body: QuotationApprovalBody, user=Depends(re
 async def submit_final_review(identifier: UUID, body: QuotationFinalReviewSubmission,
         user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
     return success_response(await service.submit_final_review(identifier, body, user))
+
+
+@router.post("/{identifier}/final-approve")
+async def final_approve(identifier: UUID, body: QuotationFinalApprovalBody, user=Depends(require_permissions([LIST, "mes:quotation:final_approve"]))):
+    return success_response(await service.final_approve(identifier, body, user))
 
 
 @router.post("/{identifier}/lines/{line_id}/cnc")

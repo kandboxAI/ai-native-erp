@@ -19,6 +19,7 @@ from app.modules.file.service import service as files, register_file_scene, regi
 from .dictionary_specs import QUOTATION_ADDITIONAL_ITEM_DICT
 from .quotation_models import MesQuotation, MesQuotationLine, MesQuotationCnc, MesQuotationEvent
 from .quotation_repository import repository as repo
+from .quotation_alerts import alert_snapshot, publish_quote_alert
 from .quotation_schemas import Weight
 from .quotation_exchange_rates import exchange_rates, reference_note
 from .quotation_production import production_operations
@@ -88,6 +89,17 @@ def check_requirements(lines):
             raise AppException(f"{line.drawing_no or f'第 {index} 项货品'}：请填写{'、'.join(missing)}", 422)
 
 
+LINE_EDITABLE = {"pending", "returned"}
+
+
+def line_status(line):
+    return line.status_code or "pending"
+
+
+def editable_line(line):
+    return line_status(line) in LINE_EDITABLE
+
+
 def check_engineering(lines):
     lines = tuple(lines)
     if not lines:
@@ -100,6 +112,61 @@ def check_engineering(lines):
             missing.append("单价")
         if missing:
             raise AppException(f"{line.drawing_no}：请填写{'、'.join(missing)}", 422)
+
+
+def line_ready(line, tiers):
+    return bool(line.quoted_material.strip()) and line.unit_price is not None and all(
+        tier.unit_price is not None for tier in tiers)
+
+
+MAX_MONEY = Decimal("100000000")
+
+
+def as_decimal(value):
+    return None if value is None else Decimal(str(value))
+
+
+def effective_rate(line, *, use_final=True):
+    if use_final and line.final_review_rate is not None:
+        return as_decimal(line.final_review_rate)
+    if line.first_review_rate is not None:
+        return as_decimal(line.first_review_rate)
+    return Decimal("1")
+
+
+def customer_price(base, rate):
+    if base is None:
+        return None
+    price = (as_decimal(base) * as_decimal(rate)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if price < 0 or price > MAX_MONEY:
+        raise AppException("对客单价超出允许范围", 422)
+    return price
+
+
+def engineering_base(target):
+    return target.engineering_unit_price if target.engineering_unit_price is not None else target.unit_price
+
+
+def derive_header_status(quote, lines):
+    if quote.status_code in {"draft", "voided"}:
+        return quote.status_code
+    statuses = [line_status(line) for line in lines]
+    if "sales_adjustment" in statuses:
+        return "sales_adjustment"
+    if any(status in LINE_EDITABLE for status in statuses):
+        return "pending" if quote.status_code == "pending" else "pricing"
+    if any(status == "review" for status in statuses):
+        return "review"
+    if any(status == "final_review" for status in statuses):
+        return "final_review"
+    if statuses and all(status == "quoted" for status in statuses):
+        return "quoted"
+    return quote.status_code
+
+
+def check_engineering_open(quote, lines):
+    if quote.status_code in {"draft", "quoted", "voided"} or not any(editable_line(line) for line in lines):
+        raise AppException("当前询价状态不允许此操作", 409)
 
 
 def historical_route_operations(route, line, catalogue):
@@ -116,6 +183,72 @@ class QuotationService:
         for line in lines:
             if any(tier.unit_price is None for tier in await repo.tiers(session, line.id)):
                 raise AppException(f"{line.drawing_no}：请完成所有数量档的报价", 422)
+
+    async def ready_editable_lines(self, session, lines):
+        ready, incomplete = [], []
+        for line in lines:
+            if not editable_line(line):
+                continue
+            if line_ready(line, await repo.tiers(session, line.id)):
+                ready.append(line)
+            else:
+                incomplete.append(line)
+        if ready:
+            return ready
+        if incomplete:
+            check_engineering(incomplete)
+            await self.check_tier_prices(session, incomplete)
+        raise AppException("请至少完成一项货品的材料、单价和数量档后再提交初审", 422)
+
+    async def snapshot_engineering_prices(self, session, line, user):
+        line.engineering_unit_price = line.unit_price
+        line.first_review_rate = None
+        line.final_review_rate = None
+        line.updated_by, line.updated_at = user.user_id, utc_now()
+        for tier in await repo.tiers(session, line.id):
+            tier.engineering_unit_price = tier.unit_price
+            tier.updated_by, tier.updated_at = user.user_id, utc_now()
+
+    async def ensure_engineering_prices(self, session, line):
+        if line.engineering_unit_price is None:
+            line.engineering_unit_price = line.unit_price
+        for tier in await repo.tiers(session, line.id):
+            if tier.engineering_unit_price is None:
+                tier.engineering_unit_price = tier.unit_price
+
+    async def apply_customer_prices(self, session, line, user, *, use_final=True):
+        rate = effective_rate(line, use_final=use_final)
+        line.unit_price = customer_price(engineering_base(line), rate)
+        line.updated_by, line.updated_at = user.user_id, utc_now()
+        for tier in await repo.tiers(session, line.id):
+            tier.unit_price = customer_price(engineering_base(tier), rate)
+            tier.updated_by, tier.updated_at = user.user_id, utc_now()
+        return rate
+
+    async def record_price_adjustments(self, session, quote, line, user, reason, before):
+        rate = effective_rate(line)
+        rows = [(line, f"主数量{line.quantity}{line.unit_name}")]
+        rows.extend((tier, f"数量档{tier.quantity}{line.unit_name}") for tier in await repo.tiers(session, line.id))
+        changed = False
+        for target, label in rows:
+            old_price = before.get(target.id, target.unit_price)
+            if old_price == target.unit_price:
+                continue
+            changed = True
+            repo.add(session, MesQuotationEvent(org_id=quote.org_id, quotation_id=quote.id,
+                action_key="approval_price", version_no_snapshot=quote.version_no + 1,
+                note=f"图号{line.drawing_no} / 版本{line.drawing_revision} / {label}：工程原价{engineering_base(target):.2f} {quote.currency} × 系数{rate} → 对客单价{target.unit_price:.2f} {quote.currency}；原因：{reason}",
+                created_by=user.user_id))
+        return changed
+
+    async def submit_ready_lines(self, session, quote, lines, user):
+        ready = await self.ready_editable_lines(session, lines)
+        for line in ready:
+            await self.snapshot_engineering_prices(session, line, user)
+            line.status_code = "review"
+        quote.return_reason = ""
+        quote.status_code = derive_header_status(quote, lines)
+        return ready
 
     async def historical_prices(self, user, drawing_no, customer_id=None, page=1, size=20):
         require(user, "mes:quotation:list")
@@ -186,14 +319,23 @@ class QuotationService:
             return await current_contact(session, user)
         return {"contact_name": "", "contact_phone": ""}
 
-    async def data(self, session, quote, user, *, detail=True, approvable=None, adjustable=None):
+    async def data(self, session, quote, user, *, detail=True, approvable=None, adjustable=None,
+                   final_approvable=None, progress_by_id=None):
         result = quote.model_dump(mode="json", exclude={
             "flex_form", "deleted_at", "deleted_by", "discount_quantity", "discount_unit_price",
             "submitted_by", "initial_approved_by",
         })
+        if progress_by_id is None:
+            progress_by_id = await repo.line_progress(session, [quote.id])
+        progress = progress_by_id.get(quote.id, dict(
+            pending=0, review=0, sales_adjustment=0, final_review=0, quoted=0, returned=0, total=0))
+        result["line_progress"] = progress
         if approvable is None:
             approvable = await repo.approvable_ids(session, [quote], user)
         result["can_approve"] = quote.id in approvable
+        if final_approvable is None:
+            final_approvable = await repo.approvable_ids(session, [quote], user, stage="final_review")
+        result["can_final_approve"] = quote.id in final_approvable
         if quote.status_code == "sales_adjustment":
             if adjustable is None:
                 adjustable = await repo.adjustable_ids(session, [quote], user)
@@ -202,7 +344,7 @@ class QuotationService:
             result["customer_order_count"] = await repo.customer_order_count(session, quote.id, user)
         if not detail:
             return result
-        if quote.status_code in {"sales_adjustment", "final_review", "quoted", "voided"}:
+        if quote.status_code in {"sales_adjustment", "final_review", "quoted", "voided"} or progress["final_review"] or progress["quoted"]:
             items = await repo.additional_items(session, quote)
             discount = None
             amount = quote.discount_amount
@@ -221,7 +363,8 @@ class QuotationService:
         result["lines"] = []
         can_price = "mes:quotation:price" in user.permissions and await repo.visible(session, quote.id, user, "mes:quotation:price")
         references = await repo.historical_references(session, quote.id, user) if can_price else {}
-        routes = await repo.historical_routes(session, quote.id, user) if can_price and quote.status_code in {"pending", "pricing"} else {}
+        routes = await repo.historical_routes(session, quote.id, user) if can_price and (
+            progress["pending"] or progress["returned"] or quote.status_code in {"pending", "pricing"}) else {}
         catalogue = await matching_catalog(session, quote.org_id, user, "mes:quotation:price") if routes else []
         for line in await repo.lines(session, quote):
             value = line.model_dump(mode="json", exclude={"flex_form", "deleted_at", "deleted_by"})
@@ -242,6 +385,7 @@ class QuotationService:
                 value.pop("engineering_note", None)
             value["quantity_tiers"] = [dict(id=str(t.id), quantity=str(t.quantity),
                 unit_price=str(t.unit_price) if t.unit_price is not None else None,
+                engineering_unit_price=str(t.engineering_unit_price) if t.engineering_unit_price is not None else None,
                 **({"calculation_note": t.calculation_note} if can_price else {})) for t in await repo.tiers(session, line.id)]
             value["files"] = []
             for binding in await repo.files(session, line.id):
@@ -260,7 +404,10 @@ class QuotationService:
             rows, total = await repo.page(session, user, keyword, status, page, size)
             approvable = await repo.approvable_ids(session, rows, user)
             adjustable = await repo.adjustable_ids(session, rows, user)
-            return dict(items=[await self.data(session, row, user, detail=False, approvable=approvable, adjustable=adjustable)
+            final_approvable = await repo.approvable_ids(session, rows, user, stage="final_review")
+            progress_by_id = await repo.line_progress(session, [row.id for row in rows])
+            return dict(items=[await self.data(session, row, user, detail=False, approvable=approvable,
+                adjustable=adjustable, final_approvable=final_approvable, progress_by_id=progress_by_id)
                 for row in rows], total=total, page=page, page_size=size)
 
     async def detail(self, identifier, user):
@@ -343,6 +490,9 @@ class QuotationService:
                 await repo.replace_files(session, line, value.files, user)
                 if pricing_context_changed or previous_source != source_hash(line, value.files):
                     line.unit_price = None
+                    line.engineering_unit_price = None
+                    line.first_review_rate = None
+                    line.final_review_rate = None
                 await repo.replace_tiers(session, line, value.quantity_tiers, user,
                     clear_prices=pricing_context_changed or previous_source != source_hash(line, value.files))
                 retained.add(line.id)
@@ -352,10 +502,16 @@ class QuotationService:
             if submit:
                 quote.status_code, quote.return_reason = "pending", ""
                 quote.submitted_by = user.user_id
+
+                for line in await repo.lines(session, quote):
+                    line.status_code = "pending"
             self.touch(session, quote, user, "submit" if submit else "save")
             await session.flush()
             result = await self.data(session, quote, user)
+            alert = alert_snapshot(quote, user, "engineering") if submit else None
             await session.commit()
+            if alert:
+                await publish_quote_alert(user, alert)
             return result
 
     async def engineering(self, identifier, body, user, *, submit=False):
@@ -363,8 +519,9 @@ class QuotationService:
         async with get_session_context() as session:
             quote = await repo.get(session, identifier, user, "mes:quotation:price", lock=True)
             version(quote, body.version_no)
-            check_status(quote, {"pending", "pricing"})
-            lines = {row.id: row for row in await repo.lines(session, quote)}
+            current_lines = await repo.lines(session, quote)
+            check_engineering_open(quote, current_lines)
+            lines = {row.id: row for row in current_lines}
             if len({row.id for row in body.lines}) != len(body.lines) or set(lines) != {row.id for row in body.lines}:
                 raise AppException("请提交本询价完整且不重复的工程明细", 422)
             selections = {row.id: row.historical_route_line_id for row in body.lines if row.historical_route_line_id}
@@ -372,6 +529,8 @@ class QuotationService:
             catalogue = await matching_catalog(session, quote.org_id, user, "mes:quotation:price", lock=True) if routes else []
             for value in body.lines:
                 line = lines[value.id]
+                if not editable_line(line):
+                    continue
                 if value.historical_route_line_id:
                     route = routes.get(line.id)
                     if not route or route["quoted_material"].strip().casefold() != value.quoted_material.strip().casefold():
@@ -391,19 +550,26 @@ class QuotationService:
                 for entry in value.quantity_tiers:
                     tier = tiers[entry.id]
                     tier.unit_price, tier.calculation_note = entry.unit_price, entry.calculation_note
+                    tier.engineering_unit_price = entry.unit_price
                     tier.updated_at, tier.updated_by = utc_now(), user.user_id
                 for key in ("quoted_material", "weight_kg", "unit_price", "engineering_note"):
                     setattr(line, key, getattr(value, key))
+                line.engineering_unit_price = line.unit_price
+                line.first_review_rate = None
+                line.final_review_rate = None
                 line.updated_at, line.updated_by = utc_now(), user.user_id
+            quote.status_code, quote.engineer_user_id = ("sales_adjustment" if quote.status_code == "sales_adjustment" else "pricing"), user.user_id
             if submit:
-                check_engineering(lines.values())
-                await self.check_tier_prices(session, lines.values())
-                quote.return_reason = ""
-            quote.status_code, quote.engineer_user_id = "review" if submit else "pricing", user.user_id
+                await self.submit_ready_lines(session, quote, lines.values(), user)
+            else:
+                quote.status_code = derive_header_status(quote, lines.values())
             self.touch(session, quote, user, "finish" if submit else "engineering")
             await session.flush()
             result = await self.data(session, quote, user)
+            alert = alert_snapshot(quote, user, "review") if submit else None
             await session.commit()
+            if alert:
+                await publish_quote_alert(user, alert)
             return result
 
     async def check_quotation_reviewer(self, session, quote, user):
@@ -421,49 +587,109 @@ class QuotationService:
         async with get_session_context() as session:
             quote = await repo.get(session, identifier, user, "mes:quotation:approve", lock=True)
             version(quote, body.version_no)
-            check_status(quote, {"review"})
+            current_lines = await repo.lines(session, quote)
+            review_lines = {row.id: row for row in current_lines if line_status(row) == "review"}
+            if quote.status_code in {"draft", "voided", "quoted"} or not review_lines:
+                raise AppException("当前询价状态不允许此操作", 409)
             is_self_review = await self.check_quotation_reviewer(session, quote, user)
             await self.ensure_business_submitter(session, quote)
-            lines = {row.id: row for row in await repo.lines(session, quote)}
-            if len({row.id for row in body.lines}) != len(body.lines) or set(lines) != {row.id for row in body.lines}:
-                raise AppException("请确认本询价每项货品的最终交期，明细不得遗漏或重复", 422)
-            check_engineering(lines.values())
-            await self.check_tier_prices(session, lines.values())
-            adjustments = []
+            lines = {row.id: row for row in current_lines}
+            submitted = {row.id for row in body.lines}
+            if len(submitted) != len(body.lines) or submitted != set(review_lines):
+                raise AppException("请确认本次待初审货品的最终交期，明细不得遗漏或重复", 422)
+            check_engineering(review_lines.values())
+            await self.check_tier_prices(session, review_lines.values())
+            pending = []
             for value in body.lines:
                 line = lines[value.id]
-                if "unit_price" in value.model_fields_set:
-                    if value.unit_price is None:
-                        raise AppException(f"{line.drawing_no}：请填写有效的最终对客单价", 422)
-                    if line.unit_price != value.unit_price:
-                        adjustments.append((line, line, value.unit_price, f"主数量{line.quantity}{line.unit_name}"))
-                if value.quantity_tiers is not None:
-                    tiers = {t.id: t for t in await repo.tiers(session, line.id)}
-                    if len({t.id for t in value.quantity_tiers}) != len(value.quantity_tiers) or set(tiers) != {t.id for t in value.quantity_tiers}:
-                        raise AppException(f"{line.drawing_no}：请提交完整且不重复的数量档，不能新增或更换其他货品的档位", 422)
-                    for supplied in value.quantity_tiers:
-                        tier = tiers[supplied.id]
-                        if tier.unit_price != supplied.unit_price:
-                            adjustments.append((line, tier, supplied.unit_price, f"数量档{tier.quantity}{line.unit_name}"))
-            if adjustments and not body.price_adjustment_reason:
+                await self.ensure_engineering_prices(session, line)
+                before = {line.id: line.unit_price}
+                for tier in await repo.tiers(session, line.id):
+                    before[tier.id] = tier.unit_price
+                line.first_review_rate = value.first_review_rate
+                line.final_review_rate = None
+                await self.apply_customer_prices(session, line, user, use_final=False)
+                pending.append((line, before))
+            changed = False
+            for line, _ in pending:
+                if line.unit_price != engineering_base(line):
+                    changed = True
+                    break
+                if any(tier.unit_price != engineering_base(tier) for tier in await repo.tiers(session, line.id)):
+                    changed = True
+                    break
+            if changed and not body.price_adjustment_reason:
                 raise AppException("调整报价时请填写改价说明", 422)
-            # 校验完整请求后再写入；原价按明细追加留在审计中，不修改工程核算依据。
-            for line, target, final_price, label in adjustments:
-                old_price = target.unit_price
-                target.unit_price = final_price
-                target.updated_by, target.updated_at = user.user_id, utc_now()
-                repo.add(session, MesQuotationEvent(org_id=quote.org_id, quotation_id=quote.id,
-                    action_key="approval_price", version_no_snapshot=quote.version_no + 1,
-                    note=f"图号{line.drawing_no} / 版本{line.drawing_revision} / {label}：工程报价{old_price:.2f} {quote.currency} → 审核定价{final_price:.2f} {quote.currency}；原因：{body.price_adjustment_reason}",
-                    created_by=user.user_id))
+            for line, before in pending:
+                await self.record_price_adjustments(session, quote, line, user, body.price_adjustment_reason, before)
             for value in body.lines:
                 line = lines[value.id]
                 line.lead_days = value.lead_days
+                line.status_code = "sales_adjustment"
                 line.updated_by, line.updated_at = user.user_id, utc_now()
             quote.initial_approved_by = user.user_id
-            quote.status_code, quote.return_reason = "sales_adjustment", ""
+            quote.status_code, quote.return_reason = derive_header_status(quote, current_lines), ""
             note = "；".join(filter(None, [body.note, "经授权审核本人提交的报价" if is_self_review else ""]))
             self.touch(session, quote, user, "approve", note)
+            await session.flush()
+            result = await self.data(session, quote, user)
+            alert = alert_snapshot(quote, user, "sales_adjustment")
+            await session.commit()
+            await publish_quote_alert(user, alert)
+            return result
+
+    async def check_final_reviewer(self, session, quote, user):
+        if not quote.engineer_user_id:
+            raise AppException("缺少报价人或初审人，无法复审", 409)
+        if user.user_id in (quote.engineer_user_id, quote.initial_approved_by) or any(
+            event.action_key in {"approve", "submit_final_review"} and event.created_by == user.user_id
+            for event in await repo.history(session, quote)
+        ):
+            raise AppException("报价人、初审人和业务补充提交人不能复审同一份报价", 403)
+
+    async def final_approve(self, identifier, body, user):
+        require(user, "mes:quotation:final_approve")
+        async with get_session_context() as session:
+            quote = await repo.get(session, identifier, user, "mes:quotation:final_approve", lock=True)
+            version(quote, body.version_no)
+            current_lines = await repo.lines(session, quote)
+            final_lines = {row.id: row for row in current_lines if line_status(row) == "final_review"}
+            if quote.status_code in {"draft", "voided", "quoted"} or not final_lines:
+                raise AppException("当前询价状态不允许此操作", 409)
+            await self.check_final_reviewer(session, quote, user)
+            submitted = {row.id for row in body.lines}
+            if len(submitted) != len(body.lines) or submitted != set(final_lines):
+                raise AppException("请确认本次待复审货品的价格系数，明细不得遗漏或重复", 422)
+            check_engineering(final_lines.values())
+            await self.check_tier_prices(session, final_lines.values())
+            pending = []
+            for value in body.lines:
+                line = final_lines[value.id]
+                if line.lead_days is None or not 1 <= line.lead_days <= 3650:
+                    raise AppException(f"{line.drawing_no}：请退回初审补齐最终交期", 422)
+                await self.ensure_engineering_prices(session, line)
+                before = {line.id: line.unit_price}
+                for tier in await repo.tiers(session, line.id):
+                    before[tier.id] = tier.unit_price
+                line.final_review_rate = value.final_review_rate
+                await self.apply_customer_prices(session, line, user, use_final=True)
+                pending.append((line, before))
+            changed = False
+            for line, before in pending:
+                if before.get(line.id) != line.unit_price:
+                    changed = True
+                    break
+                if any(before.get(tier.id) != tier.unit_price for tier in await repo.tiers(session, line.id)):
+                    changed = True
+                    break
+            if changed and not body.price_adjustment_reason:
+                raise AppException("调整报价时请填写改价说明", 422)
+            for line, before in pending:
+                await self.record_price_adjustments(session, quote, line, user, body.price_adjustment_reason, before)
+                line.status_code = "quoted"
+                line.updated_by, line.updated_at = user.user_id, utc_now()
+            quote.status_code, quote.return_reason = derive_header_status(quote, current_lines), ""
+            self.touch(session, quote, user, "final_approve", body.note)
             await session.flush()
             result = await self.data(session, quote, user)
             await session.commit()
@@ -497,8 +723,10 @@ class QuotationService:
             repo.add(session, quote)
             await session.flush()
             for source in await repo.lines(session, original):
-                values = source.model_dump(exclude={"id", "quotation_id", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "adopted_cnc_quote_id", "lead_days"})
-                line = MesQuotationLine(**values, quotation_id=quote.id, created_by=user.user_id, updated_by=user.user_id)
+                values = source.model_dump(exclude={"id", "quotation_id", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "adopted_cnc_quote_id", "lead_days", "status_code", "first_review_rate", "final_review_rate"})
+                if values.get("engineering_unit_price") is not None:
+                    values["unit_price"] = values["engineering_unit_price"]
+                line = MesQuotationLine(**values, quotation_id=quote.id, status_code="pending", created_by=user.user_id, updated_by=user.user_id)
                 repo.add(session, line)
                 await session.flush()
                 await repo.replace_files(session, line, await repo.files(session, source.id), user)
@@ -506,8 +734,11 @@ class QuotationService:
                 old_tiers = {t.quantity: t for t in await repo.tiers(session, source.id)}
                 await session.flush()
                 for tier in await repo.tiers(session, line.id):
-                    tier.unit_price = old_tiers[tier.quantity].unit_price
-                    tier.calculation_note = old_tiers[tier.quantity].calculation_note
+                    source_tier = old_tiers[tier.quantity]
+                    base = source_tier.engineering_unit_price if source_tier.engineering_unit_price is not None else source_tier.unit_price
+                    tier.unit_price = base
+                    tier.engineering_unit_price = base
+                    tier.calculation_note = source_tier.calculation_note
             self.touch(session, quote, user, "revise", body.note)
             await session.flush()
             result = await self.data(session, quote, user)
@@ -537,11 +768,18 @@ class QuotationService:
             await repo.replace_additional_items(session, quote, items, names, user)
             quote.discount_quantity = body.discount.quantity if body.discount else None
             quote.discount_unit_price = body.discount.unit_price if body.discount else None
-            quote.status_code, quote.return_reason = "final_review", ""
+            lines = await repo.lines(session, quote)
+            for line in lines:
+                if line_status(line) == "sales_adjustment":
+                    line.status_code = "final_review"
+                    line.updated_by, line.updated_at = user.user_id, utc_now()
+            quote.status_code, quote.return_reason = derive_header_status(quote, lines), ""
             self.touch(session, quote, user, "submit_final_review", body.note)
             await session.flush()
             result = await self.data(session, quote, user)
+            alert = alert_snapshot(quote, user, "final_review")
             await session.commit()
+            await publish_quote_alert(user, alert)
             return result
 
     async def command(self, identifier, action, body, user):
@@ -568,47 +806,75 @@ class QuotationService:
                         raise AppException(f"{line.drawing_no}：请上传图纸或模型", 422)
                 quote.status_code, quote.return_reason = "pending", ""
                 quote.submitted_by = user.user_id
+
+                for line in lines:
+                    line.status_code = "pending"
             elif action == "finish":
-                check_status(quote, {"pending", "pricing"})
                 lines = await repo.lines(session, quote)
-                check_engineering(lines)
-                await self.check_tier_prices(session, lines)
-                quote.status_code, quote.engineer_user_id = "review", user.user_id
-                quote.return_reason = ""
+                check_engineering_open(quote, lines)
+                await self.submit_ready_lines(session, quote, lines, user)
+                quote.engineer_user_id = user.user_id
             elif action in {"return", "reject"}:
-                check_status(quote, {"review"} if action == "reject" else {"pending", "pricing"})
+                lines = await repo.lines(session, quote)
                 if action == "reject":
+                    review_lines = [line for line in lines if line_status(line) == "review"]
+                    if quote.status_code in {"draft", "voided", "quoted"} or not review_lines:
+                        raise AppException("当前询价状态不允许此操作", 409)
                     await self.check_quotation_reviewer(session, quote, user)
+                else:
+                    check_status(quote, {"pending", "pricing"})
+                    if any(line_status(line) in {"review", "sales_adjustment", "final_review", "quoted"} for line in lines):
+                        raise AppException("已有货品进入审核，不能整单退回业务", 409)
                 if not body.note:
                     raise AppException("请填写退回原因", 422)
-                quote.status_code = "pricing" if action == "reject" else "draft"
+                if action == "reject":
+                    for line in lines:
+                        if line_status(line) == "review":
+                            line.status_code = "returned"
+                            line.updated_by, line.updated_at = user.user_id, utc_now()
+                    quote.status_code = derive_header_status(quote, lines)
+                else:
+                    quote.status_code = "draft"
+                    for line in lines:
+                        line.status_code = "pending"
                 quote.return_reason = body.note
             elif action in {"final_approve", "final_reject", "final_return_to_sales"}:
-                check_status(quote, {"final_review"})
-                # 历史待复审报价最后由初审人修改，新报价还要排除业务补充提交人。
-                if not quote.updated_by or not quote.engineer_user_id:
-                    raise AppException("缺少报价人或初审人，无法复审", 409)
-                if user.user_id in (quote.updated_by, quote.engineer_user_id, quote.initial_approved_by):
-                    raise AppException("报价人、初审人和业务补充提交人不能复审同一份报价", 403)
+                lines = await repo.lines(session, quote)
+                final_lines = [line for line in lines if line_status(line) == "final_review"]
+                if quote.status_code in {"draft", "voided", "quoted"} or not final_lines:
+                    raise AppException("当前询价状态不允许此操作", 409)
+                # 初审通过时 touch 记录当前版本的初审人，复审中不允许编辑。
+                await self.check_final_reviewer(session, quote, user)
                 if action == "final_approve":
-                    lines = await repo.lines(session, quote)
-                    check_engineering(lines)
-                    await self.check_tier_prices(session, lines)
-                    for line in lines:
+                    check_engineering(final_lines)
+                    await self.check_tier_prices(session, final_lines)
+                    for line in final_lines:
                         if line.lead_days is None or not 1 <= line.lead_days <= 3650:
                             raise AppException(f"{line.drawing_no}：请退回初审补齐最终交期", 422)
-                    quote.status_code, quote.return_reason = "quoted", ""
+                        await self.ensure_engineering_prices(session, line)
+                        await self.apply_customer_prices(session, line, user, use_final=True)
+                        line.status_code = "quoted"
+                        line.updated_by, line.updated_at = user.user_id, utc_now()
+                    quote.status_code, quote.return_reason = derive_header_status(quote, lines), ""
                 elif action == "final_return_to_sales":
                     if not note:
                         raise AppException("请填写退回业务补充的原因", 422)
                     await self.ensure_business_submitter(session, quote)
                     # 历史单据的初审人由最后修改人推断，退回前保留该身份。
                     quote.initial_approved_by = quote.initial_approved_by or quote.updated_by
+                    for line in final_lines:
+                        line.status_code = "sales_adjustment"
+                        line.updated_by, line.updated_at = user.user_id, utc_now()
                     quote.status_code, quote.return_reason = "sales_adjustment", note
                 else:
                     if not body.note:
                         raise AppException("请填写退回初审的原因", 422)
-                    quote.status_code, quote.return_reason = "review", body.note
+                    for line in final_lines:
+                        line.final_review_rate = None
+                        await self.apply_customer_prices(session, line, user, use_final=False)
+                        line.status_code = "review"
+                        line.updated_by, line.updated_at = user.user_id, utc_now()
+                    quote.status_code, quote.return_reason = derive_header_status(quote, lines), body.note
             elif action == "void":
                 check_status(quote, {"pending", "pricing", "review", "sales_adjustment", "final_review", "quoted"})
                 if not note:
@@ -624,7 +890,14 @@ class QuotationService:
             self.touch(session, quote, user, action, note)
             await session.flush()
             result = await self.data(session, quote, user)
+            scene = {
+                "submit": "engineering", "finish": "review", "return": "sales_return",
+                "reject": "engineering_return", "final_return_to_sales": "sales_adjustment", "final_reject": "review_return",
+            }.get(action)
+            alert = alert_snapshot(quote, user, scene) if scene else None
             await session.commit()
+            if alert:
+                await publish_quote_alert(user, alert)
             return result
 
     async def prepare_cnc(self, identifier, line_id, body, user):
@@ -635,12 +908,15 @@ class QuotationService:
             async with get_session_context() as session:
                 quote = await repo.get(session, identifier, user, "mes:quotation:price", lock=True)
                 version(quote, body.version_no)
-                check_status(quote, {"pending", "pricing"})
+                current_lines = await repo.lines(session, quote)
+                check_engineering_open(quote, current_lines)
                 ensure_org_access(user, quote.org_id, MANAGE)
                 ensure_org_access(user, quote.org_id, ANALYZE)
-                line = next((row for row in await repo.lines(session, quote) if row.id == line_id), None)
+                line = next((row for row in current_lines if row.id == line_id), None)
                 if not line:
                     raise AppException("货品不属于本询价", 404)
+                if not editable_line(line):
+                    raise AppException("该货品已提交审核，不能再做加工核价", 409)
                 if line.quantity != int(line.quantity) or line.unit_name.lower() not in {"件", "pcs", "piece", "pieces"}:
                     raise AppException("加工核价目前仅支持整数件数；请人工报价或核对单位", 422)
                 bindings = await repo.files(session, line.id)
@@ -773,8 +1049,9 @@ class QuotationService:
         async with get_session_context() as session:
             quote = await repo.get(session, identifier, user, "mes:quotation:price")
             version(quote, body.version_no)
-            check_status(quote, {"pending", "pricing"})
-            lines = {line.id: line for line in await repo.lines(session, quote)}
+            current_lines = await repo.lines(session, quote)
+            check_engineering_open(quote, current_lines)
+            lines = {line.id: line for line in current_lines}
             results = []
             for identifier in body.line_ids:
                 try:
@@ -802,13 +1079,16 @@ class QuotationService:
         async with get_session_context() as session:
             quote = await repo.get(session, identifier, user, "mes:quotation:price", lock=True)
             version(quote, body.version_no)
-            check_status(quote, {"pending", "pricing"})
-            lines = {line.id: line for line in await repo.lines(session, quote)}
+            current_lines = await repo.lines(session, quote)
+            check_engineering_open(quote, current_lines)
+            lines = {line.id: line for line in current_lines}
             results = []
             automatic_count, source_currencies = 0, set()
             for value in body.lines:
                 line = lines.get(value.line_id)
                 try:
+                    if line is not None and not editable_line(line):
+                        raise AppException("该货品已提交审核，不能再采用核价", 409)
                     part, snapshot, link, digest = await self.adoption_basis(session, quote, line, user,
                         cnc_quote_id=value.cnc_quote_id, lock=True)
                     unit_price = self.suggested_price(quote, snapshot, body.exchange_rate)
@@ -822,7 +1102,7 @@ class QuotationService:
                 results.append(dict(line_id=str(value.line_id), is_success=True, code=0, message="已采用核价"))
             count = sum(row["is_success"] for row in results)
             if count:
-                quote.status_code, quote.engineer_user_id = "pricing", user.user_id
+                quote.status_code, quote.engineer_user_id = ("sales_adjustment" if quote.status_code == "sales_adjustment" else "pricing"), user.user_id
                 self.touch(session, quote, user, "adopt", self.adoption_note(
                     body.note or f"批量采用 {count} 项核价", quote, body.exchange_rate, automatic_count,
                     source_currencies, body.exchange_rate_reference))
@@ -839,13 +1119,16 @@ class QuotationService:
         async with get_session_context() as session:
             quote = await repo.get(session, identifier, user, "mes:quotation:price", lock=True)
             version(quote, body.version_no)
-            check_status(quote, {"pending", "pricing"})
-            line = next((row for row in await repo.lines(session, quote) if row.id == line_id), None)
+            current_lines = await repo.lines(session, quote)
+            check_engineering_open(quote, current_lines)
+            line = next((row for row in current_lines if row.id == line_id), None)
+            if line is not None and not editable_line(line):
+                raise AppException("该货品已提交审核，不能再采用核价", 409)
             part, snapshot, link, digest = await self.adoption_basis(session, quote, line, user,
                 cnc_quote_id=body.cnc_quote_id, lock=True)
             unit_price = self.suggested_price(quote, snapshot, body.exchange_rate)
             self.apply_adoption(line, part, snapshot, link, digest, unit_price, user)
-            quote.status_code, quote.engineer_user_id = "pricing", user.user_id
+            quote.status_code, quote.engineer_user_id = ("sales_adjustment" if quote.status_code == "sales_adjustment" else "pricing"), user.user_id
             self.touch(session, quote, user, "adopt", self.adoption_note(body.note, quote,
                 body.exchange_rate, 1, {self.cnc_price(snapshot)[1]}, body.exchange_rate_reference))
             await session.flush()

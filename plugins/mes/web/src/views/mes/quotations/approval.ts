@@ -1,15 +1,83 @@
 import type { Quote, QuoteLine } from "./api";
 
-export function hasApprovalPriceChanges(quote: Quote, original?: Quote) {
+export function engineeringPrice(line: QuoteLine) {
+  return line.engineering_unit_price ?? line.unit_price;
+}
+
+export function engineeringTierPrice(tier: {
+  unit_price?: number | null;
+  engineering_unit_price?: number | null;
+}) {
+  return tier.engineering_unit_price ?? tier.unit_price ?? null;
+}
+
+export function validRate(value: number | null | undefined) {
+  return (
+    value == null ||
+    (Number.isFinite(value) && value > 0 && value <= 100)
+  );
+}
+
+export function effectiveRate(
+  line: QuoteLine,
+  options: { useFinal?: boolean } = {},
+) {
+  const useFinal = options.useFinal !== false;
+  if (useFinal && line.final_review_rate != null) return line.final_review_rate;
+  if (line.first_review_rate != null) return line.first_review_rate;
+  return 1;
+}
+
+export function customerUnitPrice(
+  base: number | null | undefined,
+  rate: number,
+) {
+  if (base == null || !Number.isFinite(base)) return null;
+  return Math.round((base * rate + Number.EPSILON) * 100) / 100;
+}
+
+export function applyCustomerPrices(
+  line: QuoteLine,
+  options: { useFinal?: boolean } = {},
+) {
+  const rate = effectiveRate(line, options);
+  line.unit_price = customerUnitPrice(engineeringPrice(line), rate);
+  for (const tier of line.quantity_tiers || []) {
+    tier.unit_price = customerUnitPrice(engineeringTierPrice(tier), rate);
+  }
+  return line;
+}
+
+export function hasApprovalPriceChanges(
+  quote: Quote,
+  original?: Quote,
+  stage: "review" | "final_review" = "review",
+) {
   if (!original) return false;
   const lines = new Map(original.lines.map((line) => [line.id, line]));
   return quote.lines.some((line) => {
+    if (stage === "review" && line.status_code && line.status_code !== "review")
+      return false;
+    if (
+      stage === "final_review" &&
+      line.status_code &&
+      line.status_code !== "final_review"
+    )
+      return false;
     const before = lines.get(line.id);
-    if (!before || line.unit_price !== before.unit_price) return true;
+    if (!before) return true;
+    const preview = applyCustomerPrices(
+      {
+        ...line,
+        quantity_tiers: (line.quantity_tiers || []).map((tier) => ({ ...tier })),
+      },
+      { useFinal: stage === "final_review" },
+    );
+    if (preview.unit_price !== before.unit_price) return true;
     const tiers = new Map(
       (before.quantity_tiers || []).map((tier) => [tier.id, tier.unit_price]),
     );
-    return (line.quantity_tiers || []).some(
+    return (preview.quantity_tiers || []).some(
       (tier) => tier.unit_price !== tiers.get(tier.id),
     );
   });
@@ -20,15 +88,27 @@ export function approvalBody(quote: Quote, reason: string, note = "") {
     version_no: quote.version_no,
     note,
     price_adjustment_reason: reason.trim(),
-    lines: quote.lines.map((line) => ({
-      id: line.id,
-      lead_days: line.lead_days,
-      unit_price: line.unit_price,
-      quantity_tiers: (line.quantity_tiers || []).map((tier) => ({
-        id: tier.id,
-        unit_price: tier.unit_price,
+    lines: quote.lines
+      .filter((line) => !line.status_code || line.status_code === "review")
+      .map((line) => ({
+        id: line.id,
+        lead_days: line.lead_days,
+        first_review_rate: line.first_review_rate ?? null,
       })),
-    })),
+  };
+}
+
+export function finalApprovalBody(quote: Quote, reason: string, note = "") {
+  return {
+    version_no: quote.version_no,
+    note,
+    price_adjustment_reason: reason.trim(),
+    lines: quote.lines
+      .filter((line) => line.status_code === "final_review")
+      .map((line) => ({
+        id: line.id,
+        final_review_rate: line.final_review_rate ?? null,
+      })),
   };
 }
 

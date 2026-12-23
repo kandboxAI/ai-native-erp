@@ -8,6 +8,7 @@ Money = Annotated[Decimal, Field(ge=0, le=100000000, max_digits=18, decimal_plac
 Quantity = Annotated[Decimal, Field(gt=0, le=1000000, max_digits=18, decimal_places=3, allow_inf_nan=False)]
 Weight = Annotated[Decimal, Field(ge=0, le=1000000, decimal_places=6, allow_inf_nan=False)]
 ExchangeRate = Annotated[Decimal, Field(gt=0, le=1000000, max_digits=18, decimal_places=8, allow_inf_nan=False)]
+PriceRate = Annotated[Decimal, Field(gt=0, le=100, max_digits=8, decimal_places=4, allow_inf_nan=False)]
 
 
 class StrictBody(BaseModel):
@@ -87,16 +88,10 @@ class QuotationCommand(StrictBody):
     note: str = Field(default="", max_length=1000)
 
 
-class QuotationApprovalTier(StrictBody):
-    id: UUID
-    unit_price: Money
-
-
 class QuotationDeliveryLine(StrictBody):
     id: UUID
     lead_days: int = Field(ge=1, le=3650)
-    unit_price: Money | None = None
-    quantity_tiers: list[QuotationApprovalTier] | None = Field(default=None, max_length=4)
+    first_review_rate: PriceRate | None = None
 
 
 class QuotationApprovalBody(QuotationCommand):
@@ -123,6 +118,15 @@ class QuotationFinalReviewSubmission(QuotationCommand):
 class QuotationExportContact(StrictBody):
     contact_name: str = Field(default="", max_length=128, pattern=r"^[^\x00-\x1f]*$")
     contact_phone: str = Field(default="", max_length=64, pattern=r"^[^\x00-\x1f]*$")
+
+class QuotationFinalReviewLine(StrictBody):
+    id: UUID
+    final_review_rate: PriceRate | None = None
+
+
+class QuotationFinalApprovalBody(QuotationCommand):
+    lines: list[QuotationFinalReviewLine] = Field(min_length=1, max_length=500)
+    price_adjustment_reason: str = Field(default="", max_length=1000)
 
 
 class QuotationCncBody(QuotationCommand):

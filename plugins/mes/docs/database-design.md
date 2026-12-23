@@ -40,10 +40,15 @@ python scripts/erp.py dev sync --plugin mes --schema t_actual
 
 已升级到按货品填写项目的租户，若提交复审提示 `uk_mes_quotation_additional_item_quotation_id_item_code` 重复，需补做索引迁移。旧索引仅按 `deleted_at IS NULL` 过滤。模型为历史整单项目使用 `uk_mes_quotation_additional_item_quotation_id_item_code_legacy`，让 Alembic 生成旧索引的删除和新索引的创建。新索引同时要求 `line_id IS NULL`，货品行仍由 `uk_mes_quotation_additional_item_line_id` 保证唯一。审核并应用迁移后可在原询价上重试提交，无需重录历史项目。
 
-将命令中的 `t_actual` 替换为实际租户 schema，在仓库根目录运行：
+询价货品增加 `mes_quotation_line.status_code`（字典 `mes_quotation_line_status`：`pending` 待报价、`review` 待初审、`sales_adjustment` 待业务补充报价、`final_review` 待复审、`quoted` 已通过、`returned` 已退回）。工程可分批提交已完成货品；整单 `quoted` 仍表示全部货品复审通过。已有库生成迁移后，须先把存量货品回填为 `pending`，再按整单 `review` / `sales_adjustment` / `final_review` / `quoted` 覆盖对应进度，然后才能把该列改为非空。租户配置同步继续补齐字典，并在仍全部为 `pending` 的在途单据上重做同样映射。
+
+询价货品增加 `engineering_unit_price`（工程原价）、`first_review_rate`（初审系数）和 `final_review_rate`（复审系数）。数量档增加 `engineering_unit_price`。`unit_price` 仍为当前对客未税单价。系数是小数倍率，`1.2` 表示工程原价乘以 `1.2`；复审系数有值时优先于初审系数，空表示沿用初审，不把两次系数连乘。已有记录在租户配置同步时，若工程原价为空则回填当前 `unit_price`；此前审核直接改过的对客价无法还原当时工程原价。
+
+已有环境需更新同编号仅允许一个进行中修订的部分唯一索引。将命令中的 `t_actual` 替换为实际租户 schema，在仓库根目录运行：
 
 ```powershell
 python scripts/erp.py db revision --plugin mes --schema t_actual
+# 审核生成的差异：新增非空字段必须先回填存量；status_code 先写 pending，再按整单审核进度覆盖。工程原价为空时回填当前 unit_price。
 # 审核项目明细表及货品外键。已有旧索引时核对迁移删除旧索引并创建仅覆盖历史整单项目的新索引。
 python scripts/erp.py db upgrade --plugin mes --schema t_actual
 python scripts/erp.py dev sync --plugin mes --schema t_actual

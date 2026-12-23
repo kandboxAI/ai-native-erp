@@ -4,7 +4,7 @@ import "animate.css";
 import "@/components/ReIcon/src/offlineIcon";
 import { setType } from "./types";
 import { useI18n } from "vue-i18n";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useLayout } from "./hooks/useLayout";
 import { useNavbarInTags } from "./hooks/useNavbarInTags";
 import { usePortalHeader } from "./hooks/usePortalHeader";
@@ -18,6 +18,7 @@ import {
   computed,
   onMounted,
   onBeforeMount,
+  onBeforeUnmount,
   defineComponent
 } from "vue";
 import {
@@ -35,9 +36,14 @@ import LaySetting from "./components/lay-setting/index.vue";
 import NavVertical from "./components/lay-sidebar/NavVertical.vue";
 import NavHorizontal from "./components/lay-sidebar/NavHorizontal.vue";
 import BackTopIcon from "@/assets/svg/back_top.svg?component";
+import {
+  startBrowserNotificationWatch,
+  stopBrowserNotificationWatch
+} from "@/utils/browserNotify";
 
 const { t } = useI18n();
 const route = useRoute();
+const router = useRouter();
 const appWrapperRef = ref();
 const { isDark } = useDark();
 const { layout } = useLayout();
@@ -129,6 +135,11 @@ onMounted(() => {
   if (isMobile) {
     toggle("mobile", false);
   }
+  startBrowserNotificationWatch(router);
+});
+
+onBeforeUnmount(() => {
+  stopBrowserNotificationWatch();
 });
 
 onBeforeMount(() => {

@@ -467,19 +467,39 @@ async function fixture(configure = () => {}) {
     } else if (method === "post" && url.endsWith("/approve")) {
       for (const supplied of options.data.lines) {
         const line = f.server.lines.find((row) => row.id === supplied.id);
-        line.unit_price = supplied.unit_price;
+        const rate = supplied.first_review_rate ?? 1;
+        const base = line.engineering_unit_price ?? line.unit_price;
+        line.engineering_unit_price = base;
+        line.first_review_rate = supplied.first_review_rate ?? null;
+        line.final_review_rate = null;
+        line.unit_price = Number((base * rate).toFixed(2));
         line.lead_days = supplied.lead_days;
-        for (const tier of supplied.quantity_tiers) {
-          line.quantity_tiers.find((row) => row.id === tier.id).unit_price =
-            tier.unit_price;
+        line.status_code = "final_review";
+        for (const tier of line.quantity_tiers || []) {
+          const tierBase = tier.engineering_unit_price ?? tier.unit_price;
+          tier.engineering_unit_price = tierBase;
+          tier.unit_price = Number((tierBase * rate).toFixed(2));
         }
       }
       f.server.version_no++;
       f.server.status_code = "final_review";
       data = f.server;
-    } else if (method === "post" && url.endsWith("/actions/final_approve")) {
+    } else if (method === "post" && url.endsWith("/final-approve")) {
       assert.equal(f.server.status_code, "final_review");
       assert.equal(options.data.version_no, f.server.version_no);
+      for (const supplied of options.data.lines) {
+        const line = f.server.lines.find((row) => row.id === supplied.id);
+        const rate =
+          supplied.final_review_rate ?? line.first_review_rate ?? 1;
+        const base = line.engineering_unit_price ?? line.unit_price;
+        line.final_review_rate = supplied.final_review_rate ?? null;
+        line.unit_price = Number((base * rate).toFixed(2));
+        line.status_code = "quoted";
+        for (const tier of line.quantity_tiers || []) {
+          const tierBase = tier.engineering_unit_price ?? tier.unit_price;
+          tier.unit_price = Number((tierBase * rate).toFixed(2));
+        }
+      }
       f.server.version_no++;
       f.server.status_code = "quoted";
       data = f.server;
@@ -1172,7 +1192,8 @@ test("approval validation displays a temporary viewport toast without setting th
     state.server.status_code = "review";
     state.server.can_approve = true;
     state.server.lines.forEach(line => Object.assign(line, {
-      unit_price: 20, quoted_material: "AL6082", lead_days: 14,
+      unit_price: 20, engineering_unit_price: 20, quoted_material: "AL6082",
+      lead_days: 14, status_code: "review",
     }));
     state.server.lines.at(-1).lead_days = null;
   });
@@ -1202,8 +1223,10 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
     state.server.lines.forEach((line) =>
       Object.assign(line, {
         unit_price: 20,
+        engineering_unit_price: 20,
         quoted_material: "AL6082",
         lead_days: 14,
+        status_code: "review",
       }),
     );
     state.server.lines[0].quantity_tiers = [
@@ -1211,6 +1234,7 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
         id: "tier-1",
         quantity: 100,
         unit_price: 10,
+        engineering_unit_price: 10,
         calculation_note: "工程依据",
       },
     ];
@@ -1218,9 +1242,10 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
   try {
     assert.equal(f.page.review, true);
     assert.equal(f.page.price, false);
-    f.page.draft.lines[0].unit_price = 25;
-    f.page.draft.lines[0].quantity_tiers[0].unit_price = 12;
-    f.page.draft.lines[119].unit_price = 30;
+    f.page.draft.lines[0].first_review_rate = 1.25;
+    f.page.refreshCustomerPrices(f.page.draft.lines[0], false);
+    f.page.draft.lines[119].first_review_rate = 1.5;
+    f.page.refreshCustomerPrices(f.page.draft.lines[119], false);
     assert.equal(f.page.reviewOriginal.lines[0].unit_price, 20);
     assert.equal(
       f.page.reviewOriginal.lines[0].quantity_tiers[0].unit_price,
@@ -1238,12 +1263,11 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
     const payload = f.calls.find((call) => call.url.endsWith("/approve")).data;
     assert.equal(payload.price_adjustment_reason, "客户定价调整");
     assert.equal(payload.lines.length, 120);
-    assert.equal(payload.lines[0].unit_price, 25);
-    assert.deepEqual(payload.lines[0].quantity_tiers, [
-      { id: "tier-1", unit_price: 12 },
-    ]);
-    assert.equal(payload.lines[119].unit_price, 30);
+    assert.equal(payload.lines[0].first_review_rate, 1.25);
+    assert.equal(payload.lines[119].first_review_rate, 1.5);
     assert.equal(payload.lines[0].lead_days, 14);
+    assert.equal(f.page.draft.lines[0].unit_price, 25);
+    assert.equal(f.page.draft.lines[0].quantity_tiers[0].unit_price, 12.5);
     assert.equal(f.page.draft.status_code, "final_review");
     assert.equal(f.page.review, false);
     f.page.mode = "final_review";
@@ -1257,7 +1281,13 @@ test("reviewer edits main and tier prices across pages, requires a reason and ap
     await f.page.action("final_approve");
     assert.equal(f.page.draft.status_code, "quoted");
     assert.equal(f.page.finalReview, false);
-    assert.deepEqual(clone(f.page.draft.lines), beforeFinalReview);
+    assert.equal(f.page.draft.lines[0].unit_price, beforeFinalReview[0].unit_price);
+    assert.equal(f.page.draft.lines[0].status_code, "quoted");
+    assert.equal(
+      f.calls.find((call) => call.url.endsWith("/final-approve")).data.lines[0]
+        .final_review_rate,
+      null,
+    );
     assert.equal(
       f.server.lines[0].quantity_tiers[0].calculation_note,
       "工程依据",
