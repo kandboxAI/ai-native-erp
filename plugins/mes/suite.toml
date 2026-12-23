@@ -1,7 +1,7 @@
 format_version = 1
 key = "mes"
 name = "MES制造套件"
-version = "0.8.5"
+version = "0.8.8"
 # 自动收集 MES 声明的采购和库存依赖。
 plugins = ["mes"]
 
