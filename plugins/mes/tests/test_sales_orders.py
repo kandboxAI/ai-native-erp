@@ -31,8 +31,8 @@ from app.modules.mes.quotation_exports import workbook
 from app.modules.mes.schemas import ProductionOrderCreate, ProductionOrderUpdate, WorkOrderCreate
 from app.modules.mes.external_import_models import MesExternalImportRow
 from app.modules.mes.models import MesProductionOrder, MesWorkOrder, MesWorkOrderOperation, MesWorkOrderEvent, MesExecutionEvent
-from app.modules.mes.archive_models import MesProcess, MesProcessDependency, MesProjectStage, MesEquipmentProcess
-from app.modules.mes.archive_repository import archive_repository
+from app.modules.mes.archive_models import MesCustomer, MesCustomerAssignment, MesProcess, MesProcessDependency, MesProjectStage, MesEquipmentProcess
+from app.modules.mes.archive_repository import CUSTOMER_LIST_PERMISSION, archive_repository
 
 
 @pytest.fixture
@@ -401,6 +401,36 @@ def test_order_access_action_scopes_and_read_only_sources(sales):
     assert run(service.sources(sales.actor))["total"] == 1
     reader = NS(**{**vars(sales.actor), "permissions": ["mes:sales_order:list"]})
     with pytest.raises(AppException): run(service.sources(reader))
+
+
+def test_order_lists_details_and_approved_sources_respect_customer_assignment(sales):
+    own_quote = approved(sales)
+    own = run(service.create(body(own_quote), sales.actor))
+    with Session(sales.engine) as session:
+        other = MesCustomer(org_id=sales.actor.org_id, customer_no="C03", customer_name="客户乙")
+        session.add(other)
+        session.add(MesCustomerAssignment(org_id=sales.actor.org_id, customer_id=sales.customer_id,
+            sales_user_id=sales.reviewer.user_id, valid_from=utc_now()))
+        session.commit()
+        other_id = other.id
+    sales.body = sales.body.model_copy(update={"customer_id": other_id})
+    other_quote = approved(sales)
+    hidden = run(service.create(body(other_quote), sales.actor))
+    user = NS(**{**vars(sales.actor), "user_id": sales.reviewer.user_id,
+        "permissions": [*sales.actor.permissions, CUSTOMER_LIST_PERMISSION],
+        "permission_scopes": {**sales.actor.permission_scopes, CUSTOMER_LIST_PERMISSION: "self"}})
+
+    result = run(service.page(user, SalesOrderQuery(page_size=1)))
+    assert result["total"] == 1 and [row["id"] for row in result["items"]] == [own["id"]]
+    assert run(service.page(user, SalesOrderQuery(keyword=hidden["order_no"])))["total"] == 0
+    assert run(service.detail(own["id"], user))["id"] == own["id"]
+    with pytest.raises(AppException, match="无权访问"):
+        run(service.detail(hidden["id"], user))
+    assert run(service.page(sales.actor, SalesOrderQuery()))["total"] == 2
+    assert [row["id"] for row in run(service.source_customers(user))] == [str(sales.customer_id)]
+    assert run(service.sources(user, customer_id=other_id))["total"] == 0
+    with pytest.raises(AppException, match="来源报价货品不存在或无权访问"):
+        run(service.create(body(other_quote), user))
 
 
 def test_customer_picker_combines_visible_approved_quotes_and_filters_goods(sales):

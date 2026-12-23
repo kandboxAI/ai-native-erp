@@ -6,7 +6,7 @@ from sqlalchemy import and_, delete, exists, func, join, or_, select
 
 from app.modules.inventory.public import find_active_items_by_numbers
 from .archive_models import MesCustomer
-from .archive_repository import customer_scope_conditions
+from .archive_repository import customer_document_conditions, customer_scope_conditions
 from .delivery_models import MesReconciliation, MesReconciliationLine, MesShipment, MesShipmentLine, MesShipmentDocumentRevision, MesShipmentInvoice
 from .models import MesProductionOrder, MesWorkOrder
 from .quotation_models import MesQuotation, MesQuotationLine
@@ -111,6 +111,8 @@ class DeliveryRepository:
         model = MesShipment if kind == "shipments" else MesReconciliation
         number = model.shipment_no if kind == "shipments" else model.reconciliation_no
         conditions = [*_org_conditions(model, user, f"mes:{'shipment' if kind == 'shipments' else 'reconciliation'}:list")]
+        if kind == "shipments":
+            conditions.extend(customer_document_conditions(model, user, customer_no=model.customer_no_snapshot))
         if query.status_code: conditions.append(model.status_code == query.status_code)
         if kind == "shipments" and query.sales_order_id:
             conditions.append(exists(select(MesShipmentLine.id)
@@ -145,6 +147,8 @@ class DeliveryRepository:
 
     async def document(self, session, model, document_id, user, permission, *, lock=False):
         statement = select(model).where(model.id == document_id, *_org_conditions(model, user, permission)).execution_options(populate_existing=True)
+        if model is MesShipment:
+            statement = statement.where(*customer_document_conditions(model, user, customer_no=model.customer_no_snapshot))
         if lock: statement = statement.with_for_update()
         return (await session.execute(statement)).scalars().first()
 

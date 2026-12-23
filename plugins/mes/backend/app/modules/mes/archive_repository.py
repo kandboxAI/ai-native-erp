@@ -2,6 +2,7 @@
 from datetime import UTC, timedelta
 
 from sqlalchemy import select, func, or_
+from sqlalchemy.orm import aliased
 from app.auth.data_scope import DATA_SCOPE_RELATED, DATA_SCOPE_SELF
 from app.auth.scope_filters import alive_condition, org_column_scope_condition, resolve_effective_data_scope, scoped_conditions
 from app.framework.db.models import utc_now
@@ -33,6 +34,23 @@ def customer_scope_conditions(user, permission):
             if org_condition is not None:
                 conditions.append(org_condition)
     return conditions
+
+
+def customer_document_conditions(model, user, *, customer_no=None):
+    """客户档案为本人范围时，单据还须属于当前分配给该账号的客户。"""
+    if (CUSTOMER_LIST_PERMISSION not in user.permissions
+            or resolve_effective_data_scope(user, CUSTOMER_LIST_PERMISSION) != DATA_SCOPE_SELF):
+        return []
+    if customer_no is None:
+        match = MesCustomer.id == model.customer_id
+    else:
+        # 历史出货只保存编号快照。编号曾被其他档案使用时，不能据此确定归属。
+        other = aliased(MesCustomer)
+        ambiguous = select(other.id).where(other.org_id == MesCustomer.org_id,
+            other.customer_no == MesCustomer.customer_no, other.id != MesCustomer.id).exists()
+        match = (MesCustomer.customer_no == customer_no) & ~ambiguous
+    return [select(MesCustomer.id).where(MesCustomer.org_id == model.org_id, match,
+        *customer_scope_conditions(user, CUSTOMER_LIST_PERMISSION)).exists()]
 
 
 def equipment_process_condition(equipment, process_id):
