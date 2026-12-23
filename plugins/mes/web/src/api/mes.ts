@@ -591,6 +591,22 @@ export const getMesDrawingHistory = (id: string, page = 1) =>
       params: { page, page_size: 5 },
     },
   );
+export type MesDrawingPreviewPage = {
+  number: number;
+  width: number;
+  height: number;
+};
+export const getMesDrawingPreview = (id: string, attachmentId: string) =>
+  http.request<ApiResponse<{ pages: MesDrawingPreviewPage[] }>>(
+    "get",
+    `/api/mes/work-orders/${id}/drawings/${attachmentId}/preview`,
+    { timeout: 120000 },
+  );
+export const mesDrawingPreviewPageUrl = (
+  id: string,
+  attachmentId: string,
+  pageNo: number,
+) => `/api/mes/work-orders/${id}/drawings/${attachmentId}/preview/${pageNo}`;
 
 export type MesRework = {
   created_at?: string | null;

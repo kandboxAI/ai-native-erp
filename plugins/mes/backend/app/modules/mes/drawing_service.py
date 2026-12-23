@@ -1,10 +1,14 @@
 """货品图纸版本：父工单锁内保存完整修订，旧文件永久保留绑定。"""
+import asyncio
+
 from app.core.exceptions import AppException
 from app.framework.db.session import get_session_context
 from app.modules.file.service import file_item, service as files
 from app.modules.user_profile.public import user_display_names
 
 from .drawing_files import DRAWING_SCENE, DRAWING_TYPE, append_revision, validate_product_files
+from .drawing_formats import drawing_kind
+from .drawing_preview import inspect_pdf, render_pdf_page
 from .drawing_repository import drawing_repository as revisions
 from .repository import repository
 
@@ -82,6 +86,28 @@ class DrawingService:
                 items=[file_item(by_id[link.attachment_id]) for link in links
                     if link.revision_id == row.id and link.attachment_id in by_id]) for row in rows]
             return dict(items=items, total=total, page=query.page, page_size=query.page_size)
+
+    async def _pdf_content(self, order_id, attachment_id, user):
+        async with get_session_context() as session:
+            order = await repository.get_work_order(session, order_id, user)
+            if order is None:
+                raise AppException("工单不存在或无权查看", 404)
+            rows = await files.list_for_business(session, DRAWING_TYPE, [order.id], scene_code=DRAWING_SCENE)
+            row = next((item for item in rows if item.id == attachment_id), None)
+            if row is None:
+                raise AppException("图纸不存在或无权查看", 404)
+            if drawing_kind(row.original_file_name) != "pdf":
+                raise AppException("仅 PDF 图纸支持预览", 422)
+            _, content = await files.read_content(session, row.id, user=user)
+            return content
+
+    async def preview(self, order_id, attachment_id, user):
+        content = await self._pdf_content(order_id, attachment_id, user)
+        return {"pages": await asyncio.to_thread(inspect_pdf, content)}
+
+    async def preview_page(self, order_id, attachment_id, page_no, user):
+        content = await self._pdf_content(order_id, attachment_id, user)
+        return await asyncio.to_thread(render_pdf_page, content, page_no)
 
 
 drawing_service = DrawingService()
