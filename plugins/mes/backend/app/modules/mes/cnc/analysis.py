@@ -7,6 +7,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from ..pdf_preview import PreviewRenderer
 from .pdf_groups import title as drawing_title
 from .step_topology import MAX_FACES, recover_step_solid, shape_bounds, solid_properties, subshapes
 
@@ -15,6 +16,7 @@ def parse_pdf(source: Path, output: Path, file_id: str) -> dict:
     import pdfplumber
     import pypdfium2 as pdfium
 
+    preview = PreviewRenderer(source)
     pages = []
     with pdfplumber.open(source) as document, pdfium.PdfDocument(source) as renderer:
         total = len(document.pages)
@@ -31,7 +33,7 @@ def parse_pdf(source: Path, output: Path, file_id: str) -> dict:
                 raise ValueError("图纸渲染量过大，请按图号拆分")
             pdf_page = renderer[number - 1]
             try:
-                image = pdf_page.render(scale=scale).to_pil().copy()
+                image = preview.render(pdf_page, number - 1, scale)
                 width, height = pdf_page.get_size()
                 text_page = pdf_page.get_textpage()
                 try:
@@ -74,7 +76,7 @@ def parse_pdf(source: Path, output: Path, file_id: str) -> dict:
             )
             page.close()
             image.close()
-    return {"file_id": file_id, "pages": pages}
+    return {"file_id": file_id, "pages": pages, "preview_font_version": 1}
 
 
 def create_detail_views(

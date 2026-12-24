@@ -42,6 +42,55 @@ def test_preview_rejects_invalid_pdf_and_missing_page():
         render_pdf_page(sample_pdf(1), 2)
 
 
+def test_chinese_fallback_and_legacy_preview(tmp_path):
+    import sys
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import DecodedStreamObject, NameObject, create_string_object, DictionaryObject, ArrayObject
+    from app.modules.mes.pdf_preview import PreviewRenderer
+    from app.modules.mes.cnc.artifacts import legacy_pdf_preview
+    from app.modules.mes.cnc.analysis import parse_pdf
+
+    def dictionary(**entries):
+        return DictionaryObject({NameObject("/" + key): value for key, value in entries.items()})
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(300, 200)
+    font = NameObject("/SegoeUI")
+    child = dictionary(Type=NameObject("/Font"), Subtype=NameObject("/CIDFontType2"), BaseFont=font,
+                       CIDSystemInfo=dictionary(Registry=create_string_object("Adobe"), Ordering=create_string_object("GB1")),
+                       FontDescriptor=dictionary(Type=NameObject("/FontDescriptor"), FontName=font))
+    page[NameObject("/Resources")] = dictionary(Font=dictionary(F1=dictionary(
+        Type=NameObject("/Font"), Subtype=NameObject("/Type0"), BaseFont=font,
+        Encoding=NameObject("/GBK-EUC-H"), DescendantFonts=ArrayObject([child]))))
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 15 Tf 20 140 Td <D6D0CEC4> Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    identifier = str(uuid4())
+    source = tmp_path / f"{identifier}.pdf"
+    writer.write(source)
+    original = source.read_bytes()
+    patched = PreviewRenderer(source).patched_page(0)
+    face = PdfReader(BytesIO(patched)).pages[0]["/Resources"]["/Font"]["/F1"]
+    expected = "/SimSun" if sys.platform == "win32" else "/NotoSansCJKsc-Regular"
+    assert face["/BaseFont"] == face["/DescendantFonts"][0]["/FontDescriptor"]["/FontName"] == expected
+    assert PreviewRenderer(patched).patched_page(0) is None
+    assert PreviewRenderer(sample_pdf()).patched_page(0) is None
+
+    preview = render_pdf_page(original, 1)
+    doc = parse_pdf(source, tmp_path, identifier)
+    path = tmp_path / doc["pages"][0]["image"]
+    assert path.read_bytes() == preview
+    assert legacy_pdf_preview(path, [doc]) == path
+    doc.pop("preview_font_version")
+    path.write_bytes(b"old preview")
+    cached = legacy_pdf_preview(path, [doc])
+    assert cached.read_bytes() == preview
+    assert path.read_bytes() == b"old preview"
+    assert source.read_bytes() == original
+    source.unlink()
+    assert legacy_pdf_preview(path, [doc]) == cached
+
+
 def fixture(monkeypatch, name="支架.pdf"):
     user = actor("mes:work_order:list")
     order = SimpleNamespace(id=uuid4())

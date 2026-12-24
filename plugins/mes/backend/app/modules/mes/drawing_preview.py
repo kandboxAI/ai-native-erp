@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import io
 import math
+from threading import Lock
 
 from app.core.exceptions import AppException
+from .pdf_preview import PreviewRenderer
 
 MAX_RENDER_PIXELS = 1_000_000_000
+_pdfium_lock = Lock()
 
 
 def _open_pdf(content: bytes):
@@ -29,6 +32,11 @@ def _page_scale(width: float, height: float) -> float:
 
 
 def inspect_pdf(content: bytes) -> list[dict]:
+    with _pdfium_lock:
+        return _inspect_pages(content)
+
+
+def _inspect_pages(content: bytes) -> list[dict]:
     document = _open_pdf(content)
     try:
         pages = []
@@ -50,6 +58,12 @@ def inspect_pdf(content: bytes) -> list[dict]:
 
 
 def render_pdf_page(content: bytes, page_no: int) -> bytes:
+    # 工单和历史核价预览都在线程池执行，避免并发调用进程内的 PDFium。
+    with _pdfium_lock:
+        return _render_page(content, page_no)
+
+
+def _render_page(content: bytes, page_no: int) -> bytes:
     document = _open_pdf(content)
     try:
         if page_no < 1 or page_no > len(document):
@@ -57,7 +71,7 @@ def render_pdf_page(content: bytes, page_no: int) -> bytes:
         page = document[page_no - 1]
         try:
             width, height = page.get_size()
-            image = page.render(scale=_page_scale(width, height)).to_pil().copy()
+            image = PreviewRenderer(content).render(page, page_no - 1, _page_scale(width, height))
         finally:
             page.close()
         buffer = io.BytesIO()
