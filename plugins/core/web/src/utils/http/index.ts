@@ -31,6 +31,72 @@ const defaultConfig: AxiosRequestConfig = {
   }
 };
 
+/** 请求白名单，放置一些不需要`token`的接口（通过设置请求白名单，防止`token`过期后再请求造成的死循环问题） */
+const WHITE_LIST = [
+  "/refresh-token",
+  "/login",
+  "/api/auth/login",
+  "/api/auth/refresh",
+  "/api/auth/captcha"
+];
+
+function isWhiteListUrl(url?: string): boolean {
+  if (!url) return false;
+  const pathname = url.split("?")[0];
+  return (
+    WHITE_LIST.some(entry => pathname.endsWith(entry)) ||
+    pathname.includes("/api/auth/employee-qr-login/")
+  );
+}
+
+function getHttpStatus(error: unknown): number | undefined {
+  return (error as { response?: { status?: number } })?.response?.status;
+}
+
+function setAuthorizationHeader(
+  config: PureHttpRequestConfig,
+  accessToken: string
+): void {
+  const value = formatToken(accessToken);
+  if (!config.headers) {
+    config.headers = { Authorization: value };
+    return;
+  }
+  const headers = config.headers as {
+    set?: (name: string, value: string) => void;
+    [key: string]: unknown;
+  };
+  if (typeof headers.set === "function") {
+    headers.set("Authorization", value);
+    return;
+  }
+  headers.Authorization = value;
+}
+
+function extractBearerToken(
+  headers?: PureHttpRequestConfig["headers"]
+): string | undefined {
+  if (!headers) return undefined;
+  const headerMap = headers as {
+    get?: (name: string) => unknown;
+    [key: string]: unknown;
+  };
+  const raw =
+    typeof headerMap.get === "function"
+      ? headerMap.get("Authorization")
+      : (headerMap.Authorization ?? headerMap.authorization);
+  if (typeof raw !== "string") return undefined;
+  const match = /^Bearer\s+(.+)$/i.exec(raw.trim());
+  return match?.[1];
+}
+
+function expireLoginSession(): void {
+  useUserStoreHook().logOut();
+  message(transformI18n($t("login.pureLoginExpired")), {
+    type: "warning"
+  });
+}
+
 class PureHttp {
   constructor() {
     this.httpInterceptorsRequest();
@@ -56,39 +122,43 @@ class PureHttp {
           PureHttp.initConfig.beforeRequestCallback(config);
           return config;
         }
-        /** 请求白名单，放置一些不需要`token`的接口（通过设置请求白名单，防止`token`过期后再请求造成的死循环问题） */
-        const whiteList = [
-          "/refresh-token",
-          "/login",
-          "/api/auth/login",
-          "/api/auth/refresh",
-          "/api/auth/captcha"
-        ];
-        if (whiteList.some(url => config.url.endsWith(url))) return config;
+        if (isWhiteListUrl(config.url)) return config;
+        if (config._unauthorizedRetried && config._authAccessToken) {
+          setAuthorizationHeader(config, config._authAccessToken);
+          return config;
+        }
         const data = getToken();
         if (!data) return config;
         if (Number(data.expires) > Date.now()) {
-          config.headers["Authorization"] = formatToken(data.accessToken);
+          setAuthorizationHeader(config, data.accessToken);
+          config._authAccessToken = data.accessToken;
+          config._authRefreshToken = data.refreshToken;
+          config._authUserId = data.userId;
           return config;
+        }
+        if (!data.refreshToken) {
+          if (getToken()?.accessToken === data.accessToken) {
+            expireLoginSession();
+          }
+          throw new Error("缺少登录刷新凭据");
         }
         try {
           // The user store shares token rotation with desktop recovery.
           const res = await useUserStoreHook().handRefreshToken({
             refreshToken: data.refreshToken
           });
-          config.headers["Authorization"] = formatToken(res.data.accessToken);
+          const latest = getToken();
+          setAuthorizationHeader(config, res.data.accessToken);
+          config._authAccessToken = res.data.accessToken;
+          config._authRefreshToken = latest?.refreshToken ?? data.refreshToken;
+          config._authUserId = latest?.userId ?? data.userId;
           return config;
         } catch (error) {
-          const status = (error as { response?: { status?: number } })?.response
-            ?.status;
           if (
-            status === 401 &&
+            getHttpStatus(error) === 401 &&
             getToken()?.refreshToken === data.refreshToken
           ) {
-            useUserStoreHook().logOut();
-            message(transformI18n($t("login.pureLoginExpired")), {
-              type: "warning"
-            });
+            expireLoginSession();
           }
           // Reject waiting requests on failure; never leave them pending or log out for an outage.
           throw error;
@@ -118,11 +188,94 @@ class PureHttp {
         }
         return response.data;
       },
-      (error: PureHttpError) => {
+      async (error: PureHttpError) => {
         const $error = error;
         $error.isCancelRequest = Axios.isCancel($error);
-        // 所有的响应异常 区分来源为取消请求/非取消请求
-        return Promise.reject($error);
+        if ($error.isCancelRequest) return Promise.reject($error);
+
+        const config = $error.config as PureHttpRequestConfig | undefined;
+        if (
+          $error.response?.status !== 401 ||
+          !config ||
+          isWhiteListUrl(config.url)
+        ) {
+          // 所有的响应异常 区分来源为取消请求/非取消请求
+          return Promise.reject($error);
+        }
+
+        const sentAccessToken =
+          config._authAccessToken ?? extractBearerToken(config.headers);
+        const sentRefreshToken = config._authRefreshToken;
+        const sentUserId = config._authUserId;
+        const current = getToken();
+
+        if (!sentAccessToken) {
+          if (!current && useUserStoreHook().username) {
+            expireLoginSession();
+          }
+          return Promise.reject($error);
+        }
+        if (!current) {
+          return Promise.reject($error);
+        }
+        if (config._unauthorizedRetried) {
+          if (current.accessToken === sentAccessToken) {
+            expireLoginSession();
+          }
+          return Promise.reject($error);
+        }
+        if (current.accessToken !== sentAccessToken) {
+          if (sentUserId && current.userId === sentUserId) {
+            if (Number(current.expires) > Date.now()) {
+              config._unauthorizedRetried = true;
+              setAuthorizationHeader(config, current.accessToken);
+              config._authAccessToken = current.accessToken;
+              config._authRefreshToken = current.refreshToken;
+              config._authUserId = current.userId;
+              return instance.request(config);
+            }
+          } else {
+            return Promise.reject($error);
+          }
+        }
+
+        const refreshToken = current.refreshToken ?? sentRefreshToken;
+        if (!refreshToken) {
+          expireLoginSession();
+          return Promise.reject($error);
+        }
+
+        try {
+          const res = await useUserStoreHook().handRefreshToken({
+            refreshToken
+          });
+          const latest = getToken();
+          if (
+            !latest ||
+            (sentUserId && latest.userId && latest.userId !== sentUserId)
+          ) {
+            return Promise.reject($error);
+          }
+          const nextAccessToken = res.data?.accessToken || latest.accessToken;
+          config._unauthorizedRetried = true;
+          setAuthorizationHeader(config, nextAccessToken);
+          config._authAccessToken = nextAccessToken;
+          config._authRefreshToken = latest.refreshToken;
+          config._authUserId = latest.userId ?? sentUserId;
+          return instance.request(config);
+        } catch (refreshError) {
+          const refreshStatus = getHttpStatus(refreshError);
+          const latest = getToken();
+          if (
+            refreshStatus === 401 &&
+            latest &&
+            (latest.refreshToken === refreshToken ||
+              latest.accessToken === sentAccessToken)
+          ) {
+            expireLoginSession();
+          }
+          return Promise.reject($error);
+        }
       }
     );
   }

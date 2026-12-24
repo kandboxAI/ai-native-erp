@@ -5,7 +5,7 @@ from uuid import UUID
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import Field, StringConstraints
+from pydantic import AwareDatetime, Field, StringConstraints
 
 from app.auth.dependencies import require_any_permissions, require_permissions, require_plugin_enabled
 from app.auth.schemas import AuthenticatedUser
@@ -273,6 +273,24 @@ async def collaboration_participants(payload: CollaborationRead, user: Authentic
 async def collaboration_join(payload: CollaborationRead, user: AuthenticatedUser = LibraryUser):
     service.library_permission(user)
     return success_response(await collaboration_service.join(user, payload))
+
+
+class CollaborationFiles(RequestModel):
+    session_id: UUID
+    document_id: UUID | None = None
+    page: int = Field(default=1, ge=1)
+    since: AwareDatetime | None = None
+    until: AwareDatetime | None = None
+    after_id: UUID | None = None
+
+
+@material_router.post("/collaboration-files")
+async def collaboration_files(payload: CollaborationFiles, user: AuthenticatedUser = Reader):
+    member = await collaboration_service.join(user, payload)
+    return success_response(await governance.collaboration_files(
+        UUID(member["base_id"]), payload.document_id, payload.page, user,
+        since=payload.since, until=payload.until, after_id=payload.after_id,
+    ))
 
 
 @material_router.post("/collaboration-export")

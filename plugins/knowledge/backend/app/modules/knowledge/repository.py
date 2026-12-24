@@ -1136,6 +1136,21 @@ def readable_statement(user, document_ids: list[UUID] | None = None, knowledge_b
     return statement.order_by(KbDocument.id)
 
 
+async def collaboration_file_page(session, user, base_id, document_id, page, size, *, since, until, after_id):
+    await require_access_schema(session)
+    await require_version_schema(session)
+    statement = readable_statement(user, [document_id] if document_id else None, [base_id], include_creator=True)
+    if not document_id:
+        statement = statement.where(KbDocument.updated_at <= until)
+        if since is not None:
+            statement = statement.where(KbDocument.updated_at > since)
+        if after_id is not None:
+            statement = statement.where(KbDocument.id > after_id)
+        elif page > 1:  # 兼容旧桌面端按页码请求
+            statement = statement.offset((page - 1) * size)
+    return (await session.exec(statement.limit(size + 1))).all()
+
+
 async def readable_documents(session, user, document_ids=None, knowledge_base_ids=None, *,
                              include_creator=False, human_preview=False):
     await require_access_schema(session)

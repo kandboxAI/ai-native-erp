@@ -1015,6 +1015,43 @@ def queue_publication(row, document, base, connection, actor_id, *, requires_rev
     row.publish_requested_by, row.publication_error = actor_id, None
 
 
+async def collaboration_files(base_id, document_id, page, user, *, since=None, until=None, after_id=None):
+    """按共享会话所属库和当前文档读权限同步正式文件，不下发草稿或业务生成资料。"""
+    async with get_session_context() as session:
+        # 一轮分页共用服务端上界，客户端收齐所有页后才能推进游标。
+        until = until or utc_now()
+        records = await repo.collaboration_file_page(
+            session, user, base_id, document_id, page, 200, since=since, until=until, after_id=after_id,
+        )
+        batch = records[:200]
+        versions = await repo.published_contents(session, [doc.id for doc, _, _ in batch])
+        items = []
+        for doc, _, _ in batch:
+            version = versions.get(doc.id)
+            if (doc.has_external_changes or not version or version.org_id != doc.org_id
+                    or version.weknora_knowledge_no != doc.weknora_knowledge_no
+                    or version.source_kind_key != "file" or not version.file_id
+                    or version.is_business_generated or not version.file_hash_snapshot):
+                continue
+            item = dict(id=str(doc.id), name=doc.document_name, version=version.version_no,
+                        sha256=version.file_hash_snapshot, baseline=doc.source_hash_snapshot)
+            if document_id:
+                # 下载时再核验正式版本和附件绑定，不接受本地传入的文件 ID。
+                _, content = await access.file_service.read_bound_for_ingest(
+                    session, version.file_id, org_id=doc.org_id, scene_code=access.UPLOAD_SCENE,
+                    business_type_code=BUSINESS_TYPE, business_id=version.id,
+                )
+                if len(content) > 20 * 1024 * 1024:
+                    raise AppException("同步文件不能超过 20 MB", status_code=413)
+                return {**item, "content": base64.b64encode(content).decode("ascii")}
+            items.append(item)
+        if document_id:
+            raise AppException("暂无可同步的正式文件", status_code=404)
+        more = len(records) > len(batch)
+        return {"items": items, "more": more, "cursor": until.isoformat(),
+                "after_id": str(batch[-1][0].id) if more else None}
+
+
 async def _published_original_link(
     document_id: UUID,
     user,

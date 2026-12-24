@@ -25,6 +25,10 @@ export interface PureHttpResponse extends AxiosResponse {
 export interface PureHttpRequestConfig extends AxiosRequestConfig {
   beforeRequestCallback?: (request: PureHttpRequestConfig) => void;
   beforeResponseCallback?: (response: PureHttpResponse) => void;
+  _unauthorizedRetried?: boolean;
+  _authAccessToken?: string;
+  _authRefreshToken?: string;
+  _authUserId?: string;
 }
 
 export default class PureHttp {

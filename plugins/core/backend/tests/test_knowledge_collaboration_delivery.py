@@ -22,6 +22,51 @@ def _session_ctx(session=None):
     return _ctx
 
 
+def test_shared_files_only_download_current_published_attachment(monkeypatch):
+    user, base_id = object(), uuid4()
+    doc = SimpleNamespace(id=uuid4(), org_id=uuid4(), document_name="方案.pdf", has_external_changes=False,
+                          weknora_knowledge_no="wk", source_hash_snapshot="a" * 64)
+    version = SimpleNamespace(id=uuid4(), org_id=doc.org_id, weknora_knowledge_no="wk", file_id=uuid4(),
+                              source_kind_key="file", is_business_generated=False, version_no=2,
+                              file_hash_snapshot="b" * 64)
+    monkeypatch.setattr(governance, "get_session_context", _session_ctx())
+    page = AsyncMock(return_value=[(doc, None, None)])
+    monkeypatch.setattr(governance.repo, "collaboration_file_page", page)
+    monkeypatch.setattr(governance.repo, "published_contents", AsyncMock(return_value={doc.id: version}))
+    read = AsyncMock(return_value=(None, b"pdf"))
+    monkeypatch.setattr(governance.access.file_service, "read_bound_for_ingest", read)
+    listing = asyncio.run(governance.collaboration_files(base_id, None, 1, user))
+    assert listing["items"][0]["version"] == 2 and "content" not in listing["items"][0]
+    read.assert_not_awaited()
+    result = asyncio.run(governance.collaboration_files(base_id, doc.id, 1, user))
+    assert page.await_args.args[1:4] == (user, base_id, doc.id)
+    assert base64.b64decode(result["content"]) == b"pdf"
+    assert read.await_args.kwargs["business_id"] == version.id
+    doc.has_external_changes = True
+    with pytest.raises(AppException):
+        asyncio.run(governance.collaboration_files(base_id, doc.id, 1, user))
+    read.assert_awaited_once()
+
+
+def test_shared_file_cursor_covers_filtered_pages(monkeypatch):
+    user, base_id = object(), uuid4()
+    monkeypatch.setattr(governance, "get_session_context", _session_ctx())
+    docs = [(SimpleNamespace(id=uuid4(), has_external_changes=True), None, None) for _ in range(201)]
+    page = AsyncMock(side_effect=[docs, docs[-1:], []])
+    monkeypatch.setattr(governance.repo, "collaboration_file_page", page)
+    monkeypatch.setattr(governance.repo, "published_contents", AsyncMock(return_value={}))
+    first = asyncio.run(governance.collaboration_files(base_id, None, 1, user))
+    assert not first["items"] and first["more"] and first["after_id"] == str(docs[199][0].id)
+    payload = knowledge_api.CollaborationFiles(session_id=uuid4(), after_id=first["after_id"], until=first["cursor"])
+    last = asyncio.run(governance.collaboration_files(
+        base_id, None, 2, user, until=payload.until, after_id=payload.after_id,
+    ))
+    assert last["cursor"] == first["cursor"] and not last["more"]
+    assert page.await_args.kwargs["after_id"] == docs[199][0].id
+    asyncio.run(governance.collaboration_files(base_id, None, 1, user, since=payload.until))
+    assert page.await_args.kwargs["since"] == payload.until
+
+
 def test_match_documents_classifies_revisable_conflict_and_hidden(monkeypatch):
     org_id = uuid4()
     base_id = uuid4()
