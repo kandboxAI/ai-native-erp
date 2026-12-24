@@ -31,6 +31,7 @@ async function setup(permission, allowed = "mes:quotation:list") {
     page = [],
     links = [],
     storage = new Map();
+  const read = new Set(), archived = new Set();
   const env = { userId: "engineer", id: "1", fail: false };
   class Notification {
     static permission = permission;
@@ -72,22 +73,28 @@ async function setup(permission, allowed = "mes:quotation:list") {
     },
     "@/utils/http": {
       http: {
-        request: async (_, url) => {
+        request: async (method, url, options) => {
           env.url = url;
           if (env.fail) throw Error("offline");
-          return {
-            code: 0,
-            data: {
-              items: env.items ?? [
-                {
-                  id: env.id,
-                  title: "待工程报价",
-                  body: "测试单",
-                  path: "/mes/quotations?quote_id=1&mode=engineering",
-                },
-              ],
-            },
-          };
+          const rows = env.items ?? [{
+            id: env.id, title: "待工程报价", body: "测试单",
+            path: "/mes/quotations?quote_id=1&mode=engineering",
+          }];
+          const key = row => env.userId + ":" + row.id;
+          if (method === "post") {
+            for (const row of rows) {
+              if (url.endsWith("/desktop/clear")) archived.add(key(row));
+              if (url.endsWith("/desktop/read-all") || url.endsWith("/read/" + row.id)) read.add(key(row));
+            }
+            return {code:0};
+          }
+          const visible = rows.filter(row => !archived.has(key(row))).map(row => ({
+            ...row, status: read.has(key(row)) ? "read" : "unread",
+          }));
+          const latest = visible.filter(row => row.status === "unread");
+          const filter = options.params.status_code;
+          const items = visible.filter(row => filter === "all" || row.status === filter);
+          return {code:0, data:{items, total:items.length, latest, unread_count:latest.length}};
         },
       },
     },
@@ -115,7 +122,7 @@ test("清空只影响本账号的提醒，轮询、切换账号和新版本互�
   const { api, env, page } = await setup("denied");
   const refreshed = env.refreshes;
   const syncing = api.refreshNotices();
-  api.clearNotices();
+  await api.clearNotices();
   assert.equal(api.noticeState.items.length, 0);
   assert.equal(page[0].closed, true);
   await syncing;
@@ -136,7 +143,7 @@ test("清空只影响本账号的提醒，轮询、切换账号和新版本互�
 
 test("清空后延迟的桌面通知失败回调不再弹出旧提醒", async () => {
   const { api, desktop, page } = await setup("granted");
-  api.clearNotices();
+  await api.clearNotices();
   desktop[0].onerror();
   assert.equal(page.length, 0);
 });
@@ -235,7 +242,7 @@ test("每种办理模式重复点击同一通知时都重新加载，保留目�
 
 test("仅有客户订单查看权限也能接收终审通知并按版本去重", async () => {
   const { api, env, links, desktop } = await setup("granted", "mes:sales_order:list");
-  assert.equal(env.url, "/api/mes/sales-orders/browser-alerts");
+  assert.equal(env.url, "/api/notification_center/mine/desktop");
   const path = "/mes/sales-orders?order_id=order&mode=approve";
   for (const version of [1, 2]) {
     env.items = [{ id: "order:order:" + version + ":approve", title: "待客户订单终审", path }];
@@ -246,4 +253,24 @@ test("仅有客户订单查看权限也能接收终审通知并按版本去重",
   assert.equal(desktop.length, 3);
   assert.deepEqual(links.map(target), [path, path]);
   assert.notEqual(links[0], links[1]);
+});
+
+test("点击后已读、全部已读和状态筛选与服务端一致", async () => {
+  const {api, env, desktop} = await setup("granted");
+  assert.equal(api.noticeState.unread, 1);
+  desktop[0].onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(api.noticeState.unread, 0);
+  assert.equal(api.noticeState.items[0].status, "read");
+  env.items = [{id:"2"}, {id:"1"}];
+  await api.showNotices("unread");
+  assert.deepEqual(api.noticeState.items.map(row=>row.id), ["2"]);
+  await api.readAllNotices();
+  assert.equal(api.noticeState.unread, 0);
+  await api.showNotices("read");
+  assert.equal(api.noticeState.total, 2);
+  env.fail = true;
+  await api.clearNotices();
+  assert.equal(api.noticeState.total, 2);
+  assert.match(api.noticeState.feedback, /失败/);
 });

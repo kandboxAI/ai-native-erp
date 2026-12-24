@@ -812,9 +812,24 @@ def test_new_quote_is_saved_and_submitted_as_one_action(store, monkeypatch):
     assert [row["action_key"] for row in result["events"]] == ["submit"]
 
 
+def test_notification_error_rolls_back_submission(store, monkeypatch):
+    async def fail(*args):
+        raise RuntimeError("通知写入失败")
+
+    monkeypatch.setattr(module, "publish_quote_alert", fail)
+    quote = create(store)
+    attach(store, quote)
+    with pytest.raises(RuntimeError, match="通知写入失败"):
+        run(service.command(quote["id"], "submit", QuotationCommand(version_no=quote["version_no"]), store.user))
+    with Session(store.engine) as session:
+        saved = session.get(MesQuotation, UUID(quote["id"]))
+        assert saved.version_no == quote["version_no"]
+        assert saved.status_code == quote["status_code"]
+
+
 def test_quotation_submit_publishes_browser_alert(store, monkeypatch):
     calls = []
-    async def capture(actor, alert):
+    async def capture(_session, actor, alert):
         calls.append((actor.user_id, alert["scene"], str(alert["quote_id"]), alert["quote_no"], alert["revision"], alert["version_no"]))
     monkeypatch.setattr(module, "publish_quote_alert", capture)
     quote = create(store)
@@ -831,7 +846,7 @@ def test_quotation_submit_publishes_browser_alert(store, monkeypatch):
 
 def test_quotation_flow_publishes_stage_and_return_alerts(store, monkeypatch):
     calls = []
-    async def capture(_actor, alert):
+    async def capture(_session, _actor, alert):
         calls.append(alert["scene"])
     monkeypatch.setattr(module, "publish_quote_alert", capture)
     quote = price(store, submit(store))
@@ -943,7 +958,7 @@ def test_partial_engineering_submit_lets_review_start_while_remaining_lines_cont
     assert continued["status_code"] != "quoted"
     calls = []
 
-    async def capture(_actor, alert):
+    async def capture(_session, _actor, alert):
         calls.append(alert)
 
     monkeypatch.setattr(module, "publish_quote_alert", capture)

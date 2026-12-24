@@ -92,36 +92,16 @@ class SalesOrderRepository:
         query = select(Order.id).where(Order.id.in_(ids), *self.approval_conditions(user))
         return set((await session.execute(query)).scalars())
 
-    async def pending_approvals(self, session, user, limit, *, keyword="", since=None):
+    async def pending_approvals(self, session, user, limit, *, keyword=""):
         arrived = func.coalesce(Order.updated_at, Order.created_at)
         statement = select(Order.id, Order.order_no, Order.version_no, arrived.label("arrived_at")).where(
             *self.approval_conditions(user))
         if keyword.strip():
             statement = statement.where(or_(*(field.icontains(keyword.strip(), autoescape=True)
                 for field in (Order.order_no, Order.customer_po_no, Order.customer_name_snapshot))))
-        if since is not None:
-            statement = statement.where(arrived >= since)
-        else:
-            total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
+        total = (await session.execute(select(func.count()).select_from(statement.subquery()))).scalar_one()
         rows = (await session.execute(statement.order_by(arrived.desc(), Order.id.desc()).limit(limit))).all()
-        return rows, total if since is None else len(rows)
-
-    async def recent_approvals(self, session, user, limit, since):
-        # 生产安排也会更新订单，通知身份与去重键以最后一次提交和终审流水为准。
-        def latest(actions, column):
-            return (select(column).where(Event.order_id == Order.id, Event.org_id == Order.org_id,
-                    Event.action_key.in_(actions)).order_by(Event.created_at.desc(), Event.id.desc())
-                    .limit(1).correlate(Order).scalar_subquery())
-
-        approval = aliased(Event)
-        statement = (select(Order.id, Order.order_no, approval.id.label("event_id"),
-                            approval.created_at.label("arrived_at")).select_from(Order)
-            .join(approval, approval.id == latest(["approve"], Event.id))
-            .where(Order.status_code == "approved", approval.created_at >= since,
-                   latest(["confirm", "update"], Event.created_by) == user.user_id,
-                   *scoped_conditions(Order, user, "mes:sales_order:list"))
-            .order_by(approval.created_at.desc(), approval.id.desc()).limit(limit))
-        return (await session.execute(statement)).all()
+        return rows, total
 
     async def page(self, session, user, query):
         statement = select(Order).where(*scoped_conditions(Order, user, "mes:sales_order:list"))

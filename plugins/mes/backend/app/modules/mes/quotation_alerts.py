@@ -1,23 +1,16 @@
-"""询价流转后的浏览器弹窗提醒；按权限自动通知，不写入站内通知。"""
-import json
-import logging
+"""询价和客户订单流转提醒，与业务写入使用同一事务。"""
 from urllib.parse import urlencode
 
 from app.auth.data_scope import ORG_ACCESS_ALL, normalize_org_access_mode
 from app.auth.repository import repository as authorization
 from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import AppException
-from app.framework.db.session import get_session_context
-from app.framework.db.tenant import get_tenant_schema, require_tenant_schema
 from app.framework.deployment import blocked_plugin_module_codes
-from app.integrations.redis_client import get_redis
+from app.modules.notification_center.service import notify
 from app.modules.user_profile.public import same_department_ids
 from app.modules.user_profile.repository import repository as accounts
 from .quotation_repository import repository as repo
 
-logger = logging.getLogger(__name__)
-ALERT_TTL_SECONDS = 7 * 24 * 3600
-ALERT_LIMIT = 50
 LIST = "mes:quotation:list"
 SCENES = {
     "quoted": ("报价复审通过", "已全部通过复审，可以导出报价单发送给客户了"),
@@ -39,17 +32,6 @@ SCENE_MODES = {
     "engineering_return": "engineering",
     "review_return": "review",
 }
-
-
-def alert_key(user_id):
-    return f"mes:quotation:alert:{require_tenant_schema()}:{user_id}"
-
-
-def alert_scene(identifier, scene=""):
-    if scene in SCENE_MODES:
-        return scene
-    suffix = str(identifier or "").rsplit(":", 1)[-1]
-    return suffix if suffix in SCENE_MODES else ""
 
 
 def alert_path(quote_id, scene):
@@ -98,7 +80,7 @@ async def visible_to(session, quote_id, candidate, permission):
 
 async def permitted_users(session, actor, quote_id, permission):
     users = []
-    rows = await accounts.business_assignees(session, tenant_id=actor.tenant_id, limit=500)
+    rows = await accounts.business_assignees(session, tenant_id=actor.tenant_id, limit=None)
     for account, _department in rows:
         candidate = await candidate_user(session, actor, account)
         if await visible_to(session, quote_id, candidate, permission):
@@ -173,64 +155,61 @@ class NSQuote:
         self.org_id = alert["org_id"]
 
 
-async def publish_quote_alert(actor, alert):
-    if get_tenant_schema() is None or not alert:
-        return
-    try:
-        title, action = SCENES[alert["scene"]]
-        async with get_session_context() as session:
-            if alert["scene"] == "quoted":
-                recipient = await sales_recipient(session, actor, alert, LIST)
-                if not recipient:
-                    return
-                users = {recipient.user_id}
-                if not await visible_to(session, alert["quote_id"], recipient, "mes:quotation:export"):
-                    action = "已全部通过复审，请联系有导出权限的同事导出报价单"
-            else:
-                users = await recipient_ids(session, actor, alert)
-        if not users:
+async def publish_quote_alert(session, actor, alert):
+    scene = alert["scene"]
+    title, action = SCENES[scene]
+    if scene == "quoted":
+        recipient = await sales_recipient(session, actor, alert, LIST)
+        if not recipient:
             return
-        if alert.get("returned_to_sales"):
-            title, action = "复审退回，待业务补充", "复审已退回，请补充报价并重新提交复审"
-        payload = json.dumps({
-            "id": f"{alert['quote_id']}:{alert['version_no']}:{alert['scene']}",
-            "title": title,
-            "body": f"询价 {alert['quote_no']} 修订 R{alert['revision']} {action}",
-            "scene": alert["scene"],
-            "path": alert_path(alert["quote_id"], alert["scene"]),
-        }, ensure_ascii=False)
-        redis = get_redis()
-        for user_id in users:
-            key = alert_key(user_id)
-            await redis.lpush(key, payload)
-            await redis.ltrim(key, 0, ALERT_LIMIT - 1)
-            await redis.expire(key, ALERT_TTL_SECONDS)
-    except Exception:
-        logger.exception("询价流转弹窗提醒写入失败")
+        users = {recipient.user_id}
+        if not await visible_to(session, alert["quote_id"], recipient, "mes:quotation:export"):
+            action = "已全部通过复审，请联系有导出权限的同事导出报价单"
+    else:
+        users = await recipient_ids(session, actor, alert)
+    if not users:
+        return
+    if alert.get("returned_to_sales"):
+        title, action = "复审退回，待业务补充", "复审已退回，请补充报价并重新提交复审"
+    await notify(
+        session, scene_key="mes.quotation.progress", recipients=list(users), recipient_limit=list(users),
+        business_id=alert["quote_id"], org_id=alert["org_id"], created_by=actor.user_id,
+        event_key=f"mes.quotation:{alert['quote_id']}:{alert['version_no']}:{scene}",
+        redirect_url=alert_path(alert["quote_id"], scene),
+        payload={"title": title, "content": f"询价 {alert['quote_no']} 修订 R{alert['revision']} {action}"},
+    )
 
 
-async def list_alerts(user):
-    try:
-        rows = await get_redis().lrange(alert_key(user.user_id), 0, ALERT_LIMIT - 1)
-    except Exception as exc:
-        logger.exception("询价流转弹窗提醒读取失败")
-        raise AppException("询价提醒服务暂时不可用", 503) from exc
-    items, seen = [], set()
-    for raw in rows:
-        try:
-            item = json.loads(raw)
-        except ValueError:
-            continue
-        identifier = item.get("id")
-        if not identifier or identifier in seen:
-            continue
-        seen.add(identifier)
-        scene = alert_scene(identifier, item.get("scene") or "")
-        quote_id = str(identifier).split(":", 1)[0]
-        items.append({
-            "id": identifier,
-            "title": item.get("title") or "询价提醒",
-            "body": item.get("body") or "",
-            "path": alert_path(quote_id, scene) if scene and quote_id else (item.get("path") or ""),
-        })
-    return items
+async def publish_order_alert(session, actor, order, *, submitter=None):
+    from .sales_order_repository import repository as orders
+    from .todos import order_path
+
+    pending = submitter is None
+    rows = await accounts.business_assignees(
+        session, tenant_id=actor.tenant_id, user_ids=None if pending else [submitter], limit=None,
+    )
+    users = []
+    for account, _ in rows:
+        candidate = await candidate_user(session, actor, account)
+        if pending:
+            if order.id not in await orders.approvable_ids(session, [order], candidate):
+                continue
+        else:
+            if candidate.user_id != submitter or "mes:sales_order:list" not in candidate.permissions:
+                continue
+            try:
+                await orders.get(session, order.id, candidate)
+            except AppException:
+                continue
+        users.append(candidate.user_id)
+    if not users:
+        return
+    title = "待客户订单终审" if pending else "客户订单审核通过"
+    action = f"待您终审（版本 {order.version_no}）" if pending else "已通过终审"
+    await notify(
+        session, scene_key="mes.sales_order.progress", recipients=users, recipient_limit=users,
+        business_id=order.id, org_id=order.org_id, created_by=actor.user_id,
+        event_key=f"mes.sales_order:{order.id}:{order.version_no}:{order.status_code}",
+        redirect_url=order_path(order.id, approve=pending),
+        payload={"title": title, "content": f"客户订单 {order.order_no} {action}"},
+    )

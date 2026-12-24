@@ -145,7 +145,7 @@ def test_final_approval_notifies_sales_once(store, monkeypatch):
     approved = submit_final_review(run(service.approve(quote["id"], body(quote), store.reviewer)), store.user)
     calls = []
 
-    async def capture(_actor, alert):
+    async def capture(_session, _actor, alert):
         calls.append(alert)
 
     monkeypatch.setattr("app.modules.mes.quotation_service.publish_quote_alert", capture)

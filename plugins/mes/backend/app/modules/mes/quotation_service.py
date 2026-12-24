@@ -518,9 +518,9 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = alert_snapshot(quote, user, "engineering") if submit else None
-            await session.commit()
             if alert:
-                await publish_quote_alert(user, alert)
+                await publish_quote_alert(session, user, alert)
+            await session.commit()
             return result
 
     async def engineering(self, identifier, body, user, *, submit=False):
@@ -576,9 +576,9 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = alert_snapshot(quote, user, "review") if submit else None
-            await session.commit()
             if alert:
-                await publish_quote_alert(user, alert)
+                await publish_quote_alert(session, user, alert)
+            await session.commit()
             return result
 
     async def check_quotation_reviewer(self, session, quote, user):
@@ -643,8 +643,8 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = alert_snapshot(quote, user, "sales_adjustment")
+            await publish_quote_alert(session, user, alert)
             await session.commit()
-            await publish_quote_alert(user, alert)
             return result
 
     async def check_final_reviewer(self, session, quote, user):
@@ -706,9 +706,9 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = self.completion_alert(quote, user)
-            await session.commit()
             if alert:
-                await publish_quote_alert(user, alert)
+                await publish_quote_alert(session, user, alert)
+            await session.commit()
             return result
 
     async def delete_draft(self, identifier, version_no, user):
@@ -794,8 +794,8 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = alert_snapshot(quote, user, "final_review")
+            await publish_quote_alert(session, user, alert)
             await session.commit()
-            await publish_quote_alert(user, alert)
             return result
 
     async def command(self, identifier, action, body, user):
@@ -913,9 +913,9 @@ class QuotationService:
             alert = alert_snapshot(quote, user, scene) if scene else None
             if action == "final_approve":
                 alert = self.completion_alert(quote, user)
-            await session.commit()
             if alert:
-                await publish_quote_alert(user, alert)
+                await publish_quote_alert(session, user, alert)
+            await session.commit()
             return result
 
     async def prepare_cnc(self, identifier, line_id, body, user):

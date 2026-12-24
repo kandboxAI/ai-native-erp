@@ -1,7 +1,7 @@
 import hashlib
 import json
 from collections import Counter
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 from uuid import UUID
@@ -13,6 +13,7 @@ from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
 from app.modules.inventory.public import get_active_item, find_active_items_by_numbers, ensure_active_item
 from app.modules.dictionary.service import service as dictionary_service
+from .quotation_alerts import publish_order_alert
 from .sales_order_models import MesSalesOrder as Order, MesSalesOrderLine as Line, MesSalesProduction as Batch, MesSalesAllocation as Allocation, MesSalesOrderEvent as Event
 from .sales_order_models import MesSalesOrderDiscount as Discount
 from .sales_order_repository import repository as repo
@@ -79,25 +80,6 @@ def require_production_approval(order):
 
 
 class SalesOrderService:
-    async def browser_alerts(self, user):
-        from .todos import order_path
-        require(user, "mes:sales_order:list")
-        since = utc_now() - timedelta(days=7)
-        items = []
-        async with get_session_context() as session:
-            if "mes:sales_order:final_approve" in user.permissions:
-                pending, _ = await repo.pending_approvals(session, user, 50, since=since)
-                for row in pending:
-                    items.append((row.arrived_at, dict(
-                        id=f"order:{row.id}:{row.version_no}:approve", title="待客户订单终审",
-                        body=f"客户订单 {row.order_no} 待您终审（版本 {row.version_no}）",
-                        path=order_path(row.id, approve=True))))
-            for row in await repo.recent_approvals(session, user, 50, since):
-                items.append((row.arrived_at, dict(
-                    id=f"order:{row.id}:{row.event_id}:approved", title="客户订单审核通过",
-                    body=f"客户订单 {row.order_no} 已通过终审", path=order_path(row.id))))
-        return [item for _, item in sorted(items, key=lambda pair: pair[0], reverse=True)[:50]]
-
     async def production_defaults(self, identifier, user):
         require(user, "mes:sales_order:list", "mes:sales_order:release", "mes:work_order:create")
         async with get_session_context() as session:
@@ -313,6 +295,7 @@ class SalesOrderService:
             repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="confirm", note="确认客户订单\n"+"\n".join(changes), created_by=user.user_id))
             await session.flush()
             result = await self.data(session, order, user)
+            await publish_order_alert(session, user, order)
             await session.commit()
             return result
 
@@ -354,6 +337,7 @@ class SalesOrderService:
                     {line.id: line for line in pending}, assigned, automatic=True)
             await session.flush()
             result = await self.data(session, order, user)
+            await publish_order_alert(session, user, order, submitter=submitter)
             await session.commit()
             return result
 
@@ -530,6 +514,7 @@ class SalesOrderService:
             repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="update", note="修改成交信息\n"+"\n".join(changes), created_by=user.user_id))
             await session.flush()
             result = await self.data(session, order, user)
+            await publish_order_alert(session, user, order)
             await session.commit()
             return result
 

@@ -371,6 +371,23 @@ async def list_event_logs(
 
 
 # ───────── 我的通知（登录即可） ─────────
+@router.get("/mine/desktop")
+async def desktop_messages(params: MineListQuery = Depends(), current_user: AuthenticatedUser = Depends(get_current_user)):
+    if params.status_code == "archived":
+        raise _not_found()
+    return success_response(await service.desktop(params, current_user))
+
+
+@router.post("/mine/desktop/read-all")
+async def read_desktop(current_user: AuthenticatedUser = Depends(get_current_user)):
+    return success_response({"marked_count": await service.update_desktop(current_user, archive=False)})
+
+
+@router.post("/mine/desktop/clear")
+async def clear_desktop(current_user: AuthenticatedUser = Depends(get_current_user)):
+    return success_response({"archived_count": await service.update_desktop(current_user, archive=True)})
+
+
 @router.get("/mine/list")
 async def list_mine(
     params: MineListQuery = Depends(),

@@ -951,6 +951,44 @@ class NotificationCenterService:
         return {"items": items, "total": total, "page": params.page, "page_size": params.page_size}
 
     # ───────── 我的通知 ─────────
+    @staticmethod
+    def _desktop_keys(user):
+        from .tenant_setup import builtin_scene_specs
+        return {spec["scene_key"] for spec in builtin_scene_specs()
+                if spec.get("desktop_permission") in user.permissions}
+
+    async def desktop(self, params: MineListQuery, user: AuthenticatedUser):
+        keys = self._desktop_keys(user)
+
+        def item(row):
+            recipient, notice, _ = row
+            return dict(id=str(recipient.id), title=notice.title, body=notice.content or "",
+                        path=notice.redirect_url or "", status=recipient.status_code,
+                        occurred_at=notice.occurred_at.isoformat())
+
+        async with get_session_context() as session:
+            rows, total = await repository.list_mine(
+                session, user.user_id, status_code=params.status_code, scene_keys=keys, scene_key=None,
+                page=params.page, page_size=params.page_size,
+            )
+            count = total if params.status_code == "unread" else await repository.unread_count(
+                session, user.user_id, scene_keys=keys,
+            )
+            # 固定取最近三条中的未读项，已读后不让更早的历史消息补位弹窗。
+            latest = rows[:3]
+            if params.page != 1 or params.status_code != "all" or params.page_size < 3:
+                latest, _ = await repository.list_mine(
+                    session, user.user_id, status_code="all", scene_keys=keys, scene_key=None, page=1, page_size=3,
+                )
+        return dict(items=list(map(item, rows)), total=total, unread_count=count,
+                    latest=[item(row) for row in latest if row[0].status_code == "unread"])
+
+    async def update_desktop(self, user: AuthenticatedUser, *, archive: bool):
+        async with get_session_context() as session:
+            count = await repository.update_desktop(session, user.user_id, self._desktop_keys(user), archive=archive)
+            await session.commit()
+            return count
+
     async def list_mine(self, params: MineListQuery, user: AuthenticatedUser) -> dict[str, Any]:
         from .scene_policies import individual_read_scene_keys
         individual_read = individual_read_scene_keys()

@@ -11,6 +11,6 @@ declare module "virtual:workbench-calendar" {
 
 
 declare module "virtual:browser-notices" {
-  const channels: { permission: string; url: string }[];
+  const channels: { permission: string }[];
   export default channels;
 }

@@ -13,7 +13,6 @@ from app.core.response import success_response, paginated_response
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
 from .quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationCncBody, QuotationAdoptBody, QuotationApprovalBody, QuotationFinalApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
-from . import quotation_alerts
 from .quotation_schemas import QuotationExportContact, QuotationFinalReviewSubmission
 from .drawing_formats import drawing_limits_mb
 from .quotation_service import service
@@ -61,11 +60,6 @@ async def listing(keyword: str = Query("", max_length=128), status: str = Query(
 @router.get("/customers")
 async def customers(org_id: UUID | None = None, user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
     return success_response(await service.customers(org_id, user))
-
-
-@router.get("/browser-alerts")
-async def browser_alerts(user=Depends(require_permissions([LIST]))):
-    return success_response({"items": await quotation_alerts.list_alerts(user)})
 
 
 @router.post("/files")

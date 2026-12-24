@@ -8,13 +8,15 @@ import { getToken, hasPerms } from "@/utils/auth";
 
 const POLL_MS = 8000;
 const SEEN_KEY = "erp.browserNotify.seen";
-const CLEARED_KEY = "erp.browserNotify.cleared.";
+const BASE = "/api/notification_center/mine";
 
 type BrowserAlert = {
   id: string;
   title: string;
   body: string;
   path: string;
+  status: "read" | "unread";
+  occurred_at: string;
 };
 
 let timer: number | null = null;
@@ -23,9 +25,18 @@ let generation = 0;
 let todosDirty = false;
 let owner = "";
 let seen = new Set<string>();
-let cleared = new Set<string>();
+let requestId = 0;
 let syncedIds: string[] = [];
-const popups = new Set<ReturnType<typeof ElNotification>>();
+const popups = new Map<string, { close(): void }>();
+
+function closeInactivePopups(active: string[] = []) {
+  for (const [id, popup] of popups) {
+    if (!active.includes(id)) {
+      popups.delete(id);
+      popup.close();
+    }
+  }
+}
 
 function permission() {
   if (!window.isSecureContext) return "insecure";
@@ -39,6 +50,11 @@ export const noticeState = reactive({
   failed: false,
   checked: "",
   items: [] as BrowserAlert[],
+  total: 0,
+  unread: 0,
+  page: 1,
+  filter: "all" as "all" | "unread" | "read",
+  updating: false,
   feedback: "",
 });
 
@@ -72,11 +88,9 @@ export function testNotice() {
   }
 }
 
-function readIds(persistent = false): Set<string> {
+function readIds(): Set<string> {
   try {
-    const raw = persistent
-      ? window.localStorage.getItem(CLEARED_KEY + owner)
-      : sessionStorage.getItem(SEEN_KEY + "." + owner);
+    const raw = sessionStorage.getItem(SEEN_KEY + "." + owner);
     const values = raw ? (JSON.parse(raw) as unknown) : [];
     return new Set(
       Array.isArray(values)
@@ -88,27 +102,36 @@ function readIds(persistent = false): Set<string> {
   }
 }
 
-export function clearNotices() {
-  if (!owner || owner !== account() || !noticeState.items.length) return;
-  const persist = !!getToken()?.userId;
-  if (persist) {
-    for (const id of readIds(true)) cleared.add(id);
-  }
-  for (const item of noticeState.items) cleared.add(item.id);
-  noticeState.items = [];
-  noticeState.feedback = "";
-  for (const popup of popups) popup.close();
-  popups.clear();
-  if (persist) {
-    try {
-      window.localStorage.setItem(
-        CLEARED_KEY + owner,
-        JSON.stringify([...cleared]),
-      );
-    } catch {
-      noticeState.feedback = "浏览器未能保存清空记录，刷新后可能再次显示。";
+async function updateInbox(action: string, bulk = false) {
+  if (!owner || owner !== account() || (bulk && noticeState.updating)) return;
+  const current = generation;
+  if (bulk) noticeState.updating = true;
+  try {
+    const result = await http.request<{ code: number }>("post", BASE + action);
+    if (result.code !== 0) throw Error("消息更新失败");
+    if (current !== generation || owner !== account()) return;
+    noticeState.feedback = "";
+    if (bulk) {
+      syncedIds = [];
+      closeInactivePopups();
+      noticeState.page = 1;
     }
+    await refreshNotices();
+  } catch {
+    if (current === generation)
+      noticeState.feedback = "更新提醒失败，请稍后重试。";
+  } finally {
+    if (current === generation && bulk) noticeState.updating = false;
   }
+}
+
+export const clearNotices = () => updateInbox("/desktop/clear", true);
+export const readAllNotices = () => updateInbox("/desktop/read-all", true);
+
+export function showNotices(filter: typeof noticeState.filter, page = 1) {
+  noticeState.filter = filter;
+  noticeState.page = page;
+  return refreshNotices();
 }
 
 const QUOTE_MODES = new Set([
@@ -136,6 +159,7 @@ function actionPath(path: string) {
 }
 
 function openNotice(row: BrowserAlert, router: Router) {
+  if (row.status === "unread") void updateInbox("/read/" + row.id);
   window.focus();
   const path = actionPath(row.path);
   if (path) void router.push(path);
@@ -160,27 +184,20 @@ export function openRecentNotice(row: BrowserAlert) {
 function deliver(row: BrowserAlert, router: Router, current: number) {
   const title = row.title;
   const valid = () =>
-    current === generation && owner === account() && !cleared.has(row.id);
+    current === generation && owner === account() && syncedIds.includes(row.id);
   const open = () => {
     if (valid()) openNotice(row, router);
   };
   const fallback = () => {
     if (!valid()) return;
-    if (popups.size >= 3) {
-      const oldest = popups.values().next().value;
-      if (oldest) {
-        popups.delete(oldest);
-        oldest.close();
-      }
-    }
     const popup = ElNotification({
       title,
       message: row.body,
       duration: 0,
       onClick: open,
-      onClose: () => popups.delete(popup),
+      onClose: () => popups.delete(row.id),
     });
-    popups.add(popup);
+    popups.set(row.id, popup);
   };
   if (noticeState.permission !== "granted") return fallback();
   const failed = () => {
@@ -190,6 +207,7 @@ function deliver(row: BrowserAlert, router: Router, current: number) {
   };
   try {
     const notice = new Notification(title, { body: row.body, tag: row.id });
+    popups.set(row.id, notice);
     notice.onerror = failed;
     notice.onclick = () => {
       notice.close();
@@ -203,16 +221,20 @@ function deliver(row: BrowserAlert, router: Router, current: number) {
 function resetInbox() {
   generation++;
   todosDirty = false;
-  for (const popup of popups) popup.close();
-  popups.clear();
+  closeInactivePopups();
   owner = "";
   seen.clear();
-  cleared.clear();
+  requestId++;
   syncedIds = [];
   Object.assign(noticeState, {
     loading: false,
     failed: false,
     items: [],
+    unread: 0,
+    total: 0,
+    page: 1,
+    filter: "all",
+    updating: false,
     checked: "",
     feedback: "",
   });
@@ -223,7 +245,7 @@ export async function refreshNotices() {
   const router = activeRouter;
   const id = account();
   if (owner !== id) resetInbox();
-  if (!router || !id || noticeState.loading) return;
+  if (!router || !id) return;
   const sources = channels.filter(({ permission }) => hasPerms(permission));
   if (!sources.length) return;
   if (!owner) {
@@ -231,42 +253,46 @@ export async function refreshNotices() {
     if (getToken()?.userId) seen = readIds();
   }
   const current = generation;
+  const request = ++requestId;
   noticeState.loading = true;
   try {
-    const results = await Promise.allSettled(
-      sources.map(async ({ url }) => {
-        const result = await http.request<{
-          code: number;
-          data: { items: BrowserAlert[] };
-        }>("get", url);
-        if (result?.code !== 0 || !Array.isArray(result.data?.items))
-          throw Error("读取提醒失败");
-        return result.data.items;
-      }),
-    );
-    if (current !== generation || id !== account()) return;
-    noticeState.failed = results.some((result) => result.status === "rejected");
-    if (results.every((result) => result.status === "rejected")) return;
-    const received = results.flatMap((result) =>
-      result.status === "fulfilled" ? result.value : [],
-    );
-    // 待办刷新依据服务端原始列表，清空面板不会改变业务待办。
-    const changed =
-      syncedIds.length !== received.length ||
-      syncedIds.some((id, i) => id !== received[i].id);
-    syncedIds = received.map((row) => row.id);
-    if (getToken()?.userId) {
-      for (const id of readIds(true)) cleared.add(id);
+    const result = await http.request<{
+      code: number;
+      data: {
+        items: BrowserAlert[];
+        latest: BrowserAlert[];
+        total: number;
+        unread_count: number;
+      };
+    }>("get", BASE + "/desktop", {
+      params: {
+        status_code: noticeState.filter,
+        page: noticeState.page,
+        page_size: 10,
+      },
+    });
+    if (request !== requestId || current !== generation || id !== account())
+      return;
+    if (result.code !== 0) throw Error("读取提醒失败");
+    const { items, total, latest, unread_count } = result.data;
+    if (!items.length && noticeState.page > 1) {
+      await showNotices(noticeState.filter, 1);
+      return;
     }
-    const items = received.filter((row) => !cleared.has(row.id));
+    const ids = latest.map((row) => row.id);
+    if (ids.some((id) => !syncedIds.includes(id))) todosDirty = true;
+    syncedIds = ids;
+    closeInactivePopups(ids);
+    noticeState.failed = false;
+    noticeState.total = total;
+    noticeState.unread = unread_count;
     noticeState.checked = new Date().toLocaleTimeString();
     noticeState.items = items;
-    if (changed) todosDirty = true;
     if (todosDirty && !document.hidden) {
       todosDirty = false;
       notifyTodosChanged();
     }
-    const fresh = items.filter((row) => !seen.has(row.id));
+    const fresh = latest.filter((row) => !seen.has(row.id));
     if (!fresh.length) return;
     // 限制首次登录的历史弹窗数量，所有提醒均可从面板单独打开。
     for (const row of fresh.slice(0, 3).reverse())
@@ -284,9 +310,11 @@ export async function refreshNotices() {
       }
     }
   } catch {
-    if (current === generation) noticeState.failed = true;
+    if (request === requestId && current === generation)
+      noticeState.failed = true;
   } finally {
-    if (current === generation) noticeState.loading = false;
+    if (request === requestId && current === generation)
+      noticeState.loading = false;
   }
 }
 
@@ -300,7 +328,9 @@ export function startBrowserNotificationWatch(router: Router) {
   window.addEventListener("focus", resume);
   document.addEventListener("visibilitychange", resume);
   void refreshNotices();
-  timer = window.setInterval(refreshNotices, POLL_MS);
+  timer = window.setInterval(() => {
+    if (!noticeState.loading) void refreshNotices();
+  }, POLL_MS);
 }
 
 export function stopBrowserNotificationWatch() {

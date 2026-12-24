@@ -63,6 +63,18 @@ def sales(store, monkeypatch):
     review_permissions = ["mes:sales_order:list", "mes:sales_order:final_approve"]
     store.order_reviewer = NS(**{**vars(store.actor), "user_id": store.reviewer.user_id,
         "permissions": review_permissions, "permission_scopes": {p: "organization" for p in review_permissions}})
+    from unittest.mock import AsyncMock
+    from app.modules.mes import quotation_alerts as alerts
+    store.actor.tenant_id = store.order_reviewer.tenant_id = uuid4()
+    store.notifications = AsyncMock()
+    store.candidates = [store.order_reviewer, store.actor]
+    async def candidates(*args, **kwargs):
+        return [(candidate, None) for candidate in store.candidates]
+    async def identity(session, actor, candidate):
+        return candidate
+    monkeypatch.setattr(alerts.accounts, "business_assignees", candidates)
+    monkeypatch.setattr(alerts, "candidate_user", identity)
+    monkeypatch.setattr(alerts, "notify", store.notifications)
     monkeypatch.setattr(module, "get_session_context", store.sessions)
     async def archive_lock(*args): pass
     monkeypatch.setattr(archive_repository, "lock_organization", archive_lock)
@@ -1326,30 +1338,31 @@ def test_order_todo_and_alerts_follow_latest_submission_and_approval(sales, monk
         **reviewer.permission_scopes, "mes:sales_order:final_approve": "self"}})
     for user in (own, restricted, sales.actor):
         assert not run(todos.load_orders(user, 20)).items
-        assert not run(service.browser_alerts(user))
+
     page = run(todos.search_orders(reviewer, order["order_no"], 20))
     assert page.total == 1 and run(todos.search_orders(reviewer, "missing", 20)).total == 0
-    first, = run(service.browser_alerts(reviewer))
-    assert first["path"] == page.items[0].path == f"/mes/sales-orders?order_id={order['id']}&mode=approve"
+    first = sales.notifications.await_args.kwargs
+    assert first["recipients"] == first["recipient_limit"] == [reviewer.user_id]
+    assert first["redirect_url"] == page.items[0].path == f"/mes/sales-orders?order_id={order['id']}&mode=approve"
     editor = NS(**{**vars(sales.actor), "user_id": sales.final.user_id})
     edit = SalesOrderEdit(version_no=order["version_no"], note="调整", lines=[
         dict(id=line["id"], quantity=line["quantity"], unit_price=line["unit_price"], due_date="2026-12-03")
         for line in order["lines"]])
     updated = run(service.update(order["id"], edit, editor))
-    second, = run(service.browser_alerts(reviewer))
-    assert first["id"] != second["id"] and run(todos.load_orders(reviewer, 20)).total == 1
+    sales.candidates.append(editor)
+    second = sales.notifications.await_args.kwargs
+    assert first["event_key"] != second["event_key"] and run(todos.load_orders(reviewer, 20)).total == 1
     run(service.approve(order["id"], SalesOrderApproval(version_no=updated["version_no"]), reviewer))
     assert not run(todos.load_orders(reviewer, 20)).items
-    assert not run(service.browser_alerts(reviewer))
-    assert not run(service.browser_alerts(sales.actor))
-    result, = run(service.browser_alerts(editor))
-    assert result["title"] == "客户订单审核通过" and result["path"].endswith(order["id"])
+    result = sales.notifications.await_args.kwargs
+    assert result["recipients"] == result["recipient_limit"] == [editor.user_id]
+    assert result["payload"]["title"] == "客户订单审核通过" and result["redirect_url"].endswith(order["id"])
 
 
-def test_cancel_order_removes_pending_approval_and_alert(sales, monkeypatch):
+def test_cancel_order_removes_todo_and_retains_history(sales, monkeypatch):
     from app.modules.mes import todos
     monkeypatch.setattr(todos, "get_session_context", sales.sessions)
     order = run(service.create(body(approved(sales)), sales.actor))
     run(service.cancel(order["id"], SalesOrderCommand(version_no=order["version_no"], note="取消"), sales.actor))
     assert run(todos.load_orders(sales.order_reviewer, 20)).total == 0
-    assert not run(service.browser_alerts(sales.order_reviewer))
+    sales.notifications.assert_awaited_once()
