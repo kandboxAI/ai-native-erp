@@ -25,7 +25,7 @@ import {
   type RecordData
 } from "./api";
 import DrawingView from "./components/DrawingView.vue";
-import { companionStep, pdfRows, selectedGroups, type PdfRow, type PdfIndex } from "./pdfGroups";
+import { companionStep, matchedPageIndex, pdfRows, selectedGroups, type PdfRow, type PdfIndex } from "./pdfGroups";
 import ModelView from "./components/ModelView.vue";
 import OcrDocument from "./components/OcrDocument.vue";
 import QuoteRules from "./components/QuoteRules.vue";
@@ -280,12 +280,21 @@ const pages = computed(() =>
   )
 );
 const page = computed(() => pages.value[pageIndex.value]);
+function showMatchedPage() {
+  pageIndex.value = matchedPageIndex(part.value?.name || "", pages.value);
+}
 watch(
   [() => part.value?.id, () => analysis.value.artifact_job, editorTab, page],
   () => {
     if (editorTab.value === "evidence" && part.value && page.value)
       void loadEvidenceAssets(part.value, page.value);
   }
+);
+watch(
+  () => analysis.value.artifact_job,
+  (job, previous) => {
+    if (job && job !== previous) showMatchedPage();
+  },
 );
 const geometry = computed(() => analysis.value.geometry);
 const weightEstimate = computed(() => part.value?.weight_estimate);
@@ -813,7 +822,7 @@ async function selectPart(id: string, updateRoute = true) {
     useLatestPart(latest);
     selectedEvidence.value = null;
     highlightedFaces.value = [];
-    pageIndex.value = 0;
+    showMatchedPage();
     view.value = pages.value.length ? "drawing" : "model";
     editorTab.value = store.current!.operations.length || operationReviewCount.value
       ? "cost"
@@ -1072,7 +1081,7 @@ async function reviseFiles() {
     useLatestPart(latest);
     selectedEvidence.value = null;
     highlightedFaces.value = [];
-    pageIndex.value = 0;
+    showMatchedPage();
     view.value = latest.files.some((file: RecordData) => isDrawing(file.name)) ? "drawing" : "model";
     editorTab.value = "requirements";
     ElMessage.success("图纸已更新，正在为当前零件重新报价");

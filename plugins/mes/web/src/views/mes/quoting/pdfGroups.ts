@@ -17,6 +17,39 @@ export type PdfRow = {
 };
 
 const key = (text: string) => text.trim().toLowerCase();
+
+export function drawingTitle(text = "") {
+  const lines = text.split(/\n/).map((line) => line.trim());
+  for (const line of lines) {
+    if (/\.(slddrw|sldprt)$/i.test(line)) return line.replace(/\.[^.]+$/, "").slice(0, 180);
+  }
+  for (const line of [...lines].reverse()) {
+    if (/^(?=[\w.+-]*\d{3})[\w.+-]{5,150}$/.test(line) && /[A-Za-z_-]/.test(line))
+      return line;
+  }
+  for (const line of lines) {
+    const match =
+      /^(?:图号|零件号|drawing\s*(?:no\.?|number)|part\s*no\.?)\s*[:：]?\s*([\w.-]+)$/i.exec(
+        line,
+      );
+    if (match) return match[1].slice(0, 180);
+  }
+  return "";
+}
+
+export function pageDrawingTitle(page: { title?: string; text?: string }) {
+  return (page.title || drawingTitle(page.text || "")).trim();
+}
+
+export function matchedPageIndex(
+  partName: string,
+  pages: Array<{ title?: string; text?: string }>,
+) {
+  const name = key(partName);
+  if (!name || !pages.length) return 0;
+  const index = pages.findIndex((page) => key(pageDrawingTitle(page)) === name);
+  return index >= 0 ? index : 0;
+}
 export function companionStep(file: File, models: File[]) {
   if (!isNativePart(file.name)) return undefined;
   const stem = key(file.name.replace(/\.[^.]+$/, ""));
