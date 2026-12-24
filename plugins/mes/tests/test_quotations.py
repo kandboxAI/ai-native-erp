@@ -10,7 +10,7 @@ import pytest
 from openpyxl import load_workbook
 from pydantic import ValidationError
 from sqlalchemy import Column, JSON, MetaData, Table, Uuid, create_engine, event, select
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ExcludeConstraint, JSONB
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppException
@@ -23,7 +23,8 @@ from app.modules.mes.quotation_models import MesQuotation, MesQuotationLine, Mes
 from app.modules.mes.quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationAdoptBody, QuotationCncBody, QuotationApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
 from app.modules.mes.quotation_schemas import QuotationFinalReviewSubmission
 from app.modules.mes.quotation_exports import workbook
-from app.modules.mes.archive_models import MesCustomer
+from app.modules.mes.archive_models import MesCustomer, MesCustomerAssignment
+from app.modules.mes.archive_repository import CUSTOMER_LIST_PERMISSION
 from app.framework.db.registry import import_all_models
 
 import_all_models()
@@ -47,7 +48,7 @@ def store(monkeypatch):
     def foreign_keys(connection, _):
         connection.execute("PRAGMA foreign_keys=ON")
     metadata = MetaData()
-    models = (MesCustomer, MesQuotation, MesQuotationLine, MesQuotationFile, MesQuotationCnc,
+    models = (MesCustomer, MesCustomerAssignment, MesQuotation, MesQuotationLine, MesQuotationFile, MesQuotationCnc,
               MesQuotationEvent, MesQuotationPriceTier, MesQuotationAdditionalItem, SysDict, SysDictItem)
     names = {model.__tablename__ for model in models}
     external = {fk.target_fullname.rsplit(".", 1)[0] for model in models for fk in model.__table__.foreign_keys} - names
@@ -58,6 +59,9 @@ def store(monkeypatch):
         Table(name, metadata, *columns)
     for model in models:
         table = model.__table__.to_metadata(metadata)
+        for constraint in table.constraints:
+            if isinstance(constraint, ExcludeConstraint):
+                constraint.ddl_if(dialect="postgresql")
         for column in table.columns:
             column.server_default = None
             if isinstance(column.type, JSONB):
@@ -121,6 +125,38 @@ def store(monkeypatch):
 
 def create(store):
     return run(service.save(None, store.body, store.user))
+
+
+def test_quotation_list_and_detail_follow_current_customer_assignment(store):
+    visible = create(store)
+    with Session(store.engine) as session:
+        other_customer = MesCustomer(org_id=store.user.org_id, customer_no="C03", customer_name="另一客户")
+        assignment = MesCustomerAssignment(org_id=store.user.org_id, customer_id=store.customer_id,
+            sales_user_id=store.reviewer.user_id, valid_from=module.utc_now())
+        session.add_all([other_customer, assignment])
+        session.commit()
+        other_id = other_customer.id
+        assignment_id = assignment.id
+    hidden = run(service.save(None, store.body.model_copy(update={"customer_id": other_id}), store.user))
+    sales = NS(**{**vars(store.reviewer), "permissions": [*store.reviewer.permissions, CUSTOMER_LIST_PERMISSION],
+        "permission_scopes": {**store.reviewer.permission_scopes, CUSTOMER_LIST_PERMISSION: "self"}})
+    page = run(service.page(sales, size=1))
+    assert page["total"] == 1 and [row["id"] for row in page["items"]] == [visible["id"]]
+    assert run(service.page(sales, keyword=hidden["quote_no"]))["total"] == 0
+    assert run(service.detail(visible["id"], sales))["id"] == visible["id"]
+    with pytest.raises(AppException, match="无权访问"):
+        run(service.detail(hidden["id"], sales))
+    assert run(service.page(store.user))["total"] == 2
+
+    with Session(store.engine) as session:
+        assignment = session.get(MesCustomerAssignment, assignment_id)
+        assignment.valid_to = module.utc_now()
+        session.add(MesCustomerAssignment(org_id=store.user.org_id, customer_id=store.customer_id,
+            sales_user_id=store.user.user_id, valid_from=assignment.valid_to))
+        session.commit()
+    assert run(service.page(sales))["total"] == 0
+    with pytest.raises(AppException, match="无权访问"):
+        run(service.detail(visible["id"], sales))
 
 
 def attach(store, quote):
