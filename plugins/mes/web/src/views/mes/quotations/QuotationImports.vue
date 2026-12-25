@@ -6,7 +6,10 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from "vue";
 import { ElMessage } from "element-plus";
 import { download, request, type QuoteLine, type QuoteFile } from "./api";
 import {
-  mergeExcel,
+  planExcel,
+  previewExcel,
+  setExcelMode,
+  type ExcelRow,
   planDrawings,
   bindDrawing,
   type ExcelPreview,
@@ -21,6 +24,7 @@ const emit = defineEmits<{
 }>();
 const excelInput = ref<HTMLInputElement>(),
   drawingInput = ref<HTMLInputElement>();
+const excelRows = ref<ExcelRow[]>([]);
 const excel = shallowRef<ExcelPreview>(),
   drawings = ref<DrawingImport[]>([]);
 const sourceFiles = shallowRef<File[]>([]),
@@ -38,12 +42,20 @@ onBeforeUnmount(() => {
 const merge = computed(() => {
   try {
     return excel.value
-      ? { ...mergeExcel(props.lines, excel.value.items), error: "" }
+      ? { ...previewExcel(props.lines, excelRows.value, excel.value.additional_item_options), error: "" }
       : undefined;
   } catch (cause) {
-    return { lines: [], added: 0, updated: 0, error: (cause as Error).message };
+    return { lines: [], imported: [], added: 0, updated: 0, error: (cause as Error).message };
   }
 });
+function quantities(line: QuoteLine) {
+  return [line.quantity, ...(line.quantity_tiers || []).map(t => t.quantity)].join(" / ");
+}
+function feeNames(line: QuoteLine) {
+  return (line.additional_items || []).map(i => i.item_name_snapshot ||
+    excel.value?.additional_item_options.find(o => o.item_code === i.item_code)?.item_name ||
+    i.item_code).join("、") || "—";
+}
 const invalid = computed(() =>
   drawings.value.some((row) => !row.is_skipped && !!row.error),
 );
@@ -144,7 +156,10 @@ async function readExcel(event: Event) {
     const form = new FormData();
     form.append("file", file);
     const result = await request<ExcelPreview>("/import-preview", "post", form);
-    if (alive && base === props.lines) excel.value = result;
+    if (alive && base === props.lines) {
+      excelRows.value = planExcel(result.items, result.additional_item_options);
+      excel.value = result;
+    }
   });
 }
 function applyExcel() {
@@ -162,7 +177,7 @@ function applyExcel() {
   emit("apply", merge.value.lines);
   excelVisible.value = false;
   ElMessage.success(
-    `已导入 ${excel.value.items.length} 项货品，请保存录入或提交工程报价`,
+    `已导入 ${merge.value.imported.length} 项货品，请保存录入或提交工程报价`,
   );
   excel.value = undefined;
 }
@@ -285,31 +300,31 @@ async function uploadDrawings() {
       hidden
       multiple
       type="file"
-      :accept="drawingAccept"
+      :accept="drawingAccept + ',.docx,.xlsx'"
       @change="readDrawings"
     />
   </div>
   <el-dialog
     v-model="excelVisible"
     title="导入询价货品"
-    width="min(1100px, 94vw)"
+    width="min(1260px, 94vw)"
     :close-on-click-modal="false"
     :close-on-press-escape="!loading"
     :show-close="!loading"
     destroy-on-close
   >
     <p>
-      模板包含图号、描述、数量、客户材料、表面处理、客户备注和热处理。同图号更新这些字段并保留版本及附件，未匹配的货品新增。工程人员采用 AI 报价时带入预计净重。
+      同图号保留一个主货品。客户备注与项目名称或别名完整匹配时，建议作为附加项目，可在下方调整。附加项目按货品计一次，不计入数量档，原备注追加到货品备注后。跳过的行不会导入。更新已有货品时保留版本、附件及已有附加档。
     </p>
     <el-alert
-      v-if="merge?.error"
+      v-if="merge?.error && excel?.items.length"
       :title="merge.error"
       type="error"
       :closable="false"
     />
     <template v-if="excel">
       <el-alert
-        :title="`读取 ${excel.total_rows} 行，${excel.errors.length} 行有误；将新增 ${merge?.added || 0} 项、更新 ${merge?.updated || 0} 项`"
+        :title="`读取 ${excel.total_rows} 行，${excel.errors.length} 行格式有误，预计新增 ${merge?.added || 0} 项、更新 ${merge?.updated || 0} 项`"
         :type="excel.errors.length || merge?.error ? 'error' : 'info'"
         :closable="false"
       />
@@ -325,43 +340,55 @@ async function uploadDrawings() {
           prop="message"
           label="请修改后重新导入（未写入当前询价）"
       /></el-table>
-      <el-table :data="excel.items" max-height="380" border>
-        <el-table-column
-          prop="row_no"
-          label="行号"
-          width="65"
-        /><el-table-column
-          prop="drawing_no"
-          label="图号"
-          min-width="160"
-        /><el-table-column
-          prop="description"
-          label="描述"
-          min-width="180"
-        /><el-table-column
-          prop="quantity"
-          label="数量"
-          width="100"
-        /><el-table-column
-          prop="customer_material"
-          label="客户材料"
-          min-width="140"
-        /><el-table-column
-          prop="heat_treatment"
-          label="热处理"
-          min-width="140"
-        /><el-table-column
-          prop="surface_treatment"
-          label="表面处理"
-          min-width="160"
-        />
-        <el-table-column
-          prop="note"
-          label="客户备注"
-          min-width="220"
-          show-overflow-tooltip
-        />
+      <el-table v-if="excelRows.length" :data="excelRows" max-height="320" border row-key="source.row_no">
+        <el-table-column prop="source.row_no" label="行号" width="65" />
+        <el-table-column label="图号 / 描述" min-width="166">
+          <template #default="{ row }">
+            <strong>{{ row.line.drawing_no }}</strong>
+            <div>{{ row.line.description }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="原数量" min-width="108">
+          <template #default="{ row }">{{ [row.source.quantity, ...(row.source.quantity_tiers || [])].join(" / ") }}</template>
+        </el-table-column>
+        <el-table-column label="客户备注" prop="source.note" min-width="122" show-overflow-tooltip />
+        <el-table-column label="合并方式" width="148">
+          <template #default="{ row }">
+            <el-select :model-value="row.mode"
+              @change="setExcelMode(excelRows, row as ExcelRow, $event, excel!.additional_item_options)">
+              <el-option label="主货品" value="primary" />
+              <el-option label="数量档" value="tier" />
+              <el-option label="附加项目" value="fee" />
+              <el-option label="跳过此行" value="skip" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="附加项目" width="160">
+          <template #default="{ row }">
+            <el-select v-if="row.mode === 'fee'" v-model="row.code" placeholder="请选择项目">
+              <el-option v-for="opt in excel!.additional_item_options" :key="opt.item_code"
+                :label="opt.item_name" :value="opt.item_code" />
+            </el-select>
+            <div v-if="row.mode !== 'skip'">{{ row.source.requested_item_names?.join("、") }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="source.customer_material" label="客户材料" min-width="158" show-overflow-tooltip />
+        <el-table-column prop="source.surface_treatment" label="表面处理" min-width="143" show-overflow-tooltip />
+        <el-table-column prop="source.heat_treatment" label="热处理" min-width="100" show-overflow-tooltip />
       </el-table>
+      <template v-if="merge && !merge.error && !excel.errors.length">
+        <h4>合并预览 · {{ merge.imported.length }} 项货品</h4>
+        <el-table :data="merge.imported" max-height="210" border>
+          <el-table-column label="图号" prop="drawing_no" min-width="170" />
+          <el-table-column label="数量档（首档为主数量）" min-width="210">
+            <template #default="{ row }">{{ quantities(row as QuoteLine) }}</template>
+          </el-table-column>
+          <el-table-column label="附加项目" min-width="180">
+            <template #default="{ row }">{{ feeNames(row as QuoteLine) }}</template>
+          </el-table-column>
+          <el-table-column label="合并后客户备注" prop="note" min-width="170" show-overflow-tooltip />
+        </el-table>
+      </template>
     </template>
     <template #footer
       ><el-button :disabled="loading" @click="excelVisible = false"
@@ -414,7 +441,7 @@ async function uploadDrawings() {
       }}
     </p>
     <p class="drawing-import-help">
-      每款货品可传一份 PDF 和一份其他原件 · {{ limits && drawingLimitLabel(limits) }}
+      每项最多 20 份，支持多份图纸、模型及 Word、Excel 参考资料。上传后可在货品行指定主文件 · {{ limits && drawingLimitLabel(limits) }}
     </p>
     <el-alert
       v-if="drawings.length"

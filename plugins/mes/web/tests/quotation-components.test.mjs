@@ -18,7 +18,7 @@ const directory = fileURLToPath(
 );
 const output = await build({
   stdin: {
-    contents: `export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
+    contents: `export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
     resolveDir: directory,
   },
   bundle: true,
@@ -31,7 +31,7 @@ const output = await build({
       name: "component-test",
       setup(builder) {
         const mocks = {
-          "element-plus": `const record=t=>globalThis.__quotationFixture.messages.push(t);export const ElMessage=Object.assign(t=>globalThis.__quotationFixture.toasts.push(t),{error:record,success:record});export const ElMessageBox={confirm:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';},prompt:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';return {value:globalThis.__quotationFixture.promptValue ?? ''};}};`,
+          "element-plus": `const record=t=>globalThis.__quotationFixture.messages.push(t);export const ElMessage=Object.assign(t=>globalThis.__quotationFixture.toasts.push(t),{error:record,success:record,warning:record});export const ElMessageBox={confirm:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';},prompt:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';return {value:globalThis.__quotationFixture.promptValue ?? ''};}};`,
           "@pureadmin/utils": `export const isFunction=value=>typeof value==='function';`,
           "vue-router": `export const useRoute=()=>globalThis.__quotationFixture.route;export const onBeforeRouteUpdate=guard=>{globalThis.__quotationFixture.routeGuard=guard};export const useRouter=()=>({push:async()=>{},replace:async target=>{const f=globalThis.__quotationFixture;f.replacements.push(target);f.onReplace?.(target);}});`,
           "@/utils/http": `export const http={request:(...args)=>globalThis.__quotationFixture.request(...args)};`,
@@ -71,7 +71,7 @@ const output = await build({
         }));
         builder.onLoad({ filter: /\.vue$/ }, (args) => {
           if (
-            !/\/(QuotationPage|CncAdoptionPanel|quoting\/index)\.vue$/.test(
+            !/\/(QuotationPage|BatchManualCost|CncAdoptionPanel|quoting\/index)\.vue$/.test(
               args.path.replaceAll("\\", "/"),
             )
           )
@@ -97,8 +97,8 @@ new Function("require", "module", "exports", output.outputFiles[0].text)(
   module,
   module.exports,
 );
-const { Page, Panel, Workbench } = module.exports;
-Page.render = Panel.render = Workbench.render = () => null;
+const { Desk, Page, Panel, Workbench } = module.exports;
+Desk.render = Page.render = Panel.render = Workbench.render = () => null;
 const renderer = createRenderer({
   createElement: (tag) => ({ tag, children: [] }),
   createText: (text) => ({ text }),
@@ -421,7 +421,14 @@ async function fixture(configure = () => {}) {
       if (f.rateWait) await f.rateWait;
       if (!f.autoRate) throw new Error("参考汇率暂不可用，请人工填写");
       data = f.autoRate;
+    } else if (url.includes("/manual-materials")) {
+      data = [];
+    } else if (url.endsWith("/manual-cost/batch-preview")) {
+      data = options.data.map(() => ({unit_price:"12.80"}));
     } else if (url.endsWith("/engineering")) {
+      if (f.failSave) throw Error("保存失败");
+      if (options.data.manual_exchange_rate != null)
+        f.server.manual_exchange_rate = options.data.manual_exchange_rate;
       for (const line of options.data.lines)
         Object.assign(
           f.server.lines.find((row) => row.id === line.id),
@@ -1521,6 +1528,143 @@ test("旧提醒根据最新状态和权限切换到当前可办理环节", async
       assert.equal(f.page.draft.version_no, f.server.version_no);
     }
   } finally {
+    f.cleanup();
+  }
+});
+
+test("merge preview separates the tooling row, keeps both notes and all attachments", async () => {
+  const f = await fixture(state => {
+    state.route.query.mode = "view";
+    state.server.status_code = "draft";
+  });
+  try {
+    const page = f.page;
+    page.mode = "sales";
+    page.feeChoices = [{ item_code: "tooling", item_name: "模具费" }];
+    page.draft.lines = [100, 250, 1000, 1].map((quantity, i) => ({
+      id: "item" + i, drawing_no: i ? "同上" + i : "04 005336 102 008",
+      quantity, note: i === 3 ? "模具价格" : "砂型铸造",
+      files: [{ attachment_id: "file" + i, kind: "pdf", name: i + ".pdf" }],
+    }));
+    page.selected = [...page.draft.lines];
+    page.openMerge();
+    assert.equal(page.mergePlan[3].mode, "fee");
+    assert.equal(page.mergePreview.result.merged.note, "砂型铸造；模具价格");
+    assert.equal(page.mergePreview.result.quantities.join(), "100,250,1000");
+    page.setMergeMode(page.mergePlan[3], "files");
+    assert.equal(page.mergePreview.result.merged.additional_items.length, 0);
+    page.setMergeMode(page.mergePlan[3], "fee");
+    assert.equal(page.draft.lines.length, 4);
+    page.confirmMerge();
+    assert.equal(page.draft.lines.length, 1);
+    const merged = page.draft.lines[0];
+    assert.equal(merged.note, "砂型铸造；模具价格");
+    assert.equal(merged.additional_items[0].item_code, "tooling");
+    assert.equal(merged.files.length, 4);
+    assert.equal(page.selected.length, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("核价共用汇率，手填后确认换算，保留无来源价格，支持单独保存汇率", async () => {
+  const f = await fixture();
+  const state = globalThis.__quotationFixture;
+  state.autoRate = {rate:"7.15",rate_date:"2026-12-23"};
+  const lines = f.page.draft.lines.slice(0,3);
+  const props = {lines,quoteId:"quote",currency:"EUR",disabled:false,persist:f.page.saveWorkstation};
+  const app = renderer.createApp(Desk,props);
+  const desk = app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines);
+    await flush();
+    assert.equal(desk.rate,7.15);
+    desk.editRate(8);
+    await desk.save("all");
+    assert.equal(f.page.draft.manual_exchange_rate,8);
+    desk.common = {material:"AL6061",form:{density:2.7,price_per_kg:20,minutes:6,hourly_rate:100}};
+    desk.fill();
+    for (const row of desk.rows)
+      Object.assign(row.form,{length_mm:100,width_mm:50,height_mm:10});
+    desk.rows[0].form.cny_price_per_kg = 28;
+    desk.rows[1].form.cny_price_per_kg = 24;
+    state.cancel = true;
+    await desk.reprice();
+    assert.equal(desk.current.form.price_per_kg,20);
+    state.cancel = false;
+    await desk.reprice();
+    assert.deepEqual(desk.rows.map(r=>r.form.price_per_kg),[3.5,3,20]);
+    await desk.save("all");
+    assert.equal(f.server.lines[0].manual_cost.cny_price_per_kg,28);
+    const again = renderer.createApp(Desk,{...props,savedRate:f.page.draft.manual_exchange_rate});
+    const reopened = again.mount({children:[]}).$.setupState;
+    try {
+      reopened.open(f.page.draft.lines.slice(0,3));
+      await flush();
+      assert.equal(reopened.rate,8);
+      assert.equal(f.calls.filter(c=>c.url.includes("/exchange-rate?")).length,1);
+      state.autoRate = null;
+      await reopened.fetchRate();
+      assert.equal(reopened.rate,8);
+    } finally { again.unmount(); }
+  } finally { app.unmount(); f.cleanup(); }
+});
+
+test("工作台保存成功才前进，保留未完成行和其他报价，连续保存使用最新版本", async () => {
+  const f = await fixture();
+  const lines = f.page.draft.lines.slice(0, 3);
+  f.page.draft.lines[10].engineering_note = "原有编辑";
+  const app = renderer.createApp(Desk, {
+    lines, quoteId:"quote", currency:"EUR", disabled:false, persist:f.page.saveWorkstation,
+  });
+  const desk = app.mount({ children: [] }).$.setupState;
+  try {
+    desk.open(lines);
+    await flush();
+    assert.equal(desk.loadingLibrary, false);
+    desk.common = {material:"AL6061",form:{density:2.7,price_per_kg:20,minutes:6,hourly_rate:100}};
+    desk.fill();
+    Object.assign(desk.current.form,{length_mm:100,width_mm:50,height_mm:10});
+    desk.current.line.weight_kg = 0.1;
+    desk.rows[1].line.weight_kg = 0.2;
+    globalThis.__quotationFixture.failSave = true;
+    await desk.save("next");
+    assert.equal(desk.index,0);
+    assert.equal(desk.current.form.minutes,6);
+    assert.equal(f.page.draft.lines[0].quoted_material,"");
+    globalThis.__quotationFixture.failSave = false;
+    await desk.save("next");
+    assert.equal(desk.index,1);
+    assert.equal(desk.current.line.weight_kg,0.2);
+    assert.equal(f.server.lines[0].unit_price,12.8);
+    assert.equal(f.server.lines[10].engineering_note,"原有编辑");
+    assert.equal(f.server.lines[1].weight_kg,null);
+    desk.copyLast();
+    await desk.save("all");
+    assert.equal(f.server.lines[1].weight_kg,0.2);
+    assert.equal(f.server.lines[2].quoted_material,"");
+    assert.equal(desk.dirty[2],true);
+    assert.equal(desk.completed,2);
+    assert.equal(f.calls.filter(c=>c.url.endsWith("/engineering")).at(-1).data.version_no,2);
+    desk.pending = true;
+    await flush();
+    assert.equal(desk.index, 2);
+    assert.equal(desk.targets.length, 1);
+    desk.current.line.additional_items = [
+      {item_code:"tool",item_name_snapshot:"模具费",is_requested:true,engineering_amount:null},
+    ];
+    desk.current.line.weight_kg = 0.4;
+    desk.copyLast();
+    await desk.save("next");
+    assert.match(f.messages.at(-1), /模具费/);
+    assert.equal(f.server.lines[2].quoted_material, "");
+    globalThis.__quotationFixture.cancel = true;
+    desk.close();
+    await flush();
+    assert.equal(desk.visible, true);
+    assert.equal(desk.current.line.weight_kg, 0.4);
+  } finally {
+    app.unmount();
     f.cleanup();
   }
 });

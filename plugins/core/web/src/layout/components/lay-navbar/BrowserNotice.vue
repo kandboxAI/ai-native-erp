@@ -6,6 +6,8 @@ import { hasPerms } from "@/utils/auth";
 import {
   noticeState as state,
   clearNotices,
+  readAllNotices,
+  showNotices,
   enableNotices,
   openRecentNotice,
   refreshNotices,
@@ -23,7 +25,7 @@ const title = computed(() => {
     : state.permission === "granted"
       ? "已开启"
       : "未开启";
-  return `桌面通知（${status}），${state.items.length} 条业务提醒`;
+  return `桌面通知（${status}），${state.unread} 条未读提醒`;
 });
 function showPanel() {
   emit("visibleChange", true);
@@ -61,31 +63,44 @@ const hints = {
       >
         <IconifyIconOffline :icon="Bell" />
         <span
-          v-if="state.failed || state.items.length"
+          v-if="state.failed || state.unread"
           class="notice-count"
           aria-hidden="true"
         >
-          {{
-            state.failed
-              ? "!"
-              : state.items.length > 99
-                ? "99+"
-                : state.items.length
-          }}
+          {{ state.failed ? "!" : state.unread > 99 ? "99+" : state.unread }}
         </span>
       </button>
     </template>
     <div class="notice-status">
       <div class="notice-heading">
-        <strong>桌面通知</strong>
-        <el-button
-          type="primary"
-          link
-          :disabled="!state.items.length"
-          title="清空当前账号在本浏览器中的提醒，保留工作台待办"
-          @click="clearNotices"
-          >清空</el-button
-        >
+        <strong>消息提醒</strong>
+        <div>
+          <el-button
+            type="primary"
+            link
+            :disabled="!state.unread || state.updating"
+            @click="readAllNotices"
+            >全部已读</el-button
+          >
+          <el-popconfirm
+            title="清空本账号所有已读和未读提醒？所有设备同步清空，工作台待办保留。"
+            confirm-button-text="清空"
+            cancel-button-text="取消"
+            :width="260"
+            @confirm="clearNotices"
+          >
+            <template #reference>
+              <el-button
+                type="danger"
+                link
+                :disabled="
+                  state.updating || (!state.total && state.filter === 'all')
+                "
+                >清空提醒</el-button
+              >
+            </template>
+          </el-popconfirm>
+        </div>
       </div>
       <span>{{ hints[state.permission] }}</span>
       <span v-if="state.feedback">{{ state.feedback }}</span>
@@ -94,6 +109,17 @@ const hints = {
         >读取业务提醒失败，请稍后重试。</el-text
       >
       <span v-if="state.checked">上次同步 {{ state.checked }}</span>
+      <el-radio-group
+        :model-value="state.filter"
+        size="small"
+        @change="(value) => showNotices(value as typeof state.filter)"
+      >
+        <el-radio-button value="all">全部</el-radio-button>
+        <el-radio-button value="unread"
+          >未读 ({{ state.unread }})</el-radio-button
+        >
+        <el-radio-button value="read">已读</el-radio-button>
+      </el-radio-group>
       <div v-if="state.items.length" class="notice-list">
         <button
           type="button"
@@ -101,13 +127,29 @@ const hints = {
           :key="item.id"
           @click="openItem(item)"
         >
-          <strong>{{ item.title }}</strong>
+          <strong :class="{ read: item.status === 'read' }">{{
+            item.title
+          }}</strong>
+          <small
+            >{{ item.status === "read" ? "已读" : "未读" }} ·
+            {{ new Date(item.occurred_at).toLocaleString() }}</small
+          >
           <span>{{ item.body }}</span>
         </button>
       </div>
       <span v-else-if="!state.failed">{{
-        state.checked ? "当前账号暂无业务提醒" : "正在检查业务提醒…"
+        state.checked ? "暂无符合条件的提醒" : "正在检查业务提醒…"
       }}</span>
+      <el-pagination
+        v-if="state.total > 10"
+        size="small"
+        layout="prev, pager, next"
+        :pager-count="5"
+        :page-size="10"
+        :total="state.total"
+        :current-page="state.page"
+        @current-change="(page) => showNotices(state.filter, page)"
+      />
       <div>
         <el-button
           v-if="state.permission === 'default'"
@@ -122,7 +164,7 @@ const hints = {
           >测试通知</el-button
         >
         <el-button :disabled="state.loading" @click="refreshNotices"
-          >立即同步</el-button
+          >刷新</el-button
         >
       </div>
     </div>
@@ -185,6 +227,11 @@ const hints = {
   background: none;
   border: none;
   cursor: pointer;
+}
+.notice-list small,
+.notice-list .read {
+  color: var(--el-text-color-secondary);
+  font-weight: normal;
 }
 .notice-list button:hover {
   text-decoration: underline;

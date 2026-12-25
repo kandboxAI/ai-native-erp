@@ -4,7 +4,7 @@ import json
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
-from .drawing_formats import MAX_DRAWING_BYTES, analysis_kind, content_type, drawing_kind, upload_limit, validate_content
+from .drawing_formats import quotation_kind, quotation_role, MAX_DRAWING_BYTES, analysis_kind, content_type, upload_limit, validate_content
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
@@ -15,9 +15,10 @@ from app.modules.user_profile.public import current_contact, require_same_depart
 from app.framework.db.models import utc_now, uuid7
 from app.framework.db.session import get_session_context
 from app.modules.dictionary.service import service as dictionaries
+from app.modules.dictionary.import_aliases import register_import_aliases
 from app.modules.file.service import service as files, register_file_scene, register_file_access
 from .dictionary_specs import QUOTATION_ADDITIONAL_ITEM_DICT
-from .quotation_models import MesQuotation, MesQuotationLine, MesQuotationCnc, MesQuotationEvent
+from .quotation_models import MesQuotationAdditionalItem, MesQuotation, MesQuotationLine, MesQuotationCnc, MesQuotationEvent
 from .quotation_repository import repository as repo
 from .quotation_alerts import alert_snapshot, publish_quote_alert
 from .quotation_schemas import Weight
@@ -32,10 +33,15 @@ from .cnc.config import settings as cnc_settings
 from .cnc.drafts import analysis_plan
 from .cnc.native_cad import input_kind
 from .cnc.schemas import AnalysisRequest
+from .cnc.rules import MaterialRule
 
 SCENE = "mes_quotation_drawing"
+register_import_aliases(QUOTATION_ADDITIONAL_ITEM_DICT, {
+    "tooling": ("模具价格", "模具价", "开模费", "Tooling Cost"),
+    "fixture": ("工装费", "夹具费"),
+})
 NET_WEIGHT = TypeAdapter(Weight)
-register_file_scene(SCENE, kinds={"document", "other"}, max_bytes=MAX_DRAWING_BYTES, max_count=2, extra_content_types={"application/step": "step"})
+register_file_scene(SCENE, kinds={"document", "other"}, max_bytes=MAX_DRAWING_BYTES, max_count=20, extra_content_types={"application/step": "step"})
 
 
 def require(user, permission):
@@ -48,12 +54,49 @@ def version(quote, value):
         raise AppException("询价已由其他人员修改，请重新加载，保留本地修改后核对", 409)
 
 
+def assign_file_roles(entries):
+    """旧请求按文件名推断用途，优先 PDF；新请求校验主文件和实际类型。"""
+    selected = set()
+    for file, name in entries:
+        if file.kind != quotation_kind(name):
+            raise AppException("附件类型与原件不符", 422)
+        if file.role_key in {"drawing", "model"}:
+            if file.role_key != quotation_role(name) or file.role_key in selected:
+                raise AppException("主文件类型不符或重复", 422)
+            selected.add(file.role_key)
+    for file, name in sorted(entries, key=lambda pair: pair[0].kind != "pdf"):
+        if file.role_key is None:
+            role = quotation_role(name)
+            file.role_key = "extra" if role in selected else role
+            selected.add(file.role_key)
+    if entries and not any(f.role_key in {"drawing", "model"} for f, _ in entries):
+        if any(quotation_role(name) != "extra" for _, name in entries):
+            raise AppException("请指定主图纸或主模型", 422)
+
+
+def calculate_manual_cost(cost):
+    """毛坯体积 mm³ × 密度 g/cm³，折算为 kg；两项未税费用分别取分。"""
+    area = (cost.width_mm * cost.height_mm if cost.shape == "block"
+            else Decimal("3.141592653589793238462643383") * cost.diameter_mm ** 2 / 4)
+    weight = area * cost.length_mm * cost.density / 1000000
+    if weight > 1000000:
+        raise AppException("毛坯重量超出范围，请核对尺寸和密度", 422)
+    material = (weight * cost.price_per_kg).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    processing = (cost.minutes * cost.hourly_rate / 60).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if material + processing > 100000000:
+        raise AppException("工程原价超出范围，请核对核价参数", 422)
+    return dict(blank_kg=str(weight.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)),
+                material=str(material), processing=str(processing), unit_price=str(material + processing))
+
+
 def source_hash(line, bindings, *, legacy=False):
     # 保留摘要中的原重量位置，使此前未填重量的核价链接仍可直接使用。
     weight = str(Decimal(line.weight_kg).normalize()) if legacy and line.weight_kg is not None else None
     values = [line.drawing_no, line.drawing_revision, str(Decimal(line.quantity).normalize()), line.unit_name,
         line.customer_material, line.surface_treatment, weight,
         sorted(str(row.attachment_id) for row in bindings)]
+    if any(getattr(row, "role_key", None) == "extra" for row in bindings):
+        values.append(sorted((str(row.attachment_id), row.role_key) for row in bindings))
     if line.heat_treatment:
         values.append(line.heat_treatment)
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
@@ -190,10 +233,19 @@ class QuotationService:
             if any(tier.unit_price is None for tier in await repo.tiers(session, line.id)):
                 raise AppException(f"{line.drawing_no}：请完成所有数量档的报价", 422)
 
+    async def fee_options(self, session):
+        return (await dictionaries.options_in_session(session, [QUOTATION_ADDITIONAL_ITEM_DICT]))[QUOTATION_ADDITIONAL_ITEM_DICT]
+
     async def ready_editable_lines(self, session, lines):
+        lines = list(lines)
+        fees = await repo.line_additional_items(session, [line.id for line in lines])
+        missing = []
         ready, incomplete = [], []
         for line in lines:
             if not editable_line(line):
+                continue
+            if any(f.is_requested and f.engineering_amount is None for f in fees.get(line.id, [])):
+                missing.append(line.drawing_no)
                 continue
             if line_ready(line, await repo.tiers(session, line.id)):
                 ready.append(line)
@@ -201,6 +253,8 @@ class QuotationService:
                 incomplete.append(line)
         if ready:
             return ready
+        if missing:
+            raise AppException(f"{missing[0]}：请填写附加项目工程报价", 422)
         if incomplete:
             check_engineering(incomplete, require_weight=True)
             await self.check_tier_prices(session, incomplete)
@@ -224,6 +278,10 @@ class QuotationService:
 
     async def apply_customer_prices(self, session, line, user, *, use_final=True):
         rate = effective_rate(line, use_final=use_final)
+        for fee in (await repo.line_additional_items(session, [line.id])).get(line.id, []):
+            if fee.is_requested and not fee.is_fixed_price:
+                fee.amount = customer_price(fee.engineering_amount, rate)
+                fee.updated_at, fee.updated_by = utc_now(), user.user_id
         line.unit_price = customer_price(engineering_base(line), rate)
         line.updated_by, line.updated_at = user.user_id, utc_now()
         for tier in await repo.tiers(session, line.id):
@@ -256,6 +314,51 @@ class QuotationService:
         quote.status_code = derive_header_status(quote, lines)
         return ready
 
+    async def manual_materials(self, identifier, user, body=None, *, convert=True):
+        currency, items = await self._manual_materials(identifier, user, body)
+        # 材料规则只维护人民币参考价。先释放数据库会话，再换算为询价币种。
+        if convert and currency != "CNY" and any(item["price_per_kg"] for item in items):
+            try:
+                reference = await exchange_rates.get(currency, "CNY")
+            except AppException:
+                reference = None
+            if reference:
+                for item in items:
+                    if item["price_per_kg"]:
+                        price = (item["price_per_kg"] / Decimal(reference["rate"])).quantize(
+                            Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        if 0 < price <= 100000000:
+                            item.update(converted_price=price, currency=currency,
+                                        rate=reference["rate"], rate_date=reference["rate_date"])
+        return items[0] if body is not None else items
+
+    async def _manual_materials(self, identifier, user, body=None):
+        permission = "mes:quotation:price"
+        require(user, "mes:quotation:list")
+        require(user, permission)
+        async with get_session_context() as session:
+            quote = await repo.get(session, identifier, user, permission)
+            currency = quote.currency
+            row, config = await cnc_repo.rules(session, user, permission, org_id=quote.org_id,
+                                               lock=body is not None, initialize=body is not None)
+            def option(item):
+                return dict(name=item.name, aliases=item.aliases, density=item.density,
+                            price_per_kg=item.material_price if item.price_unit_code == "kg" else None,
+                            price_unit=item.price_unit_code, condition=item.condition)
+            if body is None:
+                return currency, [option(item) for item in config.materials if item.is_active]
+            if len(config.materials) >= 1000:
+                raise AppException("材料数量已达上限，请联系报价规则管理员", 422)
+            if any(body.name.casefold() in {v.casefold() for v in [item.name, *item.aliases]}
+                   for item in config.materials):
+                raise AppException("材料名称或别名已存在，请重新选择或检查停用规则", 409)
+            item = MaterialRule(id=str(uuid7()), name=body.name, aliases=[body.name],
+                                density=body.density, material_price=body.price_per_kg)
+            cnc_repo.append_rule(session, row, "materials", item, len(config.materials), user)
+            row.version_no += 1
+            await session.commit()
+            return currency, [option(item)]
+
     async def historical_prices(self, user, drawing_no, customer_id=None, page=1, size=20):
         require(user, "mes:quotation:list")
         require(user, "mes:quotation:price")
@@ -275,8 +378,10 @@ class QuotationService:
             return dict(items=items, total=total, page=page, page_size=size)
 
     async def exchange_rate(self, identifier, quote_currency, user):
-        for permission in ("mes:quotation:list", "mes:quotation:price", LIST):
+        for permission in ("mes:quotation:list", "mes:quotation:price"):
             require(user, permission)
+        if quote_currency != "CNY":
+            require(user, LIST)
         async with get_session_context() as session:
             quote = await repo.get(session, identifier, user, "mes:quotation:price")
             base = quote.currency
@@ -329,7 +434,7 @@ class QuotationService:
                    final_approvable=None, progress_by_id=None):
         result = quote.model_dump(mode="json", exclude={
             "flex_form", "deleted_at", "deleted_by", "discount_quantity", "discount_unit_price",
-            "submitted_by", "initial_approved_by",
+            "submitted_by", "initial_approved_by", "manual_exchange_rate",
         })
         if progress_by_id is None:
             progress_by_id = await repo.line_progress(session, [quote.id])
@@ -350,8 +455,15 @@ class QuotationService:
             result["customer_order_count"] = await repo.customer_order_count(session, quote.id, user)
         if not detail:
             return result
+        items = await repo.additional_items(session, quote)
+        requests = {}
+        for item in items:
+            if item.is_requested:
+                requests.setdefault(item.line_id, []).append(dict(item_code=item.item_code,
+                    item_name_snapshot=item.item_name_snapshot, is_requested=True, is_fixed_price=item.is_fixed_price,
+                    engineering_amount=str(item.engineering_amount) if item.engineering_amount is not None else None,
+                    amount=str(item.amount) if item.amount is not None else None))
         if quote.status_code in {"sales_adjustment", "final_review", "quoted", "voided"} or progress["final_review"] or progress["quoted"]:
-            items = await repo.additional_items(session, quote)
             discount = None
             amount = quote.discount_amount
             if amount is not None:
@@ -361,19 +473,22 @@ class QuotationService:
                 result["adjustments"] = dict(discount=discount, additional_items=[
                     dict(item_code=item.item_code, item_name_snapshot=item.item_name_snapshot, amount=f"{item.amount:.2f}",
                          **({"line_id": str(item.line_id)} if item.line_id is not None else {}))
-                    for item in items
+                    for item in items if item.amount is not None
                 ])
             if result.get("can_submit_final_review"):
                 options = await dictionaries.options_in_session(session, [QUOTATION_ADDITIONAL_ITEM_DICT])
                 result["additional_item_options"] = options[QUOTATION_ADDITIONAL_ITEM_DICT]
         result["lines"] = []
         can_price = "mes:quotation:price" in user.permissions and await repo.visible(session, quote.id, user, "mes:quotation:price")
+        if can_price and quote.manual_exchange_rate is not None:
+            result["manual_exchange_rate"] = str(quote.manual_exchange_rate)
         references = await repo.historical_references(session, quote.id, user) if can_price else {}
         routes = await repo.historical_routes(session, quote.id, user) if can_price and (
             progress["pending"] or progress["returned"] or quote.status_code in {"pending", "pricing"}) else {}
         catalogue = await matching_catalog(session, quote.org_id, user, "mes:quotation:price") if routes else []
         for line in await repo.lines(session, quote):
             value = line.model_dump(mode="json", exclude={"flex_form", "deleted_at", "deleted_by"})
+            value["requested_items"] = requests.get(line.id, [])
             if route := routes.get(line.id):
                 try:
                     operations = historical_route_operations(route, line, catalogue)
@@ -389,6 +504,7 @@ class QuotationService:
                     for key, item in reference.items() if key not in {"line_id", "rank"}}
             if not can_price:
                 value.pop("engineering_note", None)
+                value.pop("manual_cost", None)
             value["quantity_tiers"] = [dict(id=str(t.id), quantity=str(t.quantity),
                 unit_price=str(t.unit_price) if t.unit_price is not None else None,
                 engineering_unit_price=str(t.engineering_unit_price) if t.engineering_unit_price is not None else None,
@@ -397,7 +513,7 @@ class QuotationService:
             for binding in await repo.files(session, line.id):
                 # URL remains protected by L1's registered quotation access checker.
                 item = await files.download_url(binding.attachment_id, user)
-                value["files"].append(dict(attachment_id=str(binding.attachment_id), kind=binding.kind, name=item["name"], size=item["file_size"]))
+                value["files"].append(dict(attachment_id=str(binding.attachment_id), kind=binding.kind, role_key=binding.role_key, name=item["name"], size=item["file_size"]))
             value["cnc_records"] = []
             if can_price and LIST in user.permissions:
                 value["cnc_records"] = await self.cnc_records(session, line, user)
@@ -426,14 +542,23 @@ class QuotationService:
     async def customers(self, org_id, user):
         org_id = resolve_write_org_id(user, org_id, "mes:quotation:manage")
         async with get_session_context() as session:
-            return dict(org_id=str(org_id), customers=[dict(id=str(row.id), name=f"{row.customer_no} · {row.customer_name}") for row in await repo.customers(session, org_id, user)])
+            return dict(org_id=str(org_id), additional_item_options=await self.fee_options(session), customers=[dict(id=str(row.id), name=f"{row.customer_no} · {row.customer_name}") for row in await repo.customers(session, org_id, user)])
+
+    async def drawing_content(self, identifier, line_id, attachment_id, user):
+        async with get_session_context() as session:
+            quote = await repo.get(session, identifier, user, "mes:quotation:list")
+            bindings = await repo.line_files(session, quote, line_id)
+            if not any(b.attachment_id == attachment_id and b.kind == "pdf" for b in bindings):
+                raise AppException("未找到可预览的 PDF 图纸", 404)
+            _, content = await files.read_content(session, attachment_id, user=user)
+            return content
 
     async def upload(self, upload, user):
         require(user, "mes:quotation:manage")
         name = Path((upload.filename or "").replace("\\", "/")).name
         content = await upload.read(upload_limit(name) + 1)
         validate_content(name, content)
-        kind = drawing_kind(name)
+        kind = quotation_kind(name)
         ticket = await files.upload_bytes(scene_code=SCENE, file_name=name,
             content_type=content_type(name), content=content, user=user)
         return dict(attachment_id=ticket["id"], name=name, size=len(content), kind=kind)
@@ -443,7 +568,7 @@ class QuotationService:
         check_requirements(body.lines)
         if submit:
             for line in body.lines:
-                if not line.files:
+                if not any(f.kind != "other" for f in line.files):
                     raise AppException(f"{line.drawing_no}：请上传图纸或模型", 422)
         async with get_session_context() as session:
             if identifier:
@@ -463,6 +588,8 @@ class QuotationService:
                 repo.add(session, quote)
                 await session.flush()
             pricing_context_changed = quote.currency != body.currency or quote.customer_id != customer.id
+            if pricing_context_changed:
+                quote.manual_exchange_rate = None
             quote.title, quote.customer_id, quote.customer_name_snapshot = body.title, customer.id, customer.customer_name
             quote.currency, quote.deadline, quote.note = body.currency, body.deadline, body.note
             current = {line.id: line for line in await repo.lines(session, quote)}
@@ -471,6 +598,10 @@ class QuotationService:
                 line.sequence_no = -line.sequence_no
             await session.flush()
             retained = set()
+            existing_fees = await repo.line_additional_items(session, current.keys())
+            names = {o["item_code"]: o["item_name"] for o in await self.fee_options(session)} if any(v.requested_item_codes for v in body.lines) else {}
+            removed = current.keys() - {v.id for v in body.lines}
+            transferable = {(f.attachment_id, f.kind): old for old in removed for f in await repo.files(session, old)}
             for index, value in enumerate(body.lines, 1):
                 line = current.get(value.id) if value.id else None
                 if value.id and line is None:
@@ -483,30 +614,65 @@ class QuotationService:
                 previous_bindings = await repo.files(session, line.id)
                 previous_source = source_hash(line, previous_bindings)
                 old_files = {row.attachment_id for row in previous_bindings}
+                entries = []
                 for item in value.files:
-                    if item.attachment_id not in old_files:
+                    if (item.attachment_id, item.kind) in transferable:
+                        source_id = transferable.pop((item.attachment_id, item.kind))
+                        await files.transfer_bound_reference(session, item.attachment_id, user=user,
+                            org_id=quote.org_id, scene_code=SCENE, business_type_code=SCENE,
+                            source_id=source_id, target_id=line.id)
+                        info = await files.download_url(item.attachment_id, user)
+                        entries.append((item, info["name"]))
+                        continue
+                    if item.attachment_id in old_files:
+                        info = await files.download_url(item.attachment_id, user)
+                        entries.append((item, info["name"]))
+                    else:
                         attachment, data = await files.read_pending_for_ingest(session, item.attachment_id, user=user, org_id=user.org_id, scene_code=SCENE)
                         validate_content(attachment.original_file_name, data)
-                        expected = drawing_kind(attachment.original_file_name)
+                        expected = quotation_kind(attachment.original_file_name)
+                        entries.append((item, attachment.original_file_name))
                         if expected != item.kind or attachment.content_type != content_type(attachment.original_file_name):
                             raise AppException("附件类型不匹配", 422)
                         await files.bind(session, [item.attachment_id], user=user, org_id=quote.org_id,
                             scene_code=SCENE, business_type_code=SCENE, business_id=line.id)
+                assign_file_roles(entries)
                 for key in ("drawing_no", "drawing_revision", "description", "quantity", "unit_name", "customer_material", "heat_treatment", "surface_treatment", "note"):
                     setattr(line, key, getattr(value, key))
                 line.sequence_no, line.updated_by, line.updated_at = index, user.user_id, utc_now()
                 line.adopted_cnc_quote_id = None
                 await repo.replace_files(session, line, value.files, user)
                 if pricing_context_changed or previous_source != source_hash(line, value.files):
+                    line.manual_cost = None
                     line.unit_price = None
                     line.engineering_unit_price = None
                     line.first_review_rate = None
                     line.final_review_rate = None
                 await repo.replace_tiers(session, line, value.quantity_tiers, user,
                     clear_prices=pricing_context_changed or previous_source != source_hash(line, value.files))
+                codes = value.requested_item_codes
+                previous = {f.item_code: f for f in existing_fees.get(line.id, []) if f.is_requested}
+                if codes is None:
+                    codes = list(previous)
+                if len(set(codes)) != len(codes) or set(codes) - names.keys() - previous.keys():
+                    raise AppException(f"{line.drawing_no}：附加项目重复或已停用", 422)
+                for code in codes:
+                    fee = previous.pop(code, None)
+                    if fee is None:
+                        fee = MesQuotationAdditionalItem(org_id=line.org_id, quotation_id=quote.id, line_id=line.id,
+                            item_code=code, item_name_snapshot=names[code], is_requested=True, created_by=user.user_id)
+                        repo.add(session, fee)
+                    if pricing_context_changed or previous_source != source_hash(line, value.files):
+                        fee.amount = fee.engineering_amount = None
+                        fee.is_fixed_price = False
+                    fee.updated_by, fee.updated_at = user.user_id, utc_now()
+                for fee in previous.values():
+                    fee.deleted_by, fee.deleted_at = user.user_id, utc_now()
                 retained.add(line.id)
             for line in current.values():
                 if line.id not in retained:
+                    for fee in existing_fees.get(line.id, []):
+                        fee.deleted_by, fee.deleted_at = user.user_id, utc_now()
                     line.deleted_at, line.deleted_by = utc_now(), user.user_id
             if submit:
                 quote.status_code, quote.return_reason = "pending", ""
@@ -518,9 +684,9 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = alert_snapshot(quote, user, "engineering") if submit else None
-            await session.commit()
             if alert:
-                await publish_quote_alert(user, alert)
+                await publish_quote_alert(session, user, alert)
+            await session.commit()
             return result
 
     async def engineering(self, identifier, body, user, *, submit=False):
@@ -530,16 +696,41 @@ class QuotationService:
             version(quote, body.version_no)
             current_lines = await repo.lines(session, quote)
             check_engineering_open(quote, current_lines)
+            if body.manual_exchange_rate is not None:
+                if quote.currency == "CNY":
+                    raise AppException("人民币询价无需设置汇率", 422)
+                quote.manual_exchange_rate = body.manual_exchange_rate
             lines = {row.id: row for row in current_lines}
             if len({row.id for row in body.lines}) != len(body.lines) or set(lines) != {row.id for row in body.lines}:
                 raise AppException("请提交本询价完整且不重复的工程明细", 422)
             selections = {row.id: row.historical_route_line_id for row in body.lines if row.historical_route_line_id}
             routes = await repo.historical_routes(session, quote.id, user, selections) if selections else {}
             catalogue = await matching_catalog(session, quote.org_id, user, "mes:quotation:price", lock=True) if routes else []
+            fee_map = await repo.line_additional_items(session, lines.keys())
             for value in body.lines:
                 line = lines[value.id]
                 if not editable_line(line):
                     continue
+                if value.fees is not None:
+                    requested = {f.item_code: f for f in fee_map.get(line.id, []) if f.is_requested}
+                    if len(value.fees) != len(requested) or {f.item_code for f in value.fees} != requested.keys():
+                        raise AppException(f"{line.drawing_no}：附加项目与询价不符", 422)
+                    for entry in value.fees:
+                        fee = requested[entry.item_code]
+                        fee.amount = fee.engineering_amount = entry.amount
+                        fee.is_fixed_price = False
+                        fee.updated_by, fee.updated_at = user.user_id, utc_now()
+                if value.manual_cost:
+                    if not value.quoted_material or value.historical_route_line_id:
+                        raise AppException("人工核价需填写采用材料，工序在生产工单中配置", 422)
+                    value.unit_price = Decimal(calculate_manual_cost(value.manual_cost)["unit_price"])
+                    line.manual_cost = value.manual_cost.model_dump(mode="json", exclude_none=True)
+                    line.adopted_cnc_quote_id = None
+                    for entry in value.quantity_tiers:
+                        if entry.unit_price is None:
+                            entry.unit_price = value.unit_price
+                else:
+                    line.manual_cost = None
                 if value.historical_route_line_id:
                     route = routes.get(line.id)
                     if not route or route["quoted_material"].strip().casefold() != value.quoted_material.strip().casefold():
@@ -576,9 +767,9 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = alert_snapshot(quote, user, "review") if submit else None
-            await session.commit()
             if alert:
-                await publish_quote_alert(user, alert)
+                await publish_quote_alert(session, user, alert)
+            await session.commit()
             return result
 
     async def check_quotation_reviewer(self, session, quote, user):
@@ -643,8 +834,8 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = alert_snapshot(quote, user, "sales_adjustment")
+            await publish_quote_alert(session, user, alert)
             await session.commit()
-            await publish_quote_alert(user, alert)
             return result
 
     async def check_final_reviewer(self, session, quote, user):
@@ -706,9 +897,9 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = self.completion_alert(quote, user)
-            await session.commit()
             if alert:
-                await publish_quote_alert(user, alert)
+                await publish_quote_alert(session, user, alert)
+            await session.commit()
             return result
 
     async def delete_draft(self, identifier, version_no, user):
@@ -735,16 +926,24 @@ class QuotationService:
                 revision=await repo.next_revision(session, original), title=original.title,
                 customer_id=original.customer_id, customer_name_snapshot=original.customer_name_snapshot,
                 currency=original.currency, deadline=original.deadline, note=original.note,
+                manual_exchange_rate=original.manual_exchange_rate,
                 owner_user_id=user.user_id, created_by=user.user_id, updated_by=user.user_id)
             repo.add(session, quote)
             await session.flush()
-            for source in await repo.lines(session, original):
+            original_lines = await repo.lines(session, original)
+            original_items = await repo.line_additional_items(session, [row.id for row in original_lines])
+            for source in original_lines:
                 values = source.model_dump(exclude={"id", "quotation_id", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by", "adopted_cnc_quote_id", "lead_days", "status_code", "first_review_rate", "final_review_rate"})
                 if values.get("engineering_unit_price") is not None:
                     values["unit_price"] = values["engineering_unit_price"]
                 line = MesQuotationLine(**values, quotation_id=quote.id, status_code="pending", created_by=user.user_id, updated_by=user.user_id)
                 repo.add(session, line)
                 await session.flush()
+                for fee in original_items.get(source.id, []):
+                    if fee.is_requested:
+                        repo.add(session, MesQuotationAdditionalItem(org_id=line.org_id, quotation_id=quote.id, line_id=line.id,
+                            item_code=fee.item_code, item_name_snapshot=fee.item_name_snapshot, is_requested=True,
+                            engineering_amount=fee.engineering_amount, amount=fee.engineering_amount, created_by=user.user_id))
                 await repo.replace_files(session, line, await repo.files(session, source.id), user)
                 await repo.replace_tiers(session, line, [t.quantity for t in await repo.tiers(session, source.id)], user)
                 old_tiers = {t.quantity: t for t in await repo.tiers(session, source.id)}
@@ -769,22 +968,32 @@ class QuotationService:
             check_status(quote, {"sales_adjustment"})
             if quote.submitted_by != user.user_id:
                 raise AppException("仅原业务发起人可补充报价并提交复审", 403)
+            lines = await repo.lines(session, quote)
+            eligible = {line.id for line in lines if line_status(line) == "sales_adjustment"}
             items = body.additional_items
             line_ids = {item.line_id for item in items}
-            if len(line_ids) != len(items):
+            if len({(i.line_id, i.item_code) for i in items}) != len(items):
                 raise AppException("同一询价货品的增加项目不能重复", 422)
             names = {}
             if items:
-                if line_ids - {line.id for line in await repo.lines(session, quote)}:
+                if line_ids - eligible:
                     raise AppException("增加项目必须属于本版询价的有效货品", 422)
                 options = await dictionaries.options_in_session(session, [QUOTATION_ADDITIONAL_ITEM_DICT])
                 names = {option["item_code"]: option["item_name"] for option in options[QUOTATION_ADDITIONAL_ITEM_DICT]}
                 if any(item.item_code not in names for item in items):
                     raise AppException("询价增加项目不存在或已停用，请刷新后重新选择", 422)
-            await repo.replace_additional_items(session, quote, items, names, user)
+            submitted = {(item.line_id, item.item_code): item for item in items}
+            for fee in await repo.additional_items(session, quote):
+                if not fee.is_requested or fee.line_id not in eligible:
+                    continue
+                value = submitted.get((fee.line_id, fee.item_code))
+                if not value or fee.engineering_amount is None:
+                    raise AppException(f"请保留并完成询价附加项目：{fee.item_name_snapshot}", 422)
+                if not value.is_fixed_price and value.amount != fee.amount:
+                    raise AppException("手动调整附加费用时请选择固定金额", 422)
+            await repo.replace_additional_items(session, quote, items, names, user, eligible)
             quote.discount_quantity = body.discount.quantity if body.discount else None
             quote.discount_unit_price = body.discount.unit_price if body.discount else None
-            lines = await repo.lines(session, quote)
             for line in lines:
                 if line_status(line) == "sales_adjustment":
                     line.status_code = "final_review"
@@ -794,8 +1003,8 @@ class QuotationService:
             await session.flush()
             result = await self.data(session, quote, user)
             alert = alert_snapshot(quote, user, "final_review")
+            await publish_quote_alert(session, user, alert)
             await session.commit()
-            await publish_quote_alert(user, alert)
             return result
 
     async def command(self, identifier, action, body, user):
@@ -818,7 +1027,7 @@ class QuotationService:
                 lines = await repo.lines(session, quote)
                 check_requirements(lines)
                 for line in lines:
-                    if not await repo.files(session, line.id):
+                    if not any(f.kind != "other" for f in await repo.files(session, line.id)):
                         raise AppException(f"{line.drawing_no}：请上传图纸或模型", 422)
                 quote.status_code, quote.return_reason = "pending", ""
                 quote.submitted_by = user.user_id
@@ -913,9 +1122,9 @@ class QuotationService:
             alert = alert_snapshot(quote, user, scene) if scene else None
             if action == "final_approve":
                 alert = self.completion_alert(quote, user)
-            await session.commit()
             if alert:
-                await publish_quote_alert(user, alert)
+                await publish_quote_alert(session, user, alert)
+            await session.commit()
             return result
 
     async def prepare_cnc(self, identifier, line_id, body, user):
@@ -945,6 +1154,17 @@ class QuotationService:
                 if links and matches_source(links[0], line, bindings) and not body.is_retry:
                     await cnc_repo.part(session, links[0].part_id, user, LIST)
                     return dict(part_id=str(links[0].part_id), reused=True)
+                if any(b.role_key is None for b in bindings):
+                    # 历史 PDF 与图片可能属于同一用途，识别时不修改历史记录。
+                    entries = []
+                    for b in bindings:
+                        info = await files.download_url(b.attachment_id, user)
+                        entries.append((b.model_copy(), info["name"]))
+                    assign_file_roles(entries)
+                    bindings = [b for b, _ in entries]
+                bindings = [b for b in bindings if b.role_key != "extra"]
+                if not bindings:
+                    raise AppException("没有可用于 AI 报价的主图纸或主模型", 422)
                 kinds = set()
                 for binding in bindings:
                     if binding.kind == "pdf":
@@ -1018,6 +1238,7 @@ class QuotationService:
         return part, history[0], links[0], source_hash(line, bindings)
 
     def apply_adoption(self, line, part, snapshot, link, digest, unit_price, user):
+        line.manual_cost = None
         line.quoted_material, line.unit_price = part.material, unit_price
         weight = snapshot_net_weight(snapshot)
         if weight is not None:

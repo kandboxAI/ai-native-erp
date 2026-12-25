@@ -14,6 +14,7 @@ from app.framework.db.models import utc_now
 from app.modules.dictionary_item.models import SysDictItem
 
 from .builtin_dicts import BUILTIN_DICTS
+from .import_aliases import item_aliases, supports_import_aliases
 from .models import SysDict
 from .schemas import DictionaryEntryListQuery, DictionaryEntryRow, DictionaryItem
 
@@ -63,6 +64,7 @@ class DictionaryRepository(SqlModelCrudRepository):
     def _parse_entity(self, entity):
         item = DictionaryItem.model_validate(entity)
         item.is_builtin = entity.dict_code in BUILTIN_DICT_CODES
+        item.supports_import_aliases = supports_import_aliases(entity.dict_code)
         return item
 
     async def delete(self, session, item_id: str, current_user: AuthenticatedUser) -> bool:
@@ -145,6 +147,7 @@ class DictionaryEntryRepository:
         ).all()
         items = [
             DictionaryEntryRow(
+                import_aliases=item_aliases(dict_row.dict_code, item.item_code, item.flex_form),
                 id=item.id,
                 dict_id=dict_row.id,
                 dict_code=dict_row.dict_code,
@@ -166,9 +169,10 @@ class DictionaryEntryRepository:
         conditions = [SysDict.dict_code.in_(dict_codes), SysDict.deleted_at.is_(None), SysDictItem.deleted_at.is_(None)]
         if not include_inactive:
             conditions += [SysDict.is_active.is_(True), SysDictItem.is_active.is_(True)]
+        extra = [SysDictItem.flex_form] if any(map(supports_import_aliases, dict_codes)) else []
         rows = (
             await session.exec(
-                select(SysDict.dict_code, SysDictItem.item_code, SysDictItem.item_name, SysDictItem.sort_no, SysDictItem.is_active)
+                select(SysDict.dict_code, SysDictItem.item_code, SysDictItem.item_name, SysDictItem.sort_no, SysDictItem.is_active, *extra)
                 .join(SysDict, SysDictItem.dict_id == SysDict.id)
                 .where(*conditions)
                 .order_by(SysDict.dict_code, SysDictItem.sort_no.nulls_last(), SysDictItem.item_code)
@@ -177,6 +181,8 @@ class DictionaryEntryRepository:
         result: dict[str, list[dict[str, Any]]] = {code: [] for code in dict_codes}
         for row in rows:
             result[row[0]].append({"item_code": row[1], "item_name": row[2], "sort_no": row[3], "is_active": row[4]})
+            if supports_import_aliases(row[0]):
+                result[row[0]][-1]["import_aliases"] = item_aliases(row[0], row[1], row[5])
         return result
 
 

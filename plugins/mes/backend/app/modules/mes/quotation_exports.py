@@ -7,6 +7,8 @@ from io import BytesIO
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter as letter
+import re
 
 from app.framework.datetime_local import to_local_datetime
 
@@ -146,13 +148,70 @@ def fill_totals(sheet, last_detail, item_count, adjustments, currency):
     return total_row
 
 
+FEE_LABELS = {"tooling": "Tooling Cost", "freight": "Freight", "fixture": "Fixture Cost",
+              "inspection": "Inspection Cost", "other": "Other Cost"}
+
+
+def expand_prices(sheet, lines, charges, total_row):
+    labels = {code: fee["item_name_snapshot"] for fees in charges.values() for code, fee in fees.items()}
+    count = 1 + max((len(line.get("quantity_tiers", [])) for line in lines), default=0)
+    extra = len(labels) + 2 * (count - 1)
+    if not extra:
+        return "I"
+    merges = [copy(r) for r in sheet.merged_cells.ranges if r.max_col >= 6]
+    for region in merges:
+        sheet.unmerge_cells(str(region))
+    sheet.insert_cols(6, extra)
+    for region in merges:
+        if region.min_col >= 6:
+            region.min_col += extra
+        region.max_col += extra
+        sheet.merge_cells(str(region))
+    end = letter(9 + extra)
+    amount = letter(8 + extra)
+    sheet.column_dimensions[end].width = sheet.column_dimensions["I"].width
+    first = 6 + len(labels)
+    qty, price = letter(first), letter(first + 1)
+    headers = [FEE_LABELS.get(code, name) for code, name in labels.items()]
+    headers += [title for i in range(1, count + 1) for title in (f"Qty {i}", "Unit Price")]
+    for col, title in enumerate(headers, 6):
+        sheet.column_dimensions[letter(col)].width = 17
+        sheet.cell(12, col)._style = copy(sheet.cell(12, 7 + extra)._style)
+        write_text(sheet, f"{letter(col)}12", title)
+    sheet.column_dimensions[amount].width = 21
+    write_text(sheet, f"{amount}12", "Amount (Qty 1)")
+    for row, line in enumerate(lines, FIRST_DETAIL):
+        fees = charges.get(str(line.get("id")), {})
+        values = [fees.get(code, {}).get("amount") for code in labels]
+        for tier in [line, *line.get("quantity_tiers", [])]:
+            values.extend([tier["quantity"], tier["unit_price"]])
+        styles = [copy(sheet.cell(row, c + extra)._style) for c in (6, 7)]
+        for col in range(6, 8 + extra):
+            cell = sheet.cell(row, col)
+            cell._style = styles[0 if col >= first and (col-first) % 2 == 0 else 1]
+            value = values[col-6] if col-6 < len(values) else None
+            cell.value = Decimal(value) if value is not None else None
+        term = f"+SUM(F{row}:{letter(first-1)}{row})" if labels else ""
+        sheet[f"{amount}{row}"] = f'=IF(COUNT({qty}{row}:{price}{row})=2,ROUND({qty}{row}*{price}{row}{term},2),"")'
+    for row in range(FIRST_DETAIL + len(lines), total_row + 1):
+        cell = sheet[f"{amount}{row}"]
+        if cell.data_type == "f":
+            columns = {"H": amount, "G": price if row == total_row else letter(7 + extra), "F": letter(6 + extra)}
+            cell.value = re.sub(r"([FGH])(?=\d)", lambda match: columns[match[1]], cell.value)
+    sheet.sheet_properties.pageSetUpPr.fitToPage = True
+    sheet.page_setup.fitToWidth = 1
+    sheet.page_setup.fitToHeight = 0
+    sheet.page_setup.orientation = "landscape"
+    return end
+
+
 def workbook(data, *, contact_name="", contact_phone=""):
     book = load_workbook(TEMPLATE, keep_links=False)
     sheet = book.active
     fill_header(sheet, data, contact_name, contact_phone)
 
     lines = data["lines"]
-    detail_count = sum(1 + len(line.get("quantity_tiers", [])) for line in lines)
+    detail_count = len(lines)
     reserved_rows = TEMPLATE_LAST_DETAIL - FIRST_DETAIL + 1
     if detail_count < reserved_rows:
         remove_rows(sheet, FIRST_DETAIL + detail_count, reserved_rows - detail_count)
@@ -163,12 +222,18 @@ def workbook(data, *, contact_name="", contact_phone=""):
     for number, line in enumerate(lines, 1):
         fill_detail(sheet, row, number, line, line)
         row += 1
-        for tier in line.get("quantity_tiers", []):
-            fill_detail(sheet, row, None, line, tier)
-            row += 1
 
-    total_row = fill_totals(sheet, row - 1, len(lines),
-                            data.get("adjustments") or {}, data["currency"])
+    adjustments = dict(data.get("adjustments") or {})
+    charges = defaultdict(dict)
+    for line in lines:
+        for item in line.get("requested_items", []):
+            charges[str(line["id"])][item["item_code"]] = item
+    for item in adjustments.get("additional_items", []):
+        if item.get("line_id"):
+            charges[str(item["line_id"])][item["item_code"]] = item
+    adjustments["additional_items"] = [i for i in adjustments.get("additional_items", []) if not i.get("line_id")]
+    total_row = fill_totals(sheet, row - 1, len(lines), adjustments, data["currency"])
+    end = expand_prices(sheet, lines, charges, total_row)
 
     # 行数改变时，签名和打印区域随合计移动。
     offset = total_row - TEMPLATE_TOTAL_ROW
@@ -178,7 +243,7 @@ def workbook(data, *, contact_name="", contact_phone=""):
             image.anchor.to.row += offset
     if contact_name:
         write_text(sheet, f"E{TEMPLATE_SIGNATURE_ROW + offset}", contact_name)
-    sheet.print_area = f"A1:I{TEMPLATE_LAST_ROW + offset}"
+    sheet.print_area = f"A1:{end}{TEMPLATE_LAST_ROW + offset}"
 
     output = BytesIO()
     book.save(output)

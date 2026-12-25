@@ -29,7 +29,7 @@ const api = load("../src/views/mes/quotations/api.ts", {
   "@/utils/http": {},
   "@/utils/auth": {},
 });
-const { planDrawings: plan, bindDrawing, mergeExcel } = load(
+const { planDrawings: plan, bindDrawing, mergeExcel, mergeGoods, mergeRows, planExcel, previewExcel, setExcelMode } = load(
   "../src/views/mes/quotations/imports.ts",
   { "./api": api, "../drawingFormats": load("../src/views/mes/drawingFormats.ts", {}) },
 );
@@ -144,14 +144,14 @@ test("more than 100 files and 200MB can be queued while the per-file limit is en
   assert.match(oversized[0].error, /100MB/);
 });
 
-test("matched duplicate model files require correction before upload", () => {
+test("matched models can be uploaded together", () => {
   const plan = planDrawings(
     [line("P1")],
     [file("P1.stp"), file("p1.STEP")],
     undefined,
     "existing",
   );
-  assert.ok(plan.every((row) => !row.is_skipped && row.error.includes("重复")));
+  assert.ok(plan.every((row) => !row.is_skipped && !row.error));
 });
 
 test("multiple versions never guess a matching target", () => {
@@ -200,7 +200,7 @@ test("row upload targets the selected item even when filenames differ", () => {
     lines[0],
     "existing",
   );
-  assert.ok(duplicate.every((row) => row.error.includes("重复")));
+  assert.ok(duplicate.every((row) => !row.error));
 });
 
 test("existing mode at the goods limit ignores new drawing numbers", () => {
@@ -284,7 +284,7 @@ test("manual assignment binds the exact revision and recalculates conflicts", ()
   const files = [file("different.step"), file("X1.step")];
   const assignments = new Map([[files[0], 1], [files[1], 1]]);
   const preview = () => planDrawings(lines, files, undefined, "existing", limits, assignments);
-  assert.ok(preview().every(row => row.error.includes("重复")));
+  assert.ok(preview().every(row => !row.error));
   assignments.set(files[1], 0);
   const rows = preview();
   assert.ok(rows.every(row => !row.error && row.method === "手动指定"));
@@ -301,6 +301,173 @@ test("server limits apply per file including single-line replacements", () => {
     lines[0], "existing", { ...limits, pdf: 5, model: 6 });
   assert.equal(rows[0].error, "");
   assert.match(rows[1].error, /6MB/);
-  assert.equal(rows[1].action, "替换现有文件");
+  assert.equal(rows[1].action, "追加附件");
   assert.match(planDrawings(lines, [file("X.pdf", 0)])[0].error, /为空/);
+});
+
+test("merge keeps primary drawing, attachments and fees, rejects conflicts without mutation", () => {
+  const first = line("P01"), next = { ...line("同上1"), quantity: 250,
+    files: [{ kind: "pdf", attachment_id: "pdf" }],
+    additional_items: [{ item_code: "tooling", is_requested: true, amount: null }] };
+  const rows = [first, next];
+  const merged = mergeGoods(rows, mergeRows(rows, []), []).lines;
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].files[0].attachment_id, "pdf");
+  assert.deepEqual([...api.requirements({ lines: merged }).lines[0].quantity_tiers], [250]);
+  assert.deepEqual([...api.requirements({ lines: merged }).lines[0].requested_item_codes], ["tooling"]);
+  assert.equal(first.files.length, 0);
+  next.unit_price = 9;
+  assert.throws(() => mergeGoods(rows, mergeRows(rows, []), []), /核价/);
+  next.unit_price = null;
+  next.quantity = first.quantity;
+  assert.throws(() => mergeGoods(rows, mergeRows(rows, []), []), /重复/);
+});
+
+test("four rows merge all files but only three requested quantities", () => {
+  const rows = ["P.stp", "ref.png", "P.pdf", "P-full.pdf"].map((name,i) => ({
+    ...line(i ? "同上" + i : "P"), quantity: [100, 250, 1000, 1][i],
+    files: [{ name, kind: name.endsWith(".pdf") ? "pdf" : "model", attachment_id: name }]
+  }));
+  const plan = mergeRows(rows, []);
+  plan[3].mode = "files";
+  const { merged } = mergeGoods(rows, plan, []);
+  assert.equal(merged.files.length, 4);
+  assert.equal(merged.quantity_tiers.map(t => t.quantity).join(), "250,1000");
+  assert.equal(merged.files.find(f => f.role_key === "drawing").name, "P.pdf");
+  assert.equal(merged.files.find(f => f.role_key === "model").name, "P.stp");
+  assert.equal(merged.files.filter(f => f.role_key === "extra").length, 2);
+  assert.ok(planDrawings([merged], Array.from({length:17}, (_,i) => file(i+".pdf")), merged)
+    .every(r => r.error.includes("20")));
+});
+
+test("tooling adds one fee and appends its note without adding a quantity", () => {
+  const options = [{item_code:"tooling", item_name:"模具费"}, {item_code:"inspection", item_name:"检测费"}];
+  const rows = [100, 250, 1000, 1].map((quantity,i) => ({
+    ...line(i ? "同上" + i : "04 005336 102 008"), quantity, note: i === 3 ? "模具价格" : "砂型铸造",
+    files: [{ kind:"pdf", name:i + ".pdf", attachment_id:String(i) }]
+  }));
+  const plan = mergeRows(rows, options);
+  assert.equal(plan.map(r => r.mode).join(), "primary,tier,tier,fee");
+  assert.equal(plan[3].code, "tooling");
+  const { merged, lines } = mergeGoods(rows, plan, options);
+  const payload = api.requirements({ lines }).lines[0];
+  assert.equal(merged.note, "砂型铸造；模具价格");
+  assert.equal(payload.quantity, 100);
+  assert.equal(payload.quantity_tiers.join(), "250,1000");
+  assert.equal(payload.requested_item_codes.join(), "tooling");
+  assert.equal(payload.files.length, 4);
+  assert.equal(rows[3].note, "模具价格");
+  plan[3].code = "inspection";
+  assert.equal(mergeGoods(rows, plan, options).merged.additional_items[0].item_code, "inspection");
+  plan[3].mode = "tier";
+  assert.throws(() => mergeGoods(rows, plan, options), /备注/);
+  assert.throws(() => mergeGoods(rows, mergeRows(rows, []), []), /选择已启用/);
+});
+
+const fees = [{ item_code: "tooling", item_name: "模具费" }, { item_code: "inspection", item_name: "检测费" }];
+const deckel = () => ["100", "250", "1000", "1"].map((quantity, i) => ({
+  row_no: i+2, drawing_no: "04 005336 102 008", description: "Deckel",
+  quantity, customer_material: "EN AC-42100", surface_treatment: "硬质阳极氧化",
+  heat_treatment: "", note: i === 3 ? "模具价格" : "砂型铸造",
+}));
+
+test("可配置别名完整匹配，清空后不恢复默认别名，冲突时留给用户选择", () => {
+  const options = [{...fees[0], import_aliases:["一次性开模费用", "Tool Fee"]}];
+  const items = deckel();
+  const last = () => planExcel(items, options).at(-1);
+  assert.equal(last().mode, "tier");
+  items[3].note = "  TOOL FEE ";
+  assert.equal(last().code, "tooling");
+  items[3].note = "含一次性开模费用";
+  assert.equal(last().mode, "tier");
+  items[3].note = "一次性开模费用";
+  const rows = planExcel(items, options);
+  assert.equal(rows[3].mode, "fee");
+  setExcelMode(rows, rows[3], "tier", options);
+  assert.equal(rows[3].mode, "tier");
+  options.push({...fees[1], import_aliases:["一次性开模费用"]});
+  assert.equal(last().code, "");
+  options[0].import_aliases = [];
+  items[3].note = "模具价格";
+  assert.equal(last().mode, "tier");
+  assert.equal(planExcel(items, [options[1]]).at(-1).mode, "tier");
+});
+
+test("customer seven-column drawing matches manual merge and saves three quantities plus tooling", () => {
+  const rows = planExcel(deckel(), fees);
+  assert.equal(rows.map(r => r.mode).join(), "primary,tier,tier,fee");
+  const draft = [line()];
+  const result = previewExcel(draft, rows, fees);
+  assert.equal(result.added, 1);
+  assert.equal(result.lines.length, 1);
+  assert.equal(draft[0].drawing_no, "");
+  const item = api.requirements(result).lines[0];
+  assert.equal(item.quantity, 100);
+  assert.equal(item.quantity_tiers.join(), "250,1000");
+  assert.equal(item.requested_item_codes.join(), "tooling");
+  assert.equal(item.note, "砂型铸造；模具价格");
+  const lines = rows.map(r => r.line);
+  const manual = mergeGoods(lines, mergeRows(lines, fees), fees);
+  assert.deepEqual(api.requirements(manual).lines, api.requirements(result).lines);
+});
+
+test("per-row choices update just the selected drawing before applying", () => {
+  const items = deckel();
+  items.push({ ...items[0], row_no: 6, drawing_no: "B" });
+  const rows = planExcel(items, fees);
+  setExcelMode(rows, rows[1], "primary", fees);
+  setExcelMode(rows, rows[2], "skip", fees);
+  rows[3].code = "inspection";
+  assert.equal(rows.map(r => r.mode).join(), "tier,primary,skip,fee,primary");
+  const [a,b] = previewExcel([], rows, fees).imported;
+  assert.equal(a.quantity, 250);
+  assert.equal(a.quantity_tiers.map(t => t.quantity).join(), "100");
+  assert.equal(a.additional_items[0].item_code, "inspection");
+  assert.equal(b.drawing_no, "B");
+  assert.equal(items[3].note, "模具价格");
+  setExcelMode(rows, rows[0], "fee", fees);
+  assert.throws(() => previewExcel([], rows, fees), /选择已启用/);
+  rows[0].code = "tooling";
+  assert.equal(previewExcel([], rows, fees).imported[0].additional_items.length, 2);
+});
+
+test("mixed templates deduplicate fees and reject conflicting or excessive tiers", () => {
+  const items = deckel();
+  items[0].quantity_tiers = ["500"];
+  items[0].requested_item_codes = ["tooling"];
+  const preview = () => previewExcel([], planExcel(items, fees), fees);
+  const [line] = preview().imported;
+  assert.equal(line.additional_items.length, 1);
+  assert.equal(line.quantity_tiers.map(t => t.quantity).join(), "500,250,1000");
+  items[0].quantity_tiers = ["250"];
+  assert.throws(preview, /重复/);
+  items[0].quantity_tiers = ["500","700","800"];
+  assert.throws(preview, /五档/);
+  items[0].quantity_tiers = [];
+  for (const field of ["customer_material","surface_treatment","heat_treatment","note"]) {
+    items[1][field] = "不同";
+    if (field === "heat_treatment") items[0][field] = "淬火";
+    assert.throws(preview, /第 2、3、4、5 行.*不一致/);
+    items[1][field] = items[0][field];
+  }
+  assert.throws(() => previewExcel([], planExcel(items, []), []), /选择已启用/);
+});
+
+test("fee remarks preserve instructions once, respect skipped rows and never truncate", () => {
+  const items = deckel();
+  items.push({ ...items[3], row_no: 6 }, { ...items[3], row_no: 7, note: "检测费" });
+  items[3].note = items[4].note = "模具价格，寿命要求10万次";
+  const rows = planExcel(items, fees);
+  for (const row of rows.slice(3, 5)) {
+    setExcelMode(rows, row, "fee", fees);
+    row.code = "tooling";
+  }
+  const preview = () => previewExcel([], rows, fees).imported[0].note;
+  assert.equal(preview(), "砂型铸造；模具价格，寿命要求10万次；检测费");
+  setExcelMode(rows, rows[5], "skip", fees);
+  assert.equal(preview(), "砂型铸造；模具价格，寿命要求10万次");
+  for (const row of rows.slice(0, 3)) row.line.note = "";
+  assert.equal(preview(), "模具价格，寿命要求10万次");
+  rows[0].line.note = "甲".repeat(1000);
+  assert.throws(preview, /客户备注超过 1000/);
 });

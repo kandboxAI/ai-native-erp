@@ -29,7 +29,7 @@ export function fillHistoricalPrices(quote: Quote) {
 
 export function canReuseHistoricalRoute(line: QuoteLine) {
   const source = line.historical_route;
-  return !!source && (!line.quoted_material.trim() ||
+  return !line.manual_cost && !!source && (!line.quoted_material.trim() ||
     line.quoted_material.trim().toLowerCase() === source.quoted_material.trim().toLowerCase());
 }
 

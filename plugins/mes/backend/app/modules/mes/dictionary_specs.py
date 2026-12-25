@@ -8,7 +8,7 @@ DICTIONARIES = [{'dict_code': 'mes_quotation_status', 'dict_name': '销售询价
             ('review', '待初审'), ('sales_adjustment', '待业务补充报价'), ('final_review', '待复审'),
             ('quoted', '审核通过'), ('voided', '已作废')]},
  {'dict_code': QUOTATION_ADDITIONAL_ITEM_DICT, 'dict_name': '询价增加项目', 'scope': 'tenant',
-  'items': [('freight', '运费')]},
+  'items': [('freight', '运费'), ('tooling', '模具费'), ('fixture', '工装夹具费'), ('inspection', '检测费'), ('other', '其他费用')]},
  {'dict_code': 'mes_quotation_line_status', 'dict_name': '询价货品报价进度', 'scope': 'global',
   'items': [('pending', '待报价'), ('review', '待初审'), ('sales_adjustment', '待业务补充报价'), ('final_review', '待复审'),
             ('quoted', '已通过'), ('returned', '已退回')]},

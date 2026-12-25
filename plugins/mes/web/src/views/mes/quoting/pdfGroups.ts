@@ -17,6 +17,51 @@ export type PdfRow = {
 };
 
 const key = (text: string) => text.trim().toLowerCase();
+
+export function drawingTitle(text = "") {
+  const lines = text.split(/\n/).map((line) => line.trim());
+  for (const line of lines) {
+    if (/\.(slddrw|sldprt)$/i.test(line)) return line.replace(/\.[^.]+$/, "").slice(0, 180);
+  }
+  for (const line of [...lines].reverse()) {
+    if (/^(?=[\w.+-]*\d{3})[\w.+-]{5,150}$/.test(line) && /[A-Za-z_-]/.test(line))
+      return line;
+  }
+  for (const line of lines) {
+    const match =
+      /^(?:图号|零件号|drawing\s*(?:no\.?|number)|part\s*no\.?)\s*[:：]?\s*([\w.-]+)$/i.exec(
+        line,
+      );
+    if (match) return match[1].slice(0, 180);
+  }
+  return "";
+}
+
+export function pageDrawingTitle(page: { title?: string; text?: string }) {
+  return (page.title || drawingTitle(page.text || "")).trim();
+}
+
+function trailingSerial(text: string) {
+  return /(?:^|[^\d])(\d{3})$/.exec(text.trim())?.[1] || "";
+}
+
+export function matchedPageIndex(
+  partName: string,
+  pages: Array<{ title?: string; text?: string }>,
+) {
+  const name = partName.trim();
+  if (!name || !pages.length) return 0;
+  const exact = pages.findIndex(
+    (page) => key(pageDrawingTitle(page)) === key(name),
+  );
+  if (exact >= 0) return exact;
+  const serial = trailingSerial(name);
+  if (!serial) return 0;
+  const fallback = pages.findIndex(
+    (page) => trailingSerial(pageDrawingTitle(page)) === serial,
+  );
+  return fallback >= 0 ? fallback : 0;
+}
 export function companionStep(file: File, models: File[]) {
   if (!isNativePart(file.name)) return undefined;
   const stem = key(file.name.replace(/\.[^.]+$/, ""));

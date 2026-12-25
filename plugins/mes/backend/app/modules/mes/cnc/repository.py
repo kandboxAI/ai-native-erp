@@ -170,7 +170,7 @@ class CncRepository:
         session.add(part)
         return saved_ids
 
-    async def rules(self, session, user, permission=LIST, *, lock=False, org_id=None):
+    async def rules(self, session, user, permission=LIST, *, lock=False, org_id=None, initialize=True):
         org_id = org_id or user.org_id
         if org_id is None:
             raise AppException("请先关联当前组织", 403)
@@ -193,6 +193,8 @@ class CncRepository:
             ).first()
             if existing:
                 raise AppException("无权访问当前组织的报价规则", 403)
+            if not initialize:
+                return None, RuleConfig()
             row = CncRuleSet(org_id=org_id, created_by=user.user_id, updated_by=user.user_id)
             session.add(row)
             await session.flush()

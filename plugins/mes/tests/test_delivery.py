@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from openpyxl import load_workbook
 from sqlalchemy import Column, JSON, MetaData, Table, Uuid, create_engine, event, select
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ExcludeConstraint, JSONB
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
@@ -24,6 +24,8 @@ from app.modules.mes import delivery_service as module
 from app.modules.mes import delivery_repository as delivery_queries
 from app.modules.mes import shipment_document_service as documents
 from app.modules.mes.api import router
+from app.modules.mes.archive_models import MesCustomer, MesCustomerAssignment
+from app.modules.mes.archive_repository import CUSTOMER_LIST_PERMISSION
 from app.modules.mes.delivery_models import MesShipment, MesShipmentLine, MesReconciliation, MesReconciliationLine, MesShipmentDocumentRevision, MesShipmentInvoice
 from app.modules.mes.delivery_repository import ShipmentDocumentSource, delivery_repository as repo
 from app.modules.mes.delivery_schemas import DeliveryCommand, DeliveryQuery, ShipmentBody, ShipmentUpdate, ReconciliationBody
@@ -54,8 +56,12 @@ def data(monkeypatch):
         Table(name, metadata, Column("id", Uuid, primary_key=True))
     Table("mes_work_order", metadata, Column("id", Uuid, primary_key=True),
         Column("org_id", Uuid, nullable=False), Column("source_sales_order_line_id", Uuid))
-    for model in (MesShipment, MesShipmentLine, MesReconciliation, MesReconciliationLine, MesShipmentDocumentRevision, MesShipmentInvoice):
+    for model in (MesShipment, MesShipmentLine, MesReconciliation, MesReconciliationLine, MesShipmentDocumentRevision,
+                  MesShipmentInvoice, MesCustomer, MesCustomerAssignment):
         table = model.__table__.to_metadata(metadata)
+        for constraint in table.constraints:
+            if isinstance(constraint, ExcludeConstraint):
+                constraint.ddl_if(dialect="postgresql")
         for column in table.columns:
             column.server_default = None
             if isinstance(column.type, JSONB): column.type = JSON()
@@ -616,6 +622,48 @@ def test_draft_edit_and_scoped_detail_list(data, monkeypatch):
         user.user_id = uuid4()
         assert (await service.documents("shipments", DeliveryQuery(), user))["total"] == 0
         with pytest.raises(AppException, match="无权"): await service.detail("shipments", draft["id"], user)
+    asyncio.run(run())
+
+
+def test_shipment_scope_matches_assigned_customer_by_unambiguous_org_and_number(data):
+    user, order, _, _, _, engine, metadata = data
+    other_org = uuid4()
+    with engine.begin() as connection:
+        connection.execute(metadata.tables["sys_org"].insert().values(id=other_org))
+    sales = user.model_copy(update={
+        "permissions": [*user.permissions, CUSTOMER_LIST_PERMISSION],
+        "permission_scopes": {**user.permission_scopes, CUSTOMER_LIST_PERMISSION: "self"},
+    })
+    with Session(engine) as session:
+        own = MesCustomer(org_id=user.org_id, customer_no="C1", customer_name="已改名客户", is_active=False)
+        other = MesCustomer(org_id=other_org, customer_no="C2", customer_name="其他组织同编号")
+        reused = MesCustomer(org_id=user.org_id, customer_no="C3", customer_name="复用编号客户")
+        session.add_all([own, other, reused, MesCustomer(org_id=user.org_id, customer_no="C3",
+            customer_name="旧档案", deleted_at=module.utc_now())])
+        session.flush()
+        for customer in (own, other, reused):
+            session.add(MesCustomerAssignment(org_id=customer.org_id, customer_id=customer.id,
+                sales_user_id=sales.user_id, valid_from=module.utc_now()))
+        session.commit()
+
+    async def run():
+        shipments = []
+        for index, customer_no in enumerate(("C1", "C2", "C3", "UNKNOWN"), start=1):
+            body = ship_body(order, shipment_no=f"SHIP-{index}", customer_no_snapshot=customer_no,
+                idempotency_key=f"test-shipment-{index}")
+            shipments.append((body, await service.save_shipment(body, user)))
+        own = shipments[0][1]
+        result = await service.documents("shipments", DeliveryQuery(page_size=1), sales)
+        assert result["total"] == 1 and [row["id"] for row in result["items"]] == [own["id"]]
+        assert (await service.documents("shipments", DeliveryQuery(customer="C2"), sales))["total"] == 0
+        assert (await service.detail("shipments", own["id"], sales))["customer_name_snapshot"] == "客户甲"
+        for body, shipment in shipments[1:]:
+            with pytest.raises(AppException, match="无权访问"):
+                await service.detail("shipments", shipment["id"], sales)
+            with pytest.raises(AppException, match="无权访问"):
+                await service.save_shipment(body, sales)
+        assert (await service.documents("shipments", DeliveryQuery(), user))["total"] == 4
+
     asyncio.run(run())
 
 

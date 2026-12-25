@@ -14,6 +14,7 @@ export type PageResult<T> = {
 };
 
 export type DictionaryTypeRow = {
+  supports_import_aliases?: boolean;
   id: string;
   dict_code: string;
   dict_name: string;
@@ -29,6 +30,7 @@ export type DictionaryTypeRow = {
 
 /** 字典项平铺行（/api/dictionary/entry/list） */
 export type SystemDictionaryRow = {
+  import_aliases?: string[] | null;
   id: string;
   dict_id: string;
   dict_code: string;
@@ -75,6 +77,7 @@ export type DictionaryUpdatePayload = Partial<
 >;
 
 export type DictionaryItemPayload = {
+  import_aliases?: string[];
   dict_id: string;
   item_code: string;
   item_name: string;

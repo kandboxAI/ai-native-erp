@@ -233,6 +233,8 @@ class DeliveryService:
             if document_id is None:
                 existing = await repo.by_key(session, MesShipment, user.user_id, body.idempotency_key)
                 if existing:
+                    if await repo.document(session, MesShipment, existing.id, user, "mes:shipment:manage") is None:
+                        raise AppException("出货单不存在或无权访问", 404)
                     if existing.request_hash != request_hash(body): raise AppException("幂等键已用于不同内容", 409)
                     return await self.document_detail(session, "shipments", existing)
             customer_id = getattr(body, "customer_id", None)

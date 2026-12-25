@@ -6,16 +6,20 @@ import { ElMessageBox } from "element-plus";
 import {
   getMesDrawings,
   getMesDrawingHistory,
+  getMesDrawingPreview,
+  mesDrawingPreviewPageUrl,
   saveMesDrawings,
   type MesDrawings,
+  type MesDrawingPreviewPage,
   type MesDrawingRevision,
 } from "@plugins/mes/web/src/api/mes";
+import DrawingView from "../quoting/components/DrawingView.vue";
 import { hasPerms } from "@/utils/auth";
 import { actionMessage, message } from "@/utils/message";
 import { getHttpErrorMessage } from "@/utils/http";
 import { formatMesDate } from "../shared";
 import {
-  drawingKind,
+  drawingKind as originalKind,
   useProductionDrawingLimits,
   selectProductDrawings,
   uploadProductDrawings,
@@ -31,6 +35,9 @@ type Drawing = Omit<ProductDrawing, "kind"> & {
   url?: string;
 };
 type Kind = "pdf" | "model";
+const drawingKind = (name: string): Kind | undefined =>
+  /\.(docx|xlsx)$/i.test(name) ? "model" : originalKind(name);
+const replacingId = ref<string>();
 const kinds: Kind[] = ["pdf", "model"];
 const data = ref<MesDrawings>();
 const entries = ref<Drawing[]>([]);
@@ -48,8 +55,15 @@ const historyPage = ref(1),
   historyTotal = ref(0),
   historyLoading = ref(false),
   historyError = ref("");
+const previewFile = ref<{ id: string; name: string }>(),
+  previewPages = ref<MesDrawingPreviewPage[]>([]),
+  previewPageIndex = ref(0),
+  previewLoading = ref(false),
+  previewError = ref("");
 let request = 0,
-  historyRequest = 0;
+  historyRequest = 0,
+  previewRequest = 0;
+const previewPage = computed(() => previewPages.value[previewPageIndex.value]);
 const canEdit = computed(
   () => !!data.value?.editable && hasPerms("mes:work_order:manage"),
 );
@@ -102,6 +116,7 @@ async function load() {
   historyLoading.value = false;
   historyError.value = "";
   changeNote.value = "";
+  closePreview();
   const id = props.orderId;
   try {
     const result = await getMesDrawings(id);
@@ -145,7 +160,43 @@ async function refresh() {
   }
   await load();
 }
-function pick(kind: Kind) {
+function isPdf(file: { name?: string; file_name?: string; kind?: string }) {
+  return (
+    file.kind === "pdf" ||
+    drawingKind(file.name || file.file_name || "") === "pdf"
+  );
+}
+function closePreview() {
+  ++previewRequest;
+  previewFile.value = undefined;
+  previewPages.value = [];
+  previewPageIndex.value = 0;
+  previewLoading.value = false;
+  previewError.value = "";
+}
+async function openPreview(file: { id?: string; name?: string; file_name?: string; kind?: string }) {
+  const attachmentId = file.id;
+  if (!attachmentId || !isPdf(file)) return;
+  const current = ++previewRequest;
+  previewFile.value = { id: attachmentId, name: file.name || file.file_name || "PDF 图纸" };
+  previewPages.value = [];
+  previewPageIndex.value = 0;
+  previewLoading.value = true;
+  previewError.value = "";
+  try {
+    const result = await getMesDrawingPreview(props.orderId, attachmentId);
+    if (current !== previewRequest) return;
+    previewPages.value = result.data.pages;
+    if (!previewPages.value.length) previewError.value = "图纸没有可预览的页面";
+  } catch (cause: any) {
+    if (current === previewRequest)
+      previewError.value = getHttpErrorMessage(cause, "图纸预览失败");
+  } finally {
+    if (current === previewRequest) previewLoading.value = false;
+  }
+}
+function pick(kind: Kind, id?: string) {
+  replacingId.value = id;
   if (!canEdit.value || saving.value) return;
   selectedKind.value = kind;
   fileInput.value?.click();
@@ -160,15 +211,17 @@ async function selectFiles(event: Event) {
     const selected = selectProductDrawings(
       files,
       kind,
-      entries.value.filter((row) => row.kind && row.kind !== kind).length,
+      0,
       limits.value,
     );
-    // Each upload replaces only its own slot. Do not implicitly retry another failed update.
+    const originals = (data.value?.items || []).map(row => ({
+      id: row.id, name: row.file_name, size: row.file_size, url: row.url, kind: drawingKind(row.file_name),
+    }));
+    const index = originals.findIndex(row => row.id === replacingId.value);
+    if (index < 0 && originals.length >= 20) throw Error("每项货品最多 20 份附件");
     cleanup();
-    entries.value = [
-      ...originalGroup(kind === "pdf" ? "model" : "pdf"),
-      ...selected,
-    ];
+    entries.value = index < 0 ? [...originals, ...selected]
+      : originals.map((row, i) => i === index ? selected[0] : row);
     changeNote.value = `上传更新${kind === "pdf" ? "二维图纸" : "模型或其他原件"}：${selected[0].name}`;
     saveFailed.value = false;
     await save();
@@ -188,10 +241,6 @@ function undo(kind: Kind) {
 }
 async function save() {
   if (saving.value || !canEdit.value || !data.value) return;
-  if (kinds.some((kind) => group(kind).length > 1)) {
-    actionMessage("请为当前货品选定一份 PDF 和一份其他原件。原有多余文件会保留到历史版本。", "warning");
-    return;
-  }
   if (!dirty.value) {
     message("文件和图纸版次没有变化，无需保存新版本", { type: "warning" });
     return;
@@ -267,6 +316,7 @@ watch(() => props.orderVersion, (version, previous) => {
 onBeforeUnmount(() => {
   ++request;
   ++historyRequest;
+  ++previewRequest;
   cleanup();
 });
 </script>
@@ -320,7 +370,7 @@ onBeforeUnmount(() => {
               size="default"
               :disabled="saving || !limits"
               @click="pick(kind)"
-              >{{ group(kind).length ? "上传更新" : "上传文件" }}</el-button
+              >{{ group(kind).length ? "追加文件" : "上传文件" }}</el-button
             >
           </div>
           <p v-if="!group(kind).length" class="muted">尚未上传</p>
@@ -329,14 +379,30 @@ onBeforeUnmount(() => {
             :key="file.id || file.name"
             class="file-row"
           >
+            <el-button
+              v-if="file.id && isPdf(file)"
+              link
+              type="primary"
+              @click="openPreview(file)"
+              >{{ file.name }}</el-button
+            >
             <a
-              v-if="file.url"
+              v-else-if="file.url"
               :href="file.url"
               target="_blank"
               rel="noopener noreferrer"
               >{{ file.name }}</a
             >
             <span v-else>{{ file.name }}</span>
+            <a
+              v-if="file.url"
+              :href="file.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              >下载</a
+            >
+            <el-button v-if="canEdit && file.id && !file.raw && originalKind(file.name)"
+              link type="primary" :disabled="saving || !limits" @click="pick(kind, file.id)">替换</el-button>
             <el-tag size="small" :type="file.raw ? 'warning' : 'info'">{{
               state(file)
             }}</el-tag>
@@ -360,7 +426,7 @@ onBeforeUnmount(() => {
       />
       <template v-if="canEdit">
         <p class="muted">
-          每类最多一份，{{ limitLabel }}。<el-button v-if="limitFailed" link type="primary" @click.stop="reloadLimits">重新加载</el-button>选中文件即上传并更新，另一类文件保持不变；PDF可预览，模型下载后查看。
+          合计最多 20 份，{{ limitLabel }}。<el-button v-if="limitFailed" link type="primary" @click.stop="reloadLimits">重新加载</el-button>选中文件即上传，替换仅更新指定文件；PDF 在本页预览，模型下载后查看。
         </p>
         <div v-if="saveFailed && dirty" class="retry-bar">
           <el-button
@@ -406,15 +472,24 @@ onBeforeUnmount(() => {
                 >
               </div>
               <p class="change-note">{{ row.change_note }}</p>
-              <a
-                v-for="file in row.items"
-                :key="file.id"
-                class="history-file"
-                :href="file.url"
-                target="_blank"
-                rel="noopener noreferrer"
-                >{{ file.file_name }}</a
-              >
+              <template v-for="file in row.items" :key="file.id">
+                <el-button
+                  v-if="isPdf(file)"
+                  class="history-file"
+                  link
+                  type="primary"
+                  @click="openPreview(file)"
+                  >{{ file.file_name }}</el-button
+                >
+                <a
+                  v-else
+                  class="history-file"
+                  :href="file.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >{{ file.file_name }}</a
+                >
+              </template>
             </article>
             <ListPagination
               v-if="historyTotal > 5"
@@ -428,6 +503,45 @@ onBeforeUnmount(() => {
           </div>
         </el-collapse-item>
       </el-collapse>
+      <section v-if="previewFile" class="preview-panel" v-loading="previewLoading">
+        <div class="heading">
+          <strong>{{ previewFile.name }}</strong>
+          <div class="preview-actions">
+            <el-select
+              v-if="previewPages.length > 1"
+              v-model="previewPageIndex"
+              size="small"
+              style="width: 130px"
+            >
+              <el-option
+                v-for="(page, index) in previewPages"
+                :key="page.number"
+                :value="index"
+                :label="'第 ' + page.number + ' 页'"
+              />
+            </el-select>
+            <el-button link type="primary" @click="closePreview">关闭预览</el-button>
+          </div>
+        </div>
+        <el-alert
+          v-if="previewError"
+          :title="previewError"
+          type="error"
+          :closable="false"
+        />
+        <DrawingView
+          v-else-if="previewPage"
+          :key="previewFile.id + ':' + previewPage.number"
+          :image-url="
+            mesDrawingPreviewPageUrl(
+              orderId,
+              previewFile.id,
+              previewPage.number,
+            )
+          "
+          :page="previewPage"
+        />
+      </section>
     </template>
   </section>
 </template>
@@ -514,6 +628,17 @@ a {
 .history-file {
   display: inline-block;
   margin: 0 16px 8px 0;
+}
+
+.preview-panel {
+  margin-top: 16px;
+}
+
+.preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
 }
 
 @media (width <= 760px) {

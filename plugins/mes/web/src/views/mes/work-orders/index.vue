@@ -19,6 +19,7 @@ import {
   type MesOperationProgress,
 } from "@plugins/mes/web/src/api/mes";
 import { hasPerms, getToken } from "@/utils/auth";
+import { getHttpErrorMessage } from "@/utils/http";
 import { message } from "@/utils/message";
 import {
   formatMesDate,
@@ -236,6 +237,20 @@ function newProject() {
   copyProducts.value = [];
   projectVisible.value = true;
 }
+function isConflict(cause: any) {
+  return cause?.response?.status === 409;
+}
+function canPlaceProduct(row?: Record<string, any>) {
+  return !!row && row.status_code === "draft" && (row.operation_count || 0) > 0;
+}
+function placeConflictMessage(stillPlaceable: boolean) {
+  message(
+    stillPlaceable
+      ? "工单已被其他人更新，页面已刷新。请核对后再次点击下单。"
+      : "工单已被其他人更新，页面已刷新。当前已不能下单，请核对状态。",
+    { type: "warning", duration: 5000 },
+  );
+}
 async function projectCommand(
   action: "edit" | "copy" | "place",
   row: Record<string, any>,
@@ -280,8 +295,14 @@ async function projectCommand(
     projectPurpose.value = action;
     projectVisible.value = true;
   } catch (cause: any) {
-    if (!["cancel", "close"].includes(cause))
-      message(cause?.message || "工单操作失败", { type: "warning" });
+    if (["cancel", "close"].includes(cause)) return;
+    if (action === "place" && isConflict(cause)) {
+      await load();
+      const latest = projects.value.find((item) => item.id === row.id);
+      placeConflictMessage(!!latest && canPlaceMesProject(latest));
+      return;
+    }
+    message(getHttpErrorMessage(cause, "工单操作失败"), { type: "warning" });
   } finally {
     busyId.value = "";
   }
@@ -361,8 +382,17 @@ async function handleCommand(action: string, row: Record<string, any>) {
     message("工单操作已完成", { type: "success" });
     await load();
   } catch (cause: any) {
-    if (!["cancel", "close"].includes(cause))
-      message(cause?.message || "操作失败，请刷新后重试", { type: "warning" });
+    if (["cancel", "close"].includes(cause)) return;
+    if (["place", "publish"].includes(action) && isConflict(cause)) {
+      await load();
+      placeConflictMessage(
+        canPlaceProduct(rows.value.find((item) => item.id === row.id)),
+      );
+      return;
+    }
+    message(getHttpErrorMessage(cause, "操作失败，请刷新后重试"), {
+      type: "warning",
+    });
   } finally {
     busyId.value = "";
   }

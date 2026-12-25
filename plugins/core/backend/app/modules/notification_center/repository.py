@@ -404,9 +404,12 @@ class NotificationCenterRepository:
         return conditions
 
     async def list_mine(
-        self, session: AsyncSession, user_id: UUID, *, status_code: str, scene_key: str | None, page: int, page_size: int
+        self, session: AsyncSession, user_id: UUID, *, status_code: str, scene_key: str | None, page: int, page_size: int,
+        scene_keys: set[str] | None = None,
     ) -> tuple[list[tuple[NtfRecipient, NtfNotification, str | None]], int]:
         conditions = self._mine_conditions(user_id, status_code, scene_key)
+        if scene_keys is not None:
+            conditions.append(NtfScene.scene_key.in_(scene_keys))
         base = (
             select(func.count())
             .select_from(NtfRecipient)
@@ -422,7 +425,7 @@ class NotificationCenterRepository:
                     .join(NtfNotification, NtfNotification.id == NtfRecipient.notification_id)
                     .join(NtfScene, NtfScene.id == NtfNotification.scene_id)
                     .where(*conditions)
-                    .order_by(desc(NtfNotification.occurred_at), desc(NtfRecipient.created_at)),
+                    .order_by(desc(NtfNotification.occurred_at), desc(NtfRecipient.created_at), desc(NtfRecipient.id)),
                     page,
                     page_size,
                 )
@@ -430,16 +433,20 @@ class NotificationCenterRepository:
         ).all()
         return [tuple(row) for row in rows], total  # type: ignore[misc]
 
-    async def unread_count(self, session: AsyncSession, user_id: UUID) -> int:
+    async def unread_count(self, session: AsyncSession, user_id: UUID, *, scene_keys: set[str] | None = None) -> int:
+        conditions = self._mine_conditions(user_id, "unread", None)
+        if scene_keys is not None:
+            conditions.append(NtfScene.scene_key.in_(scene_keys))
         statement = (select(func.count()).select_from(NtfRecipient)
                      .join(NtfNotification, NtfNotification.id == NtfRecipient.notification_id)
                      .join(NtfScene, NtfScene.id == NtfNotification.scene_id)
-                     .where(*self._mine_conditions(user_id, "unread", None)))
+                     .where(*conditions))
         return int((await session.exec(statement)).one() or 0)
 
     async def recipient_for_user(self, session: AsyncSession, recipient_id: UUID, user_id: UUID) -> NtfRecipient | None:
         return (
-            await session.exec(select(NtfRecipient).where(NtfRecipient.id == recipient_id, NtfRecipient.user_id == user_id))
+            await session.exec(select(NtfRecipient).where(NtfRecipient.id == recipient_id, NtfRecipient.user_id == user_id,
+                                                       NtfRecipient.status_code != "archived").with_for_update())
         ).first()
 
     async def mine_detail(self, session: AsyncSession, recipient_id: UUID, user_id: UUID):
@@ -448,6 +455,20 @@ class NotificationCenterRepository:
             .where(NtfRecipient.id == recipient_id, NtfRecipient.user_id == user_id,
                    NtfRecipient.status_code != "archived")
         )).first()
+
+    async def update_desktop(self, session, user_id: UUID, scene_keys: set[str], *, archive: bool) -> int:
+        now = utc_now()
+        ids = select(NtfNotification.id).join(NtfScene, NtfScene.id == NtfNotification.scene_id).where(
+            self._message_scene_condition(), NtfScene.scene_key.in_(scene_keys),
+            NtfScene.scene_key.not_in(individual_read_scene_keys()),
+        )
+        changes = {"status_code": "archived"} if archive else {"status_code": "read", "read_at": now}
+        result = await session.exec(update(NtfRecipient).where(
+            NtfRecipient.user_id == user_id, NtfRecipient.notification_id.in_(ids),
+            NtfRecipient.status_code.in_(("unread", "read") if archive else ("unread",)),
+            NtfRecipient.requires_confirmation.is_(False),
+        ).values(**changes, updated_by=user_id, updated_at=now).execution_options(synchronize_session=False))
+        return int(result.rowcount or 0)
 
     async def mark_all_read(self, session: AsyncSession, user_id: UUID) -> int:
         now = utc_now()

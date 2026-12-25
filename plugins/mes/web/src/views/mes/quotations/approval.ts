@@ -41,6 +41,10 @@ export function applyCustomerPrices(
   options: { useFinal?: boolean } = {},
 ) {
   const rate = effectiveRate(line, options);
+  for (const fee of line.additional_items || []) {
+    if (fee.is_requested && !fee.is_fixed_price)
+      fee.amount = customerUnitPrice(fee.engineering_amount, rate);
+  }
   line.unit_price = customerUnitPrice(engineeringPrice(line), rate);
   for (const tier of line.quantity_tiers || []) {
     tier.unit_price = customerUnitPrice(engineeringTierPrice(tier), rate);
@@ -69,6 +73,7 @@ export function hasApprovalPriceChanges(
     const preview = applyCustomerPrices(
       {
         ...line,
+        additional_items: line.additional_items?.map(i => ({ ...i })),
         quantity_tiers: (line.quantity_tiers || []).map((tier) => ({ ...tier })),
       },
       { useFinal: stage === "final_review" },
@@ -115,13 +120,17 @@ export function finalApprovalBody(quote: Quote, reason: string, note = "") {
 export function finalReviewSubmission(quote: Quote) {
   const discount = quote.adjustments?.discount ?? null;
   const items = quote.lines.flatMap((line) => {
-    const item = line.additional_item;
+    if (line.status_code && line.status_code !== "sales_adjustment") return [];
+    const fees = line.additional_items ?? (line.additional_item ? [line.additional_item] : []);
+    if (new Set(fees.map(i => i.item_code)).size !== fees.length) throw Error("附加项目不能重复");
+    return fees.flatMap(item => {
     if (!item || (!item.item_code && item.amount == null)) return [];
     if (!line.id || !quote.additional_item_options?.some((option) => option.item_code === item.item_code))
       throw Error(`${line.drawing_no}：请选择已启用的询价增加项目`);
     if (item.amount == null || !Number.isFinite(item.amount) || item.amount < 0)
       throw Error(`${line.drawing_no}：请填写有效的项目金额`);
-    return [{ line_id: line.id, item_code: item.item_code, amount: item.amount }];
+    return [{ line_id: line.id, item_code: item.item_code, amount: item.amount, ...(item.is_fixed_price && {is_fixed_price:true}) }];
+    });
   });
   if (discount) {
     if (!Number.isFinite(discount.quantity) || discount.quantity <= 0)

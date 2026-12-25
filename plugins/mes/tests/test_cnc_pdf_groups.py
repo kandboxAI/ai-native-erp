@@ -34,6 +34,7 @@ def test_group_extract_and_batch_long_pdf(tmp_path):
     result = analysis.parse_pdf(source, tmp_path, "sample")
     pages = result["pages"]
     assert len(pages) == 31 and pages[-1]["number"] == 31
+    assert pages[0]["title"] == "P10001_BODY" and pages[-1]["title"] == "P10002_ASM"
     assert AIFact(key="material", value="steel", page=31, bbox=(0, 0, 1, 1)).page == 31
     batches = ocr.document_batches([result], {"sample": {"path": str(source)}}, tmp_path)
     assert [[p["number"] for p in batch["pages"]] for batch, _, _ in batches] == [

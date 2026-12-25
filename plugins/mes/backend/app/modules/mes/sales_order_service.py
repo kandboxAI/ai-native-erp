@@ -1,7 +1,7 @@
 import hashlib
 import json
 from collections import Counter
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 from uuid import UUID
@@ -13,8 +13,9 @@ from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
 from app.modules.inventory.public import get_active_item, find_active_items_by_numbers, ensure_active_item
 from app.modules.dictionary.service import service as dictionary_service
+from .quotation_alerts import publish_order_alert
 from .sales_order_models import MesSalesOrder as Order, MesSalesOrderLine as Line, MesSalesProduction as Batch, MesSalesAllocation as Allocation, MesSalesOrderEvent as Event
-from .sales_order_models import MesSalesOrderDiscount as Discount
+from .sales_order_models import MesSalesOrderDiscount as Discount, MesSalesOrderLineFee
 from .sales_order_repository import repository as repo
 from .sales_order_schemas import PRODUCTION_BATCH_LIMIT, SalesReleaseBody, SalesReleaseLine
 from .quotation_repository import repository as quotes
@@ -79,25 +80,6 @@ def require_production_approval(order):
 
 
 class SalesOrderService:
-    async def browser_alerts(self, user):
-        from .todos import order_path
-        require(user, "mes:sales_order:list")
-        since = utc_now() - timedelta(days=7)
-        items = []
-        async with get_session_context() as session:
-            if "mes:sales_order:final_approve" in user.permissions:
-                pending, _ = await repo.pending_approvals(session, user, 50, since=since)
-                for row in pending:
-                    items.append((row.arrived_at, dict(
-                        id=f"order:{row.id}:{row.version_no}:approve", title="待客户订单终审",
-                        body=f"客户订单 {row.order_no} 待您终审（版本 {row.version_no}）",
-                        path=order_path(row.id, approve=True))))
-            for row in await repo.recent_approvals(session, user, 50, since):
-                items.append((row.arrived_at, dict(
-                    id=f"order:{row.id}:{row.event_id}:approved", title="客户订单审核通过",
-                    body=f"客户订单 {row.order_no} 已通过终审", path=order_path(row.id))))
-        return [item for _, item in sorted(items, key=lambda pair: pair[0], reverse=True)[:50]]
-
     async def production_defaults(self, identifier, user):
         require(user, "mes:sales_order:list", "mes:sales_order:release", "mes:work_order:create")
         async with get_session_context() as session:
@@ -165,7 +147,14 @@ class SalesOrderService:
         allocation_rows = await repo.allocations(session, order)
         assigned = allocated(allocation_rows)
         goods_amount = sum(line_amount(line.quantity, line.unit_price) for line in lines)
-        additional_amount = sum(line.additional_item_amount_snapshot or Decimal(0) for line in lines)
+        # 单项沿用原快照，多项均写入明细子表，两种存储互斥。
+        charges = {line.id: [dict(item_code=line.additional_item_code_snapshot,
+            item_name_snapshot=line.additional_item_name_snapshot, amount=f"{line.additional_item_amount_snapshot:.2f}")]
+            if line.quotation_additional_item_id else [] for line in lines}
+        for fee in await repo.fees(session, order):
+            charges[fee.line_id].append(dict(item_code=fee.item_code_snapshot, item_name_snapshot=fee.item_name_snapshot,
+                amount=f"{fee.amount_snapshot:.2f}"))
+        additional_amount = sum(Decimal(fee["amount"]) for entries in charges.values() for fee in entries)
         discount_amount = sum(discount.amount for discount, _, _ in discounts)
         result.update(line_count=len(lines), goods_amount=f"{goods_amount:.2f}", additional_amount=f"{additional_amount:.2f}",
             discount_amount=f"{discount_amount:.2f}", amount=f"{goods_amount + additional_amount - discount_amount:.2f}",
@@ -179,6 +168,7 @@ class SalesOrderService:
                 allocated_quantity=format(assigned.get(line.id, Decimal(0)), ".3f"),
                 remaining_quantity=format(max(Decimal(0), line.quantity-assigned.get(line.id, Decimal(0))), ".3f")) for line in lines]
             for value, line in zip(result["lines"], lines, strict=True):
+                value["additional_items"] = charges[line.id]
                 value.update(quantity=format(line.quantity, ".3f"), unit_price=format(line.unit_price, ".2f"),
                     quoted_quantity_snapshot=format(line.quoted_quantity_snapshot, ".3f"),
                     original_unit_price_snapshot=format(line.original_unit_price_snapshot, ".2f"))
@@ -213,11 +203,12 @@ class SalesOrderService:
             items = await quotes.line_additional_items(session, {line.id for line, _ in rows})
             result = []
             for line, quote in rows:
-                item = items.get(line.id)
+                fees = [dict(item_code=f.item_code, item_name_snapshot=f.item_name_snapshot, amount=f"{f.amount:.2f}")
+                        for f in items.get(line.id, [])]
                 result.append(dict(id=str(line.id), quotation_id=str(quote.id), quotation_version_no=quote.version_no,
                     quote_no=quote.quote_no, revision=quote.revision, org_id=str(quote.org_id), customer_id=str(quote.customer_id),
                     quotation_line_count=line_counts[quote.id], quotation_discount_amount=f"{quote.discount_amount or Decimal(0):.2f}",
-                    additional_item=dict(item_code=item.item_code, item_name_snapshot=item.item_name_snapshot, amount=f"{item.amount:.2f}") if item else None,
+                    additional_items=fees, additional_item=fees[0] if len(fees) == 1 else None,
                     customer_name_snapshot=quote.customer_name_snapshot, currency=quote.currency,
                     drawing_no=line.drawing_no, drawing_revision=line.drawing_revision, description=line.description,
                     material=line.quoted_material, heat_treatment=line.heat_treatment,
@@ -295,8 +286,14 @@ class SalesOrderService:
                     if not value.is_price_confirmed or not value.adjustment_reason:
                         raise AppException(f"{source.drawing_no}：数量或价格已调整，请填写原因并确认成交价格", 422)
                     changes.append(f"{source.drawing_no}: 数量 {base_quantity}→{value.quantity}，单价 {base_price}→{value.unit_price}；{value.adjustment_reason}")
-                item = items.get(source.id)
-                repo.add(session, Line(org_id=order.org_id, order_id=order.id, sequence_no=index,
+                selected = items.get(source.id, [])
+                codes = value.additional_item_codes
+                if codes is not None:
+                    if len(set(codes)) != len(codes) or set(codes) - {entry.item_code for entry in selected}:
+                        raise AppException("附加费用重复或与原报价不符", 422)
+                    selected = [entry for entry in selected if entry.item_code in codes]
+                item = selected[0] if len(selected) == 1 else None
+                order_line = Line(org_id=order.org_id, order_id=order.id, sequence_no=index,
                     quotation_line_id=source.id, quotation_tier_id=value.quotation_tier_id,
                     quotation_additional_item_id=item.id if item else None,
                     additional_item_code_snapshot=item.item_code if item else None,
@@ -309,10 +306,19 @@ class SalesOrderService:
                     surface_treatment_snapshot=source.surface_treatment, product_note_snapshot=source.note,
                     unit_name_snapshot=source.unit_name, quoted_quantity_snapshot=base_quantity,
                     original_unit_price_snapshot=base_price, quantity=value.quantity, unit_price=value.unit_price, discount_rate=value.discount_rate,
-                    due_date=value.due_date, adjustment_reason=value.adjustment_reason, created_by=user.user_id, updated_by=user.user_id))
+                    due_date=value.due_date, adjustment_reason=value.adjustment_reason, created_by=user.user_id, updated_by=user.user_id)
+                repo.add(session, order_line)
+                if len(selected) > 1:
+                    await session.flush()
+                    for fee in selected:
+                        repo.add(session, MesSalesOrderLineFee(org_id=order.org_id, line_id=order_line.id,
+                            quotation_additional_item_id=fee.id, item_code_snapshot=fee.item_code,
+                            item_name_snapshot=fee.item_name_snapshot, amount_snapshot=fee.amount,
+                            created_by=user.user_id, updated_by=user.user_id))
             repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="confirm", note="确认客户订单\n"+"\n".join(changes), created_by=user.user_id))
             await session.flush()
             result = await self.data(session, order, user)
+            await publish_order_alert(session, user, order)
             await session.commit()
             return result
 
@@ -354,6 +360,7 @@ class SalesOrderService:
                     {line.id: line for line in pending}, assigned, automatic=True)
             await session.flush()
             result = await self.data(session, order, user)
+            await publish_order_alert(session, user, order, submitter=submitter)
             await session.commit()
             return result
 
@@ -406,6 +413,7 @@ class SalesOrderService:
         products = []
         number = f"PO-{utc_now():%Y%m%d}-{uuid7().hex[-12:]}"
         items, to_create, routes = {}, [], {}
+        requirements = {}
         process_catalogue = None
         units = await dictionary_service.options(["md_unit"])
         unit_names = {item["item_code"]: item["item_name"] for item in units.get("md_unit", [])}
@@ -415,7 +423,12 @@ class SalesOrderService:
                 raise AppException("货品不属于当前客户订单", 422)
             if assigned.get(source.id, Decimal(0)) + value.quantity > source.quantity:
                 raise AppException(f"{source.drawing_no_snapshot}：超过订单尚未安排的数量", 409)
-            adopted = await repo.adopted_process(session, order, source, user)
+            adopted, manual = await repo.production_basis(session, order, source, user)
+            if manual:
+                size = (f"Φ{manual['diameter_mm']} × {manual['length_mm']}" if manual["shape"] == "round"
+                        else f"{manual['length_mm']} × {manual['width_mm']} × {manual['height_mm']}")
+                requirements[source.id] = (f"人工核价参考：毛坯 {size} mm，单件净重 {manual['weight_kg']} kg，"
+                                           f"预计加工 {manual['minutes']} 分钟/件。请复核并配置生产工序。")
             routes[source.id] = production_operations(adopted, source.drawing_no_snapshot, value.quantity)
             if routes[source.id]:
                 if process_catalogue is None:
@@ -455,6 +468,7 @@ class SalesOrderService:
                 due_at=datetime.combine(source.due_date, time(23, 59), ZoneInfo("Asia/Shanghai")),
                 drawing_attachment_ids=drawings, drawing_revision_label=source.drawing_revision_snapshot,
                 material_name_snapshot=source.material_snapshot.strip() or None,
+                process_requirement_snapshot=requirements.get(source.id),
                 heat_treatment_snapshot=source.heat_treatment_snapshot or None,
                 surface_treatment_snapshot=source.surface_treatment_snapshot or None,
                 product_note=source.product_note_snapshot or None,
@@ -530,6 +544,7 @@ class SalesOrderService:
             repo.add(session, Event(org_id=order.org_id, order_id=order.id, action_key="update", note="修改成交信息\n"+"\n".join(changes), created_by=user.user_id))
             await session.flush()
             result = await self.data(session, order, user)
+            await publish_order_alert(session, user, order)
             await session.commit()
             return result
 

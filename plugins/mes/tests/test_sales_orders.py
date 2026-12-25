@@ -19,7 +19,7 @@ from app.framework.db.models import utc_now
 from app.modules.mes import sales_order_service as module, service as production_module
 from app.modules.mes.sales_order_service import service
 from app.modules.mes.sales_order_schemas import SalesOrderBody, SalesReleaseBody, SalesOrderQuery, SalesOrderApproval, SalesOrderCommand, SalesOrderEdit
-from app.modules.mes.sales_order_models import MesSalesOrder, MesSalesOrderLine, MesSalesProduction, MesSalesAllocation, MesSalesOrderEvent
+from app.modules.mes.sales_order_models import MesSalesOrderLineFee, MesSalesOrder, MesSalesOrderLine, MesSalesProduction, MesSalesAllocation, MesSalesOrderEvent
 from app.modules.mes.sales_order_models import MesSalesOrderDiscount
 from app.modules.mes.quotation_models import MesQuotation, MesQuotationLine, MesQuotationPriceTier, MesQuotationCnc, MesQuotationAdditionalItem
 from app.modules.mes.cnc.models import CncQuote
@@ -31,13 +31,13 @@ from app.modules.mes.quotation_exports import workbook
 from app.modules.mes.schemas import ProductionOrderCreate, ProductionOrderUpdate, WorkOrderCreate
 from app.modules.mes.external_import_models import MesExternalImportRow
 from app.modules.mes.models import MesProductionOrder, MesWorkOrder, MesWorkOrderOperation, MesWorkOrderEvent, MesExecutionEvent
-from app.modules.mes.archive_models import MesProcess, MesProcessDependency, MesProjectStage, MesEquipmentProcess
-from app.modules.mes.archive_repository import archive_repository
+from app.modules.mes.archive_models import MesCustomer, MesCustomerAssignment, MesProcess, MesProcessDependency, MesProjectStage, MesEquipmentProcess
+from app.modules.mes.archive_repository import CUSTOMER_LIST_PERMISSION, archive_repository
 
 
 @pytest.fixture
 def sales(store, monkeypatch):
-    models = (MesSalesOrder, MesSalesOrderLine, MesSalesOrderDiscount, MesSalesProduction, MesSalesAllocation, MesSalesOrderEvent,
+    models = (MesSalesOrderLineFee, MesSalesOrder, MesSalesOrderLine, MesSalesOrderDiscount, MesSalesProduction, MesSalesAllocation, MesSalesOrderEvent,
         MesProductionOrder, MesWorkOrder, MesWorkOrderOperation, MesWorkOrderEvent, MesExecutionEvent, CncQuote,
         MesProcess, MesProcessDependency, MesProjectStage, MesEquipmentProcess, MesExternalImportRow)
     metadata = MetaData()
@@ -63,6 +63,18 @@ def sales(store, monkeypatch):
     review_permissions = ["mes:sales_order:list", "mes:sales_order:final_approve"]
     store.order_reviewer = NS(**{**vars(store.actor), "user_id": store.reviewer.user_id,
         "permissions": review_permissions, "permission_scopes": {p: "organization" for p in review_permissions}})
+    from unittest.mock import AsyncMock
+    from app.modules.mes import quotation_alerts as alerts
+    store.actor.tenant_id = store.order_reviewer.tenant_id = uuid4()
+    store.notifications = AsyncMock()
+    store.candidates = [store.order_reviewer, store.actor]
+    async def candidates(*args, **kwargs):
+        return [(candidate, None) for candidate in store.candidates]
+    async def identity(session, actor, candidate):
+        return candidate
+    monkeypatch.setattr(alerts.accounts, "business_assignees", candidates)
+    monkeypatch.setattr(alerts, "candidate_user", identity)
+    monkeypatch.setattr(alerts, "notify", store.notifications)
     monkeypatch.setattr(module, "get_session_context", store.sessions)
     async def archive_lock(*args): pass
     monkeypatch.setattr(archive_repository, "lock_organization", archive_lock)
@@ -401,6 +413,36 @@ def test_order_access_action_scopes_and_read_only_sources(sales):
     assert run(service.sources(sales.actor))["total"] == 1
     reader = NS(**{**vars(sales.actor), "permissions": ["mes:sales_order:list"]})
     with pytest.raises(AppException): run(service.sources(reader))
+
+
+def test_order_lists_details_and_approved_sources_respect_customer_assignment(sales):
+    own_quote = approved(sales)
+    own = run(service.create(body(own_quote), sales.actor))
+    with Session(sales.engine) as session:
+        other = MesCustomer(org_id=sales.actor.org_id, customer_no="C03", customer_name="客户乙")
+        session.add(other)
+        session.add(MesCustomerAssignment(org_id=sales.actor.org_id, customer_id=sales.customer_id,
+            sales_user_id=sales.reviewer.user_id, valid_from=utc_now()))
+        session.commit()
+        other_id = other.id
+    sales.body = sales.body.model_copy(update={"customer_id": other_id})
+    other_quote = approved(sales)
+    hidden = run(service.create(body(other_quote), sales.actor))
+    user = NS(**{**vars(sales.actor), "user_id": sales.reviewer.user_id,
+        "permissions": [*sales.actor.permissions, CUSTOMER_LIST_PERMISSION],
+        "permission_scopes": {**sales.actor.permission_scopes, CUSTOMER_LIST_PERMISSION: "self"}})
+
+    result = run(service.page(user, SalesOrderQuery(page_size=1)))
+    assert result["total"] == 1 and [row["id"] for row in result["items"]] == [own["id"]]
+    assert run(service.page(user, SalesOrderQuery(keyword=hidden["order_no"])))["total"] == 0
+    assert run(service.detail(own["id"], user))["id"] == own["id"]
+    with pytest.raises(AppException, match="无权访问"):
+        run(service.detail(hidden["id"], user))
+    assert run(service.page(sales.actor, SalesOrderQuery()))["total"] == 2
+    assert [row["id"] for row in run(service.source_customers(user))] == [str(sales.customer_id)]
+    assert run(service.sources(user, customer_id=other_id))["total"] == 0
+    with pytest.raises(AppException, match="来源报价货品不存在或无权访问"):
+        run(service.create(body(other_quote), user))
 
 
 def test_customer_picker_combines_visible_approved_quotes_and_filters_goods(sales):
@@ -1047,7 +1089,7 @@ def test_quantity_tiers_are_individually_priced_and_selected_for_customer_order(
     assert quote["lines"][0]["unit_price"] == "12.80"
     book = load_workbook(BytesIO(workbook(quote)))
     # 当前英文模板从第 13 行开始，明细之后还包含合计和签名。
-    assert [book.active.cell(row, 6).value for row in range(13, 16)] == [10, 50, 100]
+    assert [book.active.cell(13, col).value for col in (6, 8, 10)] == [10, 50, 100]
     assert book.active["F16"].value not in (10, 50, 100)
     assert "内部核算依据" not in str(list(book.active.values))
 
@@ -1287,6 +1329,33 @@ def test_defaults_keep_confirmed_previous_product_and_reject_ambiguous_item_numb
     assert ambiguous["match_status"] == "ambiguous" and ambiguous["is_create_product"] is False
 
 
+def test_manual_cost_to_unconfigured_production(sales):
+    quote = submit(sales)
+    inputs = dict(shape="block", length_mm=100, width_mm=50, height_mm=10,
+                  density="2.8", price_per_kg=20, minutes=6, hourly_rate=100)
+    payload = dict(id=quote["lines"][0]["id"], quoted_material="AL6082", weight_kg="0.1",
+                   manual_cost=inputs, unit_price="0.01")
+    saved = run(quote_service.engineering(quote["id"], EngineeringBody(
+        version_no=quote["version_no"], lines=[payload]), sales.user))
+    line = saved["lines"][0]
+    assert Decimal(line["unit_price"]) == Decimal("12.80")
+    assert line["manual_cost"]["minutes"] == "6"
+    assert not line["adopted_cnc_quote_id"]
+    quote = run(quote_service.command(saved["id"], "finish", QuotationCommand(
+        version_no=saved["version_no"]), sales.user))
+    first = run(quote_service.approve(quote["id"], approval(quote), sales.reviewer))
+    quote = final_approval(submit_final_review(first, sales.user), sales.final)
+    order = approve_order(run(service.create(body(quote), sales.actor)), sales)
+    run(service.release(order["id"], release_body(order, sales), sales.actor))
+    with Session(sales.engine) as session:
+        work = session.scalar(select(MesWorkOrder))
+        assert work.material_name_snapshot == "AL6082"
+        assert work.status_code == "draft"
+        assert "100 × 50 × 10 mm" in work.process_requirement_snapshot
+        assert "6 分钟/件" in work.process_requirement_snapshot
+        assert session.scalar(select(MesWorkOrderOperation)) is None
+
+
 def test_matching_units_do_not_require_legacy_checkbox_and_material_reaches_production(sales):
     order = run(service.create(body(approved(sales)), sales.actor))
     order = approve_order(order, sales)
@@ -1326,30 +1395,52 @@ def test_order_todo_and_alerts_follow_latest_submission_and_approval(sales, monk
         **reviewer.permission_scopes, "mes:sales_order:final_approve": "self"}})
     for user in (own, restricted, sales.actor):
         assert not run(todos.load_orders(user, 20)).items
-        assert not run(service.browser_alerts(user))
+
     page = run(todos.search_orders(reviewer, order["order_no"], 20))
     assert page.total == 1 and run(todos.search_orders(reviewer, "missing", 20)).total == 0
-    first, = run(service.browser_alerts(reviewer))
-    assert first["path"] == page.items[0].path == f"/mes/sales-orders?order_id={order['id']}&mode=approve"
+    first = sales.notifications.await_args.kwargs
+    assert first["recipients"] == first["recipient_limit"] == [reviewer.user_id]
+    assert first["redirect_url"] == page.items[0].path == f"/mes/sales-orders?order_id={order['id']}&mode=approve"
     editor = NS(**{**vars(sales.actor), "user_id": sales.final.user_id})
     edit = SalesOrderEdit(version_no=order["version_no"], note="调整", lines=[
         dict(id=line["id"], quantity=line["quantity"], unit_price=line["unit_price"], due_date="2026-12-03")
         for line in order["lines"]])
     updated = run(service.update(order["id"], edit, editor))
-    second, = run(service.browser_alerts(reviewer))
-    assert first["id"] != second["id"] and run(todos.load_orders(reviewer, 20)).total == 1
+    sales.candidates.append(editor)
+    second = sales.notifications.await_args.kwargs
+    assert first["event_key"] != second["event_key"] and run(todos.load_orders(reviewer, 20)).total == 1
     run(service.approve(order["id"], SalesOrderApproval(version_no=updated["version_no"]), reviewer))
     assert not run(todos.load_orders(reviewer, 20)).items
-    assert not run(service.browser_alerts(reviewer))
-    assert not run(service.browser_alerts(sales.actor))
-    result, = run(service.browser_alerts(editor))
-    assert result["title"] == "客户订单审核通过" and result["path"].endswith(order["id"])
+    result = sales.notifications.await_args.kwargs
+    assert result["recipients"] == result["recipient_limit"] == [editor.user_id]
+    assert result["payload"]["title"] == "客户订单审核通过" and result["redirect_url"].endswith(order["id"])
 
 
-def test_cancel_order_removes_pending_approval_and_alert(sales, monkeypatch):
+def test_cancel_order_removes_todo_and_retains_history(sales, monkeypatch):
     from app.modules.mes import todos
     monkeypatch.setattr(todos, "get_session_context", sales.sessions)
     order = run(service.create(body(approved(sales)), sales.actor))
     run(service.cancel(order["id"], SalesOrderCommand(version_no=order["version_no"], note="取消"), sales.actor))
     assert run(todos.load_orders(sales.order_reviewer, 20)).total == 0
-    assert not run(service.browser_alerts(sales.order_reviewer))
+    sales.notifications.assert_awaited_once()
+
+
+def test_multiple_requested_fees_order_selection(sales):
+    sales.body.lines[0].requested_item_codes = ["tooling", "inspection"]
+    quote = submit(sales)
+    line = quote["lines"][0]
+    assert len(line["requested_items"]) == 2
+    fees = [dict(item_code="tooling", amount="200"), dict(item_code="inspection", amount="30")]
+    engineering = EngineeringBody(version_no=quote["version_no"], lines=[dict(id=line["id"],
+        quoted_material="AL6082", weight_kg="0.5", unit_price="12.80", fees=fees)])
+    quote = run(quote_service.engineering(quote["id"], engineering, sales.user, submit=True))
+    first = run(quote_service.approve(quote["id"], approval(quote), sales.reviewer))
+    quote = final_approval(submit_final_review(first, sales.user,
+        additional_items=[dict(line_id=line["id"], **fee) for fee in fees]), sales.final)
+    sheet = load_workbook(BytesIO(workbook(quote))).active
+    assert {sheet["F12"].value, sheet["G12"].value} == {"Tooling Cost", "Inspection Cost"}
+    assert sheet["F13"].value + sheet["G13"].value == 230
+    for codes, expected in [(["tooling", "inspection"], "230.00"), (["inspection"], "30.00"), ([], "0.00")]:
+        order = run(service.create(body(quote, additional_item_codes=codes), sales.actor))
+        assert order["additional_amount"] == expected
+        assert {i["item_code"] for i in order["lines"][0]["additional_items"]} == set(codes)

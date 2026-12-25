@@ -755,6 +755,7 @@ test("quantity editor emits distinct valid tiers without mutating props and resp
     business: true,
     price: false,
     currency: "EUR",
+    onPrimary: (value) => Object.assign(line, value),
     onUpdate: (value) => (line.quantity_tiers = value),
   });
   try {
@@ -764,8 +765,12 @@ test("quantity editor emits distinct valid tiers without mutating props and resp
     assert.ok(
       line.quantity_tiers.every((t) => t.quantity > 0 && t.quantity <= 1000000),
     );
-    state.change(0, { quantity: 50 });
-    state.remove(1);
+    state.change(0, { quantity: 100 });
+    state.remove(0);
+    assert.equal(line.quantity, 100);
+    assert.equal(line.quantity_tiers.length, 4);
+    state.change(1, { quantity: 50 });
+    state.remove(2);
     assert.equal(line.quantity_tiers[0].quantity, 50);
     assert.equal(line.quantity_tiers.length, 3);
   } finally {
@@ -1157,6 +1162,24 @@ test("终审提醒每次打开均加载最新版本，已审、取消和无权�
     await open(4, "confirmed", false);
     await open(5, "cancelled", false);
     assert.equal(f.calls.some(call => call.url.endsWith("/approve")), false);
+  } finally {
+    stop();
+  }
+});
+
+test("primary price and extra tier prices update independently in the quantity editor", async () => {
+  const line = reactive({ quantity: 100, unit_name: "件", unit_price: null,
+    quantity_tiers: [{ quantity: 250, unit_price: null }, { quantity: 1000, unit_price: null }] });
+  const { state, stop } = await fixture(Tiers, {
+    line, business: false, price: true, currency: "CNY",
+    onPrimary: value => Object.assign(line, value),
+    onUpdate: value => (line.quantity_tiers = value),
+  });
+  try {
+    [400, 350, 300].forEach((value, i) => state.change(i, { unit_price: value, engineering_unit_price: value }));
+    assert.equal(line.unit_price, 400);
+    assert.equal(line.engineering_unit_price, 400);
+    assert.deepEqual(line.quantity_tiers.map(t => t.unit_price), [350, 300]);
   } finally {
     stop();
   }

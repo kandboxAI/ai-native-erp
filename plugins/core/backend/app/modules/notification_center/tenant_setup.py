@@ -70,14 +70,16 @@ def _route_key(target_type_code: str, permission_id: Any, actor_key: str | None)
     return (target_type_code, str(permission_id or ""), actor_key or "")
 
 
-async def setup_tenant(session: AsyncSession, ctx: Any, *, only: set[str] | None = None) -> None:
+async def setup_tenant(session: AsyncSession, ctx: Any, *, only: set[str] | None = None, scene_keys: set[str] | None = None) -> None:
     from app.framework.catalog import iter_module_attr
 
     retired = {key for module in iter_module_attr("notification_scenes", only)
                for key in getattr(module, "RETIRED_SCENE_KEYS", ())}
-    if retired:
+    if retired and scene_keys is None:
         await repository.purge_retired_scenes(session, retired)
     for spec in builtin_scene_specs(only):
+        if scene_keys is not None and spec["scene_key"] not in scene_keys:
+            continue
         scene = await repository.scene_by_key(session, spec["scene_key"])
         if scene is None:
             scene = NtfScene(

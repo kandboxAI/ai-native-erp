@@ -8,10 +8,14 @@ from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from .quotation_models import MesQuotation as Quote, MesQuotationLine as Line, MesQuotationFile as File, MesQuotationCnc as Cnc, MesQuotationEvent as Event
 from .archive_models import MesCustomer
-from .archive_repository import customer_scope_conditions
+from .archive_repository import customer_document_conditions, customer_scope_conditions
 from .quotation_models import MesQuotationPriceTier as Tier
 from .quotation_models import MesQuotationAdditionalItem as AdditionalItem
 from .cnc.models import CncQuote
+
+
+def quotation_read_conditions(user):
+    return [*scoped_conditions(Quote, user, "mes:quotation:list"), *customer_document_conditions(Quote, user)]
 
 
 def same_route_requirements(source, target):
@@ -58,7 +62,7 @@ class QuotationRepository:
             tier.quantity == Line.quantity, tier.deleted_at.is_(None)))
         ranked = statement.where(Quote.id == quote_id, Line.org_id == Quote.org_id, Line.deleted_at.is_(None),
             previous.status_code == "quoted", item.deleted_at.is_(None), item.unit_price.is_not(None),
-            *scoped_conditions(Quote, user, "mes:quotation:list"), *scoped_conditions(Quote, user, "mes:quotation:price"),
+            *quotation_read_conditions(user), *scoped_conditions(Quote, user, "mes:quotation:price"),
             *scoped_conditions(previous, user, "mes:quotation:list"), *scoped_conditions(previous, user, "mes:quotation:price")
             ).subquery()
         rows = (await session.execute(select(ranked).where(ranked.c.rank == 1))).mappings().all()
@@ -81,7 +85,7 @@ class QuotationRepository:
             func.trim(Line.drawing_revision) != "",
             previous.status_code == "quoted", item.deleted_at.is_(None), func.trim(item.quoted_material) != "",
             CncQuote.inputs_snapshot["operations"][0]["name"].as_string().is_not(None),
-            *scoped_conditions(Quote, user, "mes:quotation:list"), *scoped_conditions(Quote, user, "mes:quotation:price"),
+            *quotation_read_conditions(user), *scoped_conditions(Quote, user, "mes:quotation:price"),
             *scoped_conditions(previous, user, "mes:quotation:list"), *scoped_conditions(previous, user, "mes:quotation:price"))
         if selections is not None:
             statement = statement.where(tuple_(Line.id, item.id).in_(list(selections.items())))
@@ -98,7 +102,7 @@ class QuotationRepository:
         return (await session.execute(select(func.count(func.distinct(Order.id))).join(OrderLine, OrderLine.order_id == Order.id)
             .join(Line, Line.id == OrderLine.quotation_line_id).where(Line.quotation_id == quote_id,
                 OrderLine.org_id == Order.org_id, Line.org_id == Order.org_id, OrderLine.deleted_at.is_(None),
-                *scoped_conditions(Order, user, "mes:sales_order:list")))).scalar_one()
+                *scoped_conditions(Order, user, "mes:sales_order:list"), *customer_document_conditions(Order, user)))).scalar_one()
 
     async def tiers(self, session, line_id):
         return (await session.execute(select(Tier).where(Tier.line_id == line_id, Tier.deleted_at.is_(None)).order_by(Tier.quantity))).scalars().all()
@@ -125,7 +129,7 @@ class QuotationRepository:
 
     async def historical_prices(self, session, user, drawing_no, customer_id, page, size):
         statement = select(Quote, Line).join(Line, Line.quotation_id == Quote.id).where(
-            *scoped_conditions(Quote, user, "mes:quotation:list"),
+            *quotation_read_conditions(user),
             *scoped_conditions(Quote, user, "mes:quotation:price"),
             Line.deleted_at.is_(None), Line.org_id == Quote.org_id, Quote.status_code == "quoted",
             func.lower(Line.drawing_no) == drawing_no.strip().lower())
@@ -167,7 +171,7 @@ class QuotationRepository:
         if not stages:
             return set()
         query = select(Quote.id).where(Quote.id.in_(ids),
-            *scoped_conditions(Quote, user, "mes:quotation:list"), or_(*stages))
+            *quotation_read_conditions(user), or_(*stages))
         return set((await session.execute(query)).scalars())
 
     def sales_adjustment_stage(self, user):
@@ -179,7 +183,7 @@ class QuotationRepository:
         if not ids or "mes:quotation:manage" not in user.permissions:
             return set()
         query = select(Quote.id).where(Quote.id.in_(ids), self.sales_adjustment_stage(user),
-            *scoped_conditions(Quote, user, "mes:quotation:list"))
+            *quotation_read_conditions(user))
         return set((await session.execute(query)).scalars())
 
     async def line_progress(self, session, quote_ids):
@@ -213,7 +217,7 @@ class QuotationRepository:
                 *scoped_conditions(Quote, user, "mes:quotation:manage")))
         if not stages:
             return [], 0
-        statement = select(Quote).where(*scoped_conditions(Quote, user, "mes:quotation:list"), or_(*stages))
+        statement = select(Quote).where(*quotation_read_conditions(user), or_(*stages))
         if keyword.strip():
             statement = statement.where(or_(Quote.quote_no.icontains(keyword.strip(), autoescape=True),
                                             Quote.title.icontains(keyword.strip(), autoescape=True)))
@@ -258,9 +262,9 @@ class QuotationRepository:
 
     async def get(self, session, identifier, user, permission, *, lock=False):
         identifier = UUID(str(identifier))
-        statement = select(Quote).where(Quote.id == identifier, *scoped_conditions(Quote, user, permission)).execution_options(populate_existing=True)
+        statement = select(Quote).where(Quote.id == identifier, *quotation_read_conditions(user)).execution_options(populate_existing=True)
         if permission != "mes:quotation:list":
-            statement = statement.where(*scoped_conditions(Quote, user, "mes:quotation:list"))
+            statement = statement.where(*scoped_conditions(Quote, user, permission))
         if lock:
             statement = statement.with_for_update()
         row = (await session.execute(statement)).scalar_one_or_none()
@@ -270,10 +274,10 @@ class QuotationRepository:
 
     async def visible(self, session, identifier, user, permission):
         return (await session.execute(select(Quote.id).where(Quote.id == identifier,
-            *scoped_conditions(Quote, user, permission)))).first() is not None
+            *scoped_conditions(Quote, user, permission), *customer_document_conditions(Quote, user)))).first() is not None
 
     async def page(self, session, user, keyword, status, page, size):
-        statement = select(Quote).where(*scoped_conditions(Quote, user, "mes:quotation:list"))
+        statement = select(Quote).where(*quotation_read_conditions(user))
         if keyword:
             statement = statement.where(or_(Quote.quote_no.icontains(keyword, autoescape=True), Quote.title.icontains(keyword, autoescape=True), Quote.customer_name_snapshot.icontains(keyword, autoescape=True)))
         if status == "review":
@@ -322,7 +326,10 @@ class QuotationRepository:
         statement = (select(AdditionalItem).join(Line, Line.id == AdditionalItem.line_id)
             .where(Line.id.in_(line_ids), Line.deleted_at.is_(None), AdditionalItem.deleted_at.is_(None),
                 AdditionalItem.quotation_id == Line.quotation_id, AdditionalItem.org_id == Line.org_id))
-        return {item.line_id: item for item in (await session.execute(statement)).scalars()}
+        grouped = {}
+        for item in (await session.execute(statement.order_by(AdditionalItem.id))).scalars():
+            grouped.setdefault(item.line_id, []).append(item)
+        return grouped
 
     async def additional_items(self, session, quote):
         statement = select(AdditionalItem).where(
@@ -332,33 +339,42 @@ class QuotationRepository:
         ).order_by(AdditionalItem.id)
         return (await session.execute(statement)).scalars().all()
 
-    async def replace_additional_items(self, session, quote, items, names, user):
-        current = {row.line_id: row for row in await self.additional_items(session, quote) if row.line_id is not None}
+    async def replace_additional_items(self, session, quote, items, names, user, eligible):
+        current = {(row.line_id, row.item_code): row for row in await self.additional_items(session, quote) if row.line_id in eligible}
         now = utc_now()
         for item in items:
-            row = current.pop(item.line_id, None)
+            row = current.pop((item.line_id, item.item_code), None)
             if row is None:
                 row = AdditionalItem(quotation_id=quote.id, org_id=quote.org_id, line_id=item.line_id,
                     created_by=user.user_id)
                 session.add(row)
             row.item_code, row.item_name_snapshot, row.amount = item.item_code, names[item.item_code], item.amount
+            row.is_fixed_price = not row.is_requested or item.is_fixed_price
             row.updated_at, row.updated_by = now, user.user_id
         for row in current.values():
             row.deleted_at, row.deleted_by = now, user.user_id
             row.updated_at, row.updated_by = now, user.user_id
 
+    async def line_files(self, session, quote, line_id):
+        line = (await session.execute(select(Line).where(
+            Line.id == line_id, Line.quotation_id == quote.id, Line.org_id == quote.org_id,
+            Line.deleted_at.is_(None)))).scalar_one_or_none()
+        if not line:
+            raise AppException("询价货品不存在或无权查看", 404)
+        return await self.files(session, line.id)
+
     async def files(self, session, line_id):
-        return (await session.execute(select(File).where(File.line_id == line_id, File.deleted_at.is_(None)))).scalars().all()
+        return (await session.execute(select(File).where(File.line_id == line_id, File.deleted_at.is_(None)).order_by(File.role_key == "extra", File.id))).scalars().all()
 
     async def file_access(self, session, user, line_id):
         return (await session.execute(select(Line.id).join(Quote, Line.quotation_id == Quote.id).where(
             Line.id == line_id, Line.org_id == Quote.org_id, Line.deleted_at.is_(None),
-            *scoped_conditions(Quote, user, "mes:quotation:list")))).first() is not None
+            *quotation_read_conditions(user)))).first() is not None
 
     async def replace_files(self, session, line, values, user):
         await session.execute(delete(File).where(File.line_id == line.id))
         for value in values:
-            session.add(File(line_id=line.id, org_id=line.org_id, attachment_id=value.attachment_id, kind=value.kind, created_by=user.user_id, updated_by=user.user_id))
+            session.add(File(line_id=line.id, org_id=line.org_id, attachment_id=value.attachment_id, kind=value.kind, role_key=value.role_key, created_by=user.user_id, updated_by=user.user_id))
 
     async def cnc_links(self, session, line_id):
         return (await session.execute(select(Cnc).where(Cnc.line_id == line_id, Cnc.deleted_at.is_(None)).order_by(Cnc.created_at.desc(), Cnc.id.desc()))).scalars().all()

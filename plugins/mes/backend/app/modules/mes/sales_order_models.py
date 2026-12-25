@@ -127,3 +127,20 @@ class MesSalesOrderEvent(SQLModel, table=True):
     note: str = Field(default="", sa_type=Text, sa_column_kwargs={"comment": "动作说明及调整依据；不进入 AI"})
     created_at: datetime = created_at_field()
     created_by: UUID | None = audit_user_field("操作人；租户用户", ondelete="RESTRICT")
+
+
+class MesSalesOrderLineFee(QuotationFields, table=True):
+    __tablename__ = "mes_sales_order_line_fee"
+    __table_args__ = (
+        Index("uk_mes_sales_order_line_fee_line_id_item_code_snapshot", "line_id",
+              "item_code_snapshot", unique=True),
+        CheckConstraint("amount_snapshot >= 0", name="nonnegative_amount"),
+        {"comment": "一行代表客户订单货品确认收取的一项附加费用，历史单项快照仍从订单明细读取"},
+    )
+    line_id: UUID = Field(foreign_key="mes_sales_order_line.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "所属客户订单明细"})
+    quotation_additional_item_id: UUID = Field(foreign_key="mes_quotation_additional_item.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "来源询价附加项目"})
+    item_code_snapshot: str = Field(max_length=64, sa_column_kwargs={"comment": "询价增加项目编码快照，字典 mes_quotation_additional_item"})
+    item_name_snapshot: str = Field(max_length=128, sa_column_kwargs={"comment": "接单时附加项目名称快照"})
+    amount_snapshot: Decimal = Field(sa_type=Numeric(18, 2), sa_column_kwargs={"comment": "一次性费用金额快照，币种同订单"})

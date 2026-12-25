@@ -852,7 +852,11 @@ class CncService:
             path = artifact_path(output, filename)
             if not path.is_file():
                 raise AppException("解析产物已不可用", 404)
-            return path
+            documents = part.analysis.get("documents", [])
+        if filename.endswith(".png"):
+            from .artifacts import legacy_pdf_preview
+            return await asyncio.to_thread(legacy_pdf_preview, path, documents)
+        return path
 
     async def export_context(self, identifier, user):
         async with get_session_context() as session:

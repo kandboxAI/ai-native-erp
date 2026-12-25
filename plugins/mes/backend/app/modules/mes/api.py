@@ -208,6 +208,20 @@ async def drawing_history(work_order_id: UUID, query: DrawingHistoryQuery = Depe
     return success_response(await drawing_service.history(work_order_id, query, user))
 
 
+@router.get("/work-orders/{work_order_id}/drawings/{attachment_id}/preview", summary="查询工单 PDF 图纸预览页")
+async def drawing_preview(work_order_id: UUID, attachment_id: UUID,
+    user: AuthenticatedUser = Depends(require_permissions(["mes:work_order:list"]))):
+    from .drawing_service import drawing_service
+    return success_response(await drawing_service.preview(work_order_id, attachment_id, user))
+
+
+@router.get("/work-orders/{work_order_id}/drawings/{attachment_id}/preview/{page_no}", summary="读取工单 PDF 图纸预览图")
+async def drawing_preview_page(work_order_id: UUID, attachment_id: UUID, page_no: int,
+    user: AuthenticatedUser = Depends(require_permissions(["mes:work_order:list"]))):
+    from .drawing_service import drawing_service
+    return Response(await drawing_service.preview_page(work_order_id, attachment_id, page_no, user), media_type="image/png")
+
+
 @router.get("/reworks", summary="查询返工报工明细及返修安排")
 async def reworks(query: ReworkQuery = Depends(), user: AuthenticatedUser = Depends(require_permissions(["mes:production_report:list"]))):
     return paginated_response(**await production_service.reworks(query, user))

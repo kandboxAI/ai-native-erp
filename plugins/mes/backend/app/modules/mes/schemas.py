@@ -128,7 +128,7 @@ class WorkOrderCreate(BaseModel):
     surface_treatment_snapshot: str | None = Field(default=None, max_length=500)
     process_requirement_snapshot: str | None = Field(default=None, max_length=4000)
     outsourced_due_at: datetime | None = None
-    drawing_attachment_ids: list[UUID] | None = Field(default=None, max_length=2)
+    drawing_attachment_ids: list[UUID] | None = Field(default=None, max_length=20)
     drawing_revision_label: str | None = Field(default=None, max_length=128)
     processing_type_code: Literal["in_house", "outsourced", "purchased"] = "in_house"
     org_id: UUID | None = None
@@ -591,7 +591,7 @@ class ProcessTemplateBody(BaseModel):
 
 class WorkOrderDrawingUpdate(BaseModel):
     version_no: int = Field(ge=1)
-    attachment_ids: list[UUID] = Field(default_factory=list, min_length=1, max_length=2)
+    attachment_ids: list[UUID] = Field(default_factory=list, min_length=1, max_length=20)
     revision_label: str | None = Field(default=None, max_length=128)
     change_note: str = Field(min_length=1, max_length=2000)
 

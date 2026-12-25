@@ -1,5 +1,5 @@
 """产品新建时绑定图纸，复用 L1 文件生命周期及现有工单下载鉴权。"""
-from .drawing_formats import MAX_DRAWING_BYTES, analysis_kind, drawing_kind, upload_limit
+from .drawing_formats import MAX_DRAWING_BYTES, analysis_kind, quotation_kind, content_type, upload_limit
 
 from app.core.exceptions import AppException
 from app.modules.file.service import register_file_scene, service as files
@@ -18,17 +18,18 @@ register_file_scene(
 
 
 def validate_product_files(rows):
-    kinds = []
+    if len(rows) > 20:
+        raise AppException("每项货品最多 20 份附件", 422)
     for row in rows:
-        kind = drawing_kind(row.original_file_name)
+        kind = quotation_kind(row.original_file_name)
         allowed = {"application/pdf"} if kind == "pdf" else {"application/step", "application/octet-stream"}
         if kind == "model" and analysis_kind(row.original_file_name) != "step":
             allowed = {"application/octet-stream", "image/vnd.dwg", "image/vnd.dxf", "application/dxf", "image/jpeg", "image/png"}
+        if kind == "other":
+            allowed = {content_type(row.original_file_name)}
         if kind is None or row.content_type not in allowed:
             raise AppException("图纸或模型格式不支持，或文件类型不匹配", 422)
-        kinds.append(kind)
-    if len(set(kinds)) != len(kinds):
-        raise AppException("每个货品最多一份 PDF 和一份其他原件；请替换对应文件", 422)
+
 
 
 async def append_revision(session, order, ids, number, label, note, user):

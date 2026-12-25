@@ -76,11 +76,7 @@ export function mergeProductDrawingSelection(
   );
 }
 export async function uploadProductDrawings(files: ProductDrawing[] = []) {
-  if (
-    files.length > 2 ||
-    new Set(files.map((file) => file.kind)).size !== files.length
-  )
-    throw new Error("每个货品只允许一份 PDF 和一份其他原件");
+  if (files.length > 20) throw new Error("每项货品最多 20 份附件");
   const ids: string[] = [];
   for (const file of files) {
     if (!file.id) {

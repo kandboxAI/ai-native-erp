@@ -18,6 +18,7 @@ class SalesOrderLineBody(StrictBody):
     quotation_line_id: UUID
     quotation_version_no: int = Field(ge=1)
     quotation_tier_id: UUID | None = None
+    additional_item_codes: list[str] | None = Field(default=None, max_length=30)
     quantity: Quantity
     unit_price: Money
     discount_rate: Decimal | None = Field(default=None, ge=Decimal("0.7"), le=1, max_digits=5, decimal_places=4, allow_inf_nan=False)

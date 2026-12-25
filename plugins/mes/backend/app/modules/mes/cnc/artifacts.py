@@ -20,6 +20,51 @@ def artifact_path(output: Path, filename: str) -> Path:
     return path
 
 
+def legacy_pdf_preview(path: Path, documents: list[dict]) -> Path:
+    """旧核价任务只补生成整页预览缓存，不重跑识别或改写历史产物。"""
+    import logging
+    from tempfile import NamedTemporaryFile
+    from uuid import UUID
+
+    from ..drawing_preview import render_pdf_page
+    from ..pdf_preview import PreviewRenderer
+
+    for document in documents:
+        if document.get("preview_font_version") or document.get("source_format"):
+            continue
+        for page in document.get("pages", []):
+            if page.get("image") != path.name:
+                continue
+            try:
+                stem = UUID(document["file_id"])
+                number = int(page["number"])
+                if number < 1 or path.name != f"{stem}-page-{number}.png":
+                    return path
+                target = artifact_path(path.parent, f"{path.stem}-cjk-v1.png")
+                if target.is_file():
+                    return target
+                source = artifact_path(path.parent, f"{stem}.pdf")
+                if not source.is_file():
+                    return path
+                patched = PreviewRenderer(source).patched_page(number - 1)
+                if not patched:
+                    return path
+                data = render_pdf_page(patched, 1)
+                temp = NamedTemporaryFile(dir=path.parent, delete=False)
+                pending = Path(temp.name)
+                try:
+                    with temp:
+                        temp.write(data)
+                    pending.replace(target)
+                finally:
+                    pending.unlink(missing_ok=True)
+                return target
+            except Exception:
+                logging.getLogger(__name__).warning("历史图纸预览更新失败，保留原预览")
+                return path
+    return path
+
+
 def ocr_zip(analysis: dict, output: Path) -> bytes:
     buffer = BytesIO()
     pages = [

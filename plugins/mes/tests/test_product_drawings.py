@@ -102,11 +102,10 @@ def test_drawing_payload_rejects_duplicate_and_excess_files(values):
     with pytest.raises(ValidationError): WorkOrderCreate(**body(**values))
 
 
-def test_same_kind_files_cannot_be_created_and_label_is_optional(monkeypatch):
+def test_same_kind_files_can_be_created_and_label_is_optional(monkeypatch):
     user, rows, _, commits, _ = fixture(monkeypatch, [("a.pdf", "application/pdf"), ("b.pdf", "application/pdf")])
-    with pytest.raises(AppException, match="最多一份"):
-        asyncio.run(service.create_work_order(WorkOrderCreate(**body(drawing_attachment_ids=[r.id for r in rows])), user))
-    assert not commits
+    asyncio.run(service.create_work_order(WorkOrderCreate(**body(drawing_attachment_ids=[r.id for r in rows])), user))
+    assert commits
 
 
 @pytest.mark.parametrize("name,mime", [

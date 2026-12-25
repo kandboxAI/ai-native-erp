@@ -1,3 +1,5 @@
+import asyncio
+from .drawing_preview import inspect_pdf, render_pdf_page
 from io import BytesIO
 from pathlib import Path
 from typing import Literal
@@ -13,10 +15,9 @@ from app.core.response import success_response, paginated_response
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
 from .quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationCncBody, QuotationAdoptBody, QuotationApprovalBody, QuotationFinalApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
-from . import quotation_alerts
-from .quotation_schemas import QuotationExportContact, QuotationFinalReviewSubmission
+from .quotation_schemas import ManualCost, ManualMaterial, QuotationExportContact, QuotationFinalReviewSubmission
 from .drawing_formats import drawing_limits_mb
-from .quotation_service import service
+from .quotation_service import calculate_manual_cost, service
 from .quotation_repository import repository
 from .quotation_exports import workbook
 from .quotation_imports import import_template, inspect_import
@@ -49,7 +50,9 @@ async def template(user=Depends(require_permissions([LIST, "mes:quotation:manage
 async def preview(file: UploadFile = File(...), user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
     if not (file.filename or "").lower().endswith(".xlsx"):
         raise AppException("请上传系统模板格式的 .xlsx 文件", 422)
-    return success_response(inspect_import(await file.read(MAX_BYTES+1)))
+    async with get_session_context() as session:
+        options = await service.fee_options(session)
+    return success_response(inspect_import(await file.read(MAX_BYTES+1), options))
 
 
 @router.get("")
@@ -61,11 +64,6 @@ async def listing(keyword: str = Query("", max_length=128), status: str = Query(
 @router.get("/customers")
 async def customers(org_id: UUID | None = None, user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
     return success_response(await service.customers(org_id, user))
-
-
-@router.get("/browser-alerts")
-async def browser_alerts(user=Depends(require_permissions([LIST]))):
-    return success_response({"items": await quotation_alerts.list_alerts(user)})
 
 
 @router.post("/files")
@@ -96,7 +94,7 @@ async def cnc_progress(identifier: UUID,
 
 @router.get("/{identifier}/exchange-rate")
 async def exchange_rate(identifier: UUID, quote_currency: Literal["CNY", "EUR", "USD"],
-        user=Depends(require_permissions([LIST, "mes:quotation:price", "mes:quote:list"]))):
+        user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
     return success_response(await service.exchange_rate(identifier, quote_currency, user))
 
 
@@ -114,6 +112,32 @@ async def delete_draft(identifier: UUID, version_no: int = Query(ge=1),
 @router.post("/{identifier}/submit")
 async def save_and_submit(identifier: UUID, body: QuotationBody, user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
     return success_response(await service.save(identifier, body, user, submit=True))
+
+
+@router.get("/{identifier}/manual-materials")
+async def manual_materials(identifier: UUID, convert: bool = True, user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
+    return success_response(await service.manual_materials(identifier, user, convert=convert))
+
+
+@router.post("/{identifier}/manual-materials")
+async def add_manual_material(identifier: UUID, body: ManualMaterial, convert: bool = True,
+                              user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
+    try:
+        return success_response(await service.manual_materials(identifier, user, body, convert=convert))
+    except IntegrityError as exc:
+        raise AppException("材料库已变化，请重新打开核价窗口", 409) from exc
+
+
+@router.post("/manual-cost/batch-preview")
+async def batch_manual_cost(body: list[ManualCost], user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
+    if not 1 <= len(body) <= 500:
+        raise AppException("一次请选择 1 至 500 项货品", 422)
+    return success_response([calculate_manual_cost(item) for item in body])
+
+
+@router.post("/manual-cost/preview")
+async def preview_manual_cost(body: ManualCost, user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
+    return success_response(calculate_manual_cost(body))
 
 
 @router.put("/{identifier}/engineering")
@@ -193,6 +217,51 @@ async def export(identifier: UUID, with_drawings: bool = False, user=Depends(req
     return await export_file(identifier, with_drawings, user)
 
 
+async def write_original(session, archive, binding, user, total, folder=""):
+    original, raw = await files.read_content(session, binding.attachment_id, user=user)
+    total += len(raw)
+    if total > 200 * 1024 * 1024:
+        raise AppException("打包原件超过 200MB，请分批下载", 413)
+    name = Path(original.original_file_name.replace("\\", "/")).name
+    path = folder + name
+    number = 1
+    while path in archive.NameToInfo:
+        number += 1
+        path = f"{folder}{number}_{name}"
+    archive.writestr(path, raw)
+    return total
+
+
+@router.get("/{identifier}/lines/{line_id}/attachments")
+async def line_archive(identifier: UUID, line_id: UUID, user=Depends(require_permissions([LIST]))):
+    async with get_session_context() as session:
+        quote = await repository.get(session, identifier, user, LIST)
+        bindings = await repository.line_files(session, quote, line_id)
+        if not bindings:
+            raise AppException("该货品没有已保存的附件", 404)
+        output = BytesIO()
+        total = 0
+        with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+            for binding in bindings:
+                total = await write_original(session, archive, binding, user, total)
+    return Response(output.getvalue(), media_type="application/zip",
+                    headers={"Cache-Control": "no-store", "Content-Disposition": "attachment; filename=drawings.zip"})
+
+
+@router.get("/{identifier}/lines/{line_id}/files/{attachment_id}/preview")
+async def pdf_preview(identifier: UUID, line_id: UUID, attachment_id: UUID, user=Depends(require_permissions([LIST]))):
+    content = await service.drawing_content(identifier, line_id, attachment_id, user)
+    return success_response({"pages": await asyncio.to_thread(inspect_pdf, content)})
+
+
+@router.get("/{identifier}/lines/{line_id}/files/{attachment_id}/preview/{page_no}")
+async def pdf_page(identifier: UUID, line_id: UUID, attachment_id: UUID, page_no: int,
+                   user=Depends(require_permissions([LIST]))):
+    content = await service.drawing_content(identifier, line_id, attachment_id, user)
+    return Response(await asyncio.to_thread(render_pdf_page, content, page_no), media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
 @router.post("/{identifier}/export")
 async def export_with_contact(identifier: UUID, body: QuotationExportContact, with_drawings: bool = False,
                               user=Depends(require_permissions([LIST, EXPORT]))):
@@ -216,12 +285,7 @@ async def export_file(identifier, with_drawings, user, *, contact=None):
                 archive.writestr(name+".xlsx", content)
                 for index, line in enumerate(await repository.lines(session, quote), 1):
                     for binding in await repository.files(session, line.id):
-                        original, raw = await files.read_content(session, binding.attachment_id, user=user)
-                        total += len(raw)
-                        if total > 200*1024*1024:
-                            raise AppException("打包原件超过 200MB，请分批下载", 413)
-                        safe_name = Path(original.original_file_name.replace("\\", "/")).name
-                        archive.writestr(f"drawings/{index}/{safe_name}", raw)
+                        total = await write_original(session, archive, binding, user, total, f"drawings/{index}/")
             content, media, suffix = output.getvalue(), "application/zip", ".zip"
     return Response(content, media_type=media, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{url_quote(name+suffix)}",
                                                          "Cache-Control": "no-store"})
