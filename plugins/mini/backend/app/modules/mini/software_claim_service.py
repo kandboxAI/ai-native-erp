@@ -18,6 +18,7 @@ from . import payroll_calc as calc
 from . import repository
 from .employee_mcp_manifest import manifest_hash
 from .employee_mcp_models import SoftwareClaim, SoftwareClaimFile, SoftwareClaimItem
+from .pending_file import described_pending
 from .software_claim_files import BUSINESS_TYPE, SCENE
 from .software_claim_period import allowed_period_months, billing_problem, resolved_billing_month
 
@@ -240,7 +241,7 @@ async def _all_evidence_ready(session, user, row, declared) -> bool:
     if len(ids) != len(declared):
         return False
     try:
-        actual = await files.pending_items(session, ids, user=user, scene_code=SCENE, include_integrity=True)
+        actual = await described_pending(session, ids, user=user, scene_code=SCENE)
     except AppException:
         return False
     return manifest_hash(actual) == row.evidence_manifest_hash
@@ -258,7 +259,7 @@ async def complete_upload(user, claim_id, file_id):
         if expected is None:
             raise AppException("此文件不是本次预定凭证的有效上传票据", status_code=409)
         await files.complete_upload(file_id, user)
-        uploaded = await files.pending_items(session, [file_id], user=user, scene_code=SCENE, include_integrity=True)
+        uploaded = await described_pending(session, [file_id], user=user, scene_code=SCENE)
         if not uploaded or any(uploaded[0].get(key) != value for key, value in invoice_data(expected).items()):
             raise AppException("上传凭证与预定清单不一致，请重新准备", status_code=409)
         if await _all_evidence_ready(session, user, row, declared):
@@ -308,7 +309,7 @@ async def detail(user, claim_id):
                 attachments = [{"id": str(item.id), "file_name": item.original_file_name,
                                 "file_size": item.file_size, "content_type": item.content_type} for item in bound]
             else:
-                pending = await files.pending_items(session, ids, user=user, scene_code=SCENE, include_integrity=True)
+                pending = await described_pending(session, ids, user=user, scene_code=SCENE)
                 attachments = [{"id": item["id"], "file_name": item["file_name"], "file_size": item["file_size"],
                                 "content_type": item["content_type"], "content_md5": item["content_md5"]} for item in pending]
         return {**summary(row, items, attachments), "employee_name": await employee_repo.display_name(session, person),
@@ -360,7 +361,7 @@ async def approve(user, claim_id):
         ids = [item.file_id for item in declared if item.file_id]
         if len(ids) != len(declared):
             raise AppException("凭证尚未全部上传", status_code=409)
-        actual = await files.pending_items(session, ids, user=user, scene_code=SCENE, include_integrity=True)
+        actual = await described_pending(session, ids, user=user, scene_code=SCENE)
         if manifest_hash(actual) != row.evidence_manifest_hash:
             raise AppException("实际凭证与准备时声明的清单不同，请重新准备", status_code=409)
         # 本人确认时即绑定凭证；工资核算由管理员执行，不能代员工 bind 待绑定文件。

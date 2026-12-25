@@ -30,7 +30,7 @@ export default async ({ mode }: ConfigEnv): Promise<UserConfigExport> => {
   const agentRuntimeApiTarget =
     agentRuntimeEnv.VITE_AGENT_RUNTIME_API_TARGET || "http://127.0.0.1:8000";
   const apiBaseUrl =
-    agentRuntimeEnv.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+    agentRuntimeEnv.VITE_API_BASE_URL || "http://127.0.0.1:8020";
   const devHost =
     process.env.VITE_DEV_HOST || agentRuntimeEnv.VITE_DEV_HOST || "0.0.0.0";
   const usePolling =

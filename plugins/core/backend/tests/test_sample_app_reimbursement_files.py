@@ -120,7 +120,8 @@ def test_pending_invoice_recheck_denies_invalid_files(monkeypatch, change):
     from app.modules.file import service as file_module
     from app.framework.datetime_local import local_now
     user=SimpleNamespace(user_id=uuid4())
-    row=SimpleNamespace(uploader_user_id=user.user_id,status_code="pending",scene_code=reimbursement_files.SCENE,
+    org_id=uuid4()
+    row=SimpleNamespace(uploader_user_id=user.user_id,org_id=org_id,status_code="pending",scene_code=reimbursement_files.SCENE,
                         expires_at=local_now()+timedelta(hours=1))
     if change=="other_user": row.uploader_user_id=uuid4()
     if change=="expired": row.expires_at=local_now()-timedelta(seconds=1)
@@ -128,4 +129,4 @@ def test_pending_invoice_recheck_denies_invalid_files(monkeypatch, change):
     if change=="bound": row.status_code="bound"
     monkeypatch.setattr(file_module.repository,"upload_for_ingest",AsyncMock(return_value=row))
     with pytest.raises(AppException):
-        run(file_module.service.pending_items(None,[uuid4()],user=user,scene_code=reimbursement_files.SCENE))
+        run(file_module.service.read_pending_for_ingest(None,uuid4(),user=user,org_id=org_id,scene_code=reimbursement_files.SCENE))

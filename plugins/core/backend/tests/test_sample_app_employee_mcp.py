@@ -105,7 +105,7 @@ def env(monkeypatch):
     monkeypatch.setattr(repo, "invoice_manifest", AsyncMock(return_value=[expected]))
     monkeypatch.setattr(repo, "next_request", AsyncMock(return_value=None))
     monkeypatch.setattr(repo, "own_result", AsyncMock(return_value=None))
-    monkeypatch.setattr(service.files, "pending_items", AsyncMock(return_value=[{**invoice, "id": str(expected.file_id)}]))
+    monkeypatch.setattr(service, "described_pending", AsyncMock(return_value=[{**invoice, "id": str(expected.file_id)}]))
     monkeypatch.setattr(service.files, "bind", AsyncMock())
     monkeypatch.setattr(service.repository, "add_reimbursement", AsyncMock(return_value=SimpleNamespace(id=uuid4(), amount=row.amount, status_code="submitted")))
     return SimpleNamespace(user=user, person=person, row=row, session=session, invoice=invoice, expected=expected)
@@ -211,7 +211,7 @@ def test_attachment_binding_failure_prevents_commit(env):
 def test_invoice_manifest_is_checked_before_human_approval(env):
     repo.request_files.return_value = [SimpleNamespace(file_id=uuid4())]
     env.row.invoice_manifest_hash = manifest_hash([{"file_name": "a.pdf", "file_size": 1, "content_md5": "original"}])
-    service.files.pending_items.return_value = [{"file_name": "b.pdf", "file_size": 1, "content_md5": "changed"}]
+    service.described_pending.return_value = [{"file_name": "b.pdf", "file_size": 1, "content_md5": "changed"}]
     with pytest.raises(AppException):
         run(service.approve(env.user, env.row.id))
     assert env.row.approved_at is None
@@ -335,7 +335,7 @@ def test_uploaded_metadata_must_match_declaration_before_linking(env, monkeypatc
     env.row.status_code = "preparing"
     repo.request_files.return_value = []
     monkeypatch.setattr(service.files, "complete_upload", AsyncMock())
-    service.files.pending_items.return_value = [{**env.invoice, "file_size": 101}]
+    service.described_pending.return_value = [{**env.invoice, "file_size": 101}]
     with pytest.raises(AppException):
         run(service.complete_upload(env.user, env.row.id, env.expected.file_id))
     env.session.add.assert_not_called()
@@ -400,7 +400,7 @@ def test_mcp_request_cannot_use_manual_edit_endpoint(env):
 
 def test_submit_rechecks_original_manifest_after_human_approval(env):
     env.row.status_code, env.row.approved_at = "approved", utc_now()
-    service.files.pending_items.return_value = [{**env.invoice, "file_name": "replacement.pdf"}]
+    service.described_pending.return_value = [{**env.invoice, "file_name": "replacement.pdf"}]
     with pytest.raises(AppException):
         run(service.submit(env.user, env.row.id))
     service.repository.add_reimbursement.assert_not_awaited()
@@ -515,7 +515,7 @@ def test_submitted_portal_detail_keeps_owned_invoice_metadata(env, monkeypatch):
     assert listing.await_args.args[2] == [env.row.reimbursement_id]
     assert data["status"] == "submitted"
     assert data["subject"] == "正式单据的事由" and data["amount"] == "20.00"
-    service.files.pending_items.assert_not_awaited()
+    service.described_pending.assert_not_awaited()
 
 
 def test_formal_history_and_detail_use_employee_not_creator():

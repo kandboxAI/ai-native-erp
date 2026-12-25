@@ -11,6 +11,7 @@ from app.modules.user_profile.service import service as users
 from app.modules.user_profile.schemas import UserListQuery
 from . import employee_mcp_repository as repo, repository
 from .employee_mcp_models import EmployeeUser, EmployeeExpenseRequest, EmployeeExpenseFile, EmployeeExpenseInvoice
+from .pending_file import described_pending
 from .reimbursement_files import SCENE, BUSINESS_TYPE
 from .employee_mcp_manifest import manifest_hash
 
@@ -191,7 +192,7 @@ async def verified_invoices(session, user, row):
     if (not expected or not row.invoice_manifest_hash or len(expected) != len(ids)
             or {item.file_id for item in expected} != set(ids)):
         raise AppException("原定发票尚未全部上传或已变化，请重新准备申请", status_code=409)
-    actual = await files.pending_items(session, ids, user=user, scene_code=SCENE, include_integrity=True)
+    actual = await described_pending(session, ids, user=user, scene_code=SCENE)
     if (manifest_hash(actual) != row.invoice_manifest_hash
             or {tuple(invoice_data(item).values()) for item in expected}
             != {tuple(item[key] for key in ("file_name", "content_type", "file_size", "content_md5")) for item in actual}):
@@ -333,7 +334,7 @@ async def detail(user, request_id):
                     "request_id": str(row.id)}
         inactive = row.status_code in {"superseded", "legacy"} or row.expires_at <= utc_now()
         links = await repo.request_files(session, row.id) if not inactive else []
-        items = await files.pending_items(session, [link.file_id for link in links], user=user, scene_code=SCENE, include_integrity=True) if links else []
+        items = await described_pending(session, [link.file_id for link in links], user=user, scene_code=SCENE) if links else []
         person = await repo.active_employee(session, row.employee_id)
         person_name = await repo.display_name(session, person)
         state = row.status_code if row.status_code != "ready" else "awaiting_confirmation"
@@ -399,7 +400,7 @@ async def complete_upload(user, request_id, file_id):
         if expected is None:
             raise AppException("此文件不是本次预定清单的有效上传票据，请重新准备", status_code=409)
         await files.complete_upload(file_id, user)
-        uploaded = await files.pending_items(session, [file_id], user=user, scene_code=SCENE, include_integrity=True)
+        uploaded = await described_pending(session, [file_id], user=user, scene_code=SCENE)
         if not uploaded or any(uploaded[0].get(key) != value for key, value in invoice_data(expected).items()):
             raise AppException("上传原件与预定清单不一致，请重新准备", status_code=409)
         await repo.insert(session, EmployeeExpenseFile(org_id=row.org_id, request_id=row.id, file_id=file_id,
