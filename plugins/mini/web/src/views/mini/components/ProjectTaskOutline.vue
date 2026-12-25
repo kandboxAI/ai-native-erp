@@ -188,11 +188,12 @@ async function move() {
         <template #default="{ row }">
           <template v-if="row.children.length">
             {{ row.done }} / {{ row.total }} 完成
-            <el-progress :percentage="Math.round(100 * row.done / row.total)" :show-text="false" />
+
           </template>
           <el-tag v-else :type="row.status_code === 'done' ? 'success' : row.status_code === 'blocked' ? 'danger' : 'info'">
             {{ labels.get(row.status_code) || row.status_code }}
           </el-tag>
+          <el-progress :percentage="row.progress_rate" />
         </template>
       </el-table-column>
       <el-table-column label="预计 / 实际 (h)" width="135" align="right">

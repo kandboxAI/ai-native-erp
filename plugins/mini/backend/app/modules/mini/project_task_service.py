@@ -12,9 +12,9 @@ from . import project_task_repository as repo
 from . import milestone_repository
 from . import project_spec_repository as spec_repo
 from . import project_spec_service as spec_service
-from .project_access_service import can_analyze_project, require_project
+from .project_access_service import can_manage_project, current_employee, leads, require_project
 from . import dependency_repository as dependencies
-from .task_outline import TaskOutline, MAX_DEPTH
+from .task_outline import TaskOutline, MAX_DEPTH, task_progress, progress_for
 from . import access_repository
 from .project_task_schemas import ProjectTaskBody, ProjectTaskPatch, task_choices
 
@@ -24,28 +24,48 @@ def dump_task(row, tags, people, projects=(), participant_ids=()):
     person = next((item for item in people if item["id"] == str(row.assignee_employee_id)), None)
     project = next((item for item in projects if item["id"] == str(row.project_id)), {})
     names = {item["id"]: item["full_name"] for item in people}
-    return {**values, "tags": tags, "estimated_hours": float(row.estimated_hours),
+    employee_id = project.get("current_employee_id")
+    related = employee_id and (str(row.assignee_employee_id) == employee_id or
+                               any(str(identity) == employee_id for identity in participant_ids))
+    return {**values, "progress_rate": task_progress(row), "can_update_status": bool(project.get("can_manage") or related), "tags": tags, "estimated_hours": float(row.estimated_hours),
             "actual_hours": float(row.actual_hours), "assignee_name": person["full_name"] if person else None,
             "project_name": project.get("project_name", ""), "org_name": project.get("org_name", ""),
             "participant_employee_ids": [str(identity) for identity in participant_ids],
             "participants": [{"employee_id": str(identity), "full_name": names.get(str(identity))} for identity in participant_ids]}
 
 
+async def project_memberships(scope):
+    """项目中心的员工视图只返回本人所属项目的基本信息。"""
+    async with get_session_context() as session:
+        employee = await current_employee(session, scope)
+        if employee is None:
+            return []
+        projects = await repo.employee_projects(session, employee)
+        return [{"id": str(p.id), "project_name": p.project_name, "project_no": p.project_no,
+                 "status_code": p.status_code, "planned_end_date": p.planned_end_date,
+                 "is_manager": leads(p, employee)} for p in projects]
+
+
 async def _options(session, scope, project_id=None):
     projects = await repo.projects(session, scope)
-    if repo.manages_projects(scope.user):
+    admin = repo.manages_projects(scope.user)
+    employee = None if admin else await current_employee(session, scope)
+    if admin:
         orgs = await access_repository.organizations(session, scope.user, scope.selected_org_id)
     else:
         orgs = await repo.organizations_for_projects(session, projects)
     org_names = {row["id"]: row["org_name"] for row in orgs}
     org_ids = {row.org_id for row in projects}
+    members = await repo.member_ids_for_projects(session, projects)
+    visible_people = {key for ids in members.values() for key in ids}
     people = []
     for org_id in sorted(org_ids, key=str):
         people.extend({**person, "org_id": str(org_id), "org_name": org_names.get(org_id, "")}
-                      for person in await repo.employees(session, org_id))
-    members = await repo.member_ids_for_projects(session, projects)
+                      for person in await repo.employees(session, org_id) if admin or person["id"] in visible_people)
     return {"projects": [{"id": str(row.id), "project_name": row.project_name,
                           "org_id": str(row.org_id), "org_name": org_names.get(row.org_id, ""),
+                          "can_manage": admin or leads(row, employee),
+                          "current_employee_id": str(employee.id) if employee and row.org_id == employee.org_id else None,
                           "member_employee_ids": members.get(row.id, [])} for row in projects],
             "assignees": people, "tags": await repo.project_tags(session, scope, project_id),
             "statuses": task_choices("mini_project_task_status"),
@@ -59,7 +79,7 @@ async def project_profile(scope, project_id):
             "project_no", "status_code", "phase_name", "priority_code", "manager_employee_id",
             "description", "goal", "planned_start_date", "planned_end_date", "actual_start_date", "actual_end_date",
         })
-        profile["can_analyze"] = await can_analyze_project(session, scope, project)
+        profile["can_analyze"] = await can_manage_project(session, scope, project)
         return profile
 
 
@@ -129,15 +149,19 @@ async def task_detail(scope, project_id, task_id):
         tags = await repo.tags_for_tasks(session, project.org_id, [row.id])
         people = await repo.employees(session, project.org_id)
         participants = await repo.participants_for_tasks(session, project.org_id, [row.id])
+        admin = repo.manages_projects(scope.user)
+        employee = None if admin else await current_employee(session, scope)
         result = dump_task(row, [tag.tag_name for tag in tags], people,
-                         [{"id": str(project.id), "project_name": project.project_name}],
-                         [participant.employee_id for participant in participants])
+                           [{"id": str(project.id), "project_name": project.project_name,
+                             "can_manage": admin or leads(project, employee),
+                             "current_employee_id": str(employee.id) if employee and employee.org_id == project.org_id else None}],
+                           [participant.employee_id for participant in participants])
         result["has_children"] = await repo.has_children(session, row)
         return result
 
 
-async def collaboration_task(session, scope, project_id, task_id):
-    project = await require_project(session, scope, project_id)
+async def collaboration_task(session, scope, project_id, task_id, *, manage=False):
+    project = await require_project(session, scope, project_id, lock=manage, manage=manage)
     task = await repo.task(session, project.org_id, project.id, task_id)
     if task is None:
         raise AppException(message="任务不存在或不属于当前项目", status_code=404)
@@ -157,10 +181,16 @@ async def collaboration(scope, project_id, task_id, before=None):
         if before is None:
             manager = spec_service.manager(scope.user)
             contracts = await spec_service.can_read_contract(session, scope.user, task)
+            requirements = await spec_repo.task_requirements(session, task, manager, contracts)
+            private_sources = {r.knowledge_version_id for r in requirements if r.knowledge_version_id and not r.is_shared}
+            readable = {}
+            if private_sources:
+                project = await require_project(session, scope, project_id)
+                _, readable = await spec_service.knowledge_sources(session, scope.user, project, private_sources)
             result["requirements"] = [
                 {"requirement_no": item.requirement_no, "title": item.title,
                  "description": item.description, "acceptance_criteria": item.acceptance_criteria}
-                for item in await spec_repo.task_requirements(session, task, manager, contracts)
+                for item in requirements if item.is_shared or not item.knowledge_version_id or item.knowledge_version_id in readable
             ]
             result.update(await task_links(session, task))
             items = await repo.subtasks(session, task)
@@ -177,20 +207,16 @@ async def comment(scope, project_id, task_id, body):
 
 
 async def create_subtask(scope, project_id, task_id, body):
-    if not repo.manages_projects(scope.user):
-        raise AppException(message="无权新增检查项", status_code=403)
     async with get_session_context() as session:
-        task = await collaboration_task(session, scope, project_id, task_id)
+        task = await collaboration_task(session, scope, project_id, task_id, manage=True)
         row = repo.add_subtask(session, task, body.title, scope.user_id)
         repo.record_activity(session, task, scope.user, "subtask_created", f"新增检查项「{row.title}」")
         await session.commit()
 
 
 async def change_subtask(scope, project_id, task_id, subtask_id, body):
-    if body is None and not repo.manages_projects(scope.user):
-        raise AppException(message="无权删除检查项", status_code=403)
     async with get_session_context() as session:
-        task = await collaboration_task(session, scope, project_id, task_id)
+        task = await collaboration_task(session, scope, project_id, task_id, manage=body is None)
         row = await repo.subtask(session, task, subtask_id)
         if row is None:
             raise AppException(message="检查项不存在或已删除", status_code=404)
@@ -254,10 +280,8 @@ def check_dependency_graph(edges, predecessor_id, task_id):
 
 
 async def change_dependency(scope, project_id, task_id, predecessor_id, *, remove=False):
-    if not repo.manages_projects(scope.user):
-        raise AppException(message="无权调整任务依赖", status_code=403)
     async with get_session_context() as session:
-        project = await require_project(session, scope, project_id, lock=True)
+        project = await require_project(session, scope, project_id, lock=True, manage=True)
         task = await repo.task(session, project.org_id, project.id, task_id)
         first = await repo.task(session, project.org_id, project.id, predecessor_id)
         if not task or not first:
@@ -290,7 +314,7 @@ async def gantt(scope, project_id):
         edges = await dependencies.graph(session, project)
         milestones = await milestone_repository.milestones(session, project)
         return {
-            "items": tree.items, "can_manage": repo.manages_projects(scope.user),
+            "items": tree.items, "can_manage": await can_manage_project(session, scope, project),
             "schedule": {str(key): row.model_dump(mode="json", include={
                 "planned_start_at", "planned_end_at", "updated_at",
             }) for key, row in tree.tasks.items() if not tree.children.get(key)},
@@ -302,10 +326,8 @@ async def gantt(scope, project_id):
 
 
 async def shift_schedule(scope, project_id, task_id, body):
-    if not repo.manages_projects(scope.user):
-        raise AppException(message="无权调整排期", status_code=403)
     async with get_session_context() as session:
-        project = await require_project(session, scope, project_id, lock=True)
+        project = await require_project(session, scope, project_id, lock=True, manage=True)
         row = await repo.task(session, project.org_id, project.id, task_id)
         if row is None:
             raise AppException(message="任务不存在或不属于当前项目", status_code=404)
@@ -330,7 +352,7 @@ async def task_outline(scope, project_id):
         project = await require_project(session, scope, project_id)
         tree = TaskOutline(await repo.outline_rows(session, scope, project))
         return {"items": tree.items, "revision": tree.revision, "max_depth": MAX_DEPTH,
-                "can_manage": repo.manages_projects(scope.user)}
+                "can_manage": await can_manage_project(session, scope, project)}
 
 
 async def check_split(session, project, parent):
@@ -343,10 +365,8 @@ async def check_split(session, project, parent):
 
 
 async def move_task(scope, project_id, task_id, body):
-    if not repo.manages_projects(scope.user):
-        raise AppException(message="无权移动任务", status_code=403)
     async with get_session_context() as session:
-        project = await require_project(session, scope, project_id, lock=True)
+        project = await require_project(session, scope, project_id, lock=True, manage=True)
         tree = TaskOutline(await repo.outline_rows(session, scope, project))
         order = tree.move_order(task_id, body)
         await check_split(session, project, body.parent_task_id)
@@ -360,11 +380,13 @@ async def move_task(scope, project_id, task_id, body):
 
 async def save_task(scope, project_id, task_id, body: ProjectTaskBody | ProjectTaskPatch, *,
                     parent_id=None, requirement_id=None, requirement_version=None):
-    if not repo.manages_projects(scope.user) and (
-            not isinstance(body, ProjectTaskPatch) or body.model_fields_set != {"status_code"}):
-        raise AppException(message="只能修改任务状态", status_code=403)
     async with get_session_context() as session:
         project = await require_project(session, scope, project_id, lock=True)
+        admin = repo.manages_projects(scope.user)
+        employee = None if admin else await current_employee(session, scope)
+        manages = admin or leads(project, employee)
+        if not manages and (not isinstance(body, ProjectTaskPatch) or body.model_fields_set != {"status_code"}):
+            raise AppException("仅项目负责人或授权管理人员可编辑任务", status_code=403)
         if requirement_id is not None:
             if task_id or parent_id:
                 raise AppException(message="请从需求新建独立任务", status_code=422)
@@ -378,7 +400,11 @@ async def save_task(scope, project_id, task_id, body: ProjectTaskBody | ProjectT
             raise AppException(message="任务不存在或不属于当前项目", status_code=404)
         current_participants = await repo.participants_for_tasks(session, project.org_id, [row.id]) if row else []
         previous_ids = {item.employee_id for item in current_participants}
+        if not manages and (not employee or employee.org_id != project.org_id or not row or
+                            (employee.id != row.assignee_employee_id and employee.id not in previous_ids)):
+            raise AppException("只能修改本人负责或参与的任务状态", status_code=403)
         current_tags = await repo.tags_for_tasks(session, project.org_id, [row.id]) if row else []
+        requested_rate = body.progress_rate
         if isinstance(body, ProjectTaskPatch):
             if row is None:
                 raise AppException(message="局部修改必须指定已有任务", status_code=422)
@@ -398,13 +424,20 @@ async def save_task(scope, project_id, task_id, body: ProjectTaskBody | ProjectT
                 raise AppException(message="负责人必须是项目所属组织的在职人员", status_code=422)
             if not await repo.is_project_member(session, project, body.assignee_employee_id):
                 raise AppException(message="负责人必须是该项目的成员", status_code=422)
+        if not admin:
+            for identity in set(participant_ids) - previous_ids:
+                if not await repo.is_project_member(session, project, identity):
+                    raise AppException("请从当前项目成员中选择参与者", status_code=422)
         active_people = {item["id"] for item in people if item["employment_status_code"] == "active"}
         if any(str(identity) not in active_people for identity in set(participant_ids) - previous_ids):
             raise AppException(message="参与者必须是项目所属组织的在职人员", status_code=422)
         values = body.model_dump(exclude={"tags", "participant_employee_ids"})
+        previous_rate = task_progress(row) if row else 0
+        previous_hours = row.actual_hours if row else 0
+        values["progress_rate"] = progress_for(values["status_code"], requested_rate, previous_rate)
         if row:
             await check_dependency_status(session, row, values["status_code"])
-        if row and any(getattr(row, key) != values[key] for key in ("status_code", "estimated_hours", "actual_hours")):
+        if row and (previous_rate != values["progress_rate"] or any(getattr(row, key) != values[key] for key in ("status_code", "estimated_hours", "actual_hours"))):
             if await repo.has_children(session, row):
                 raise AppException(message="父任务按下级汇总，请在最末级任务修改状态和工时", status_code=409)
         if parent_id is not None:
@@ -436,15 +469,19 @@ async def save_task(scope, project_id, task_id, body: ProjectTaskBody | ProjectT
             record_status(session, row, scope.user, previous)
             if changes:
                 repo.record_activity(session, row, scope.user, "updated", "更新了" + "、".join(changes))
+        if previous_rate != task_progress(row) or previous_hours != row.actual_hours:
+            repo.record_activity(session, row, scope.user, "progress",
+                f"进度 {previous_rate}% → {task_progress(row)}%，累计工时 {previous_hours} → {row.actual_hours} 小时")
         result = dump_task(row, body.tags, people,
-                           [{"id": str(project.id), "project_name": getattr(project, "project_name", "")}], participant_ids)
+                           [{"id": str(project.id), "project_name": getattr(project, "project_name", ""), "can_manage": manages,
+                             "current_employee_id": str(employee.id) if employee else None}], participant_ids)
         await session.commit()
         return result
 
 
 async def delete_task(scope, project_id, task_id):
     async with get_session_context() as session:
-        project = await require_project(session, scope, project_id, lock=True)
+        project = await require_project(session, scope, project_id, lock=True, manage=True)
         row = await repo.task(session, project.org_id, project.id, task_id)
         if row is None:
             raise AppException(message="任务不存在或不属于当前项目", status_code=404)

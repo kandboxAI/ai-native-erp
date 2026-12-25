@@ -41,7 +41,7 @@ async def base_governance(base_id, user, *, payload=None, grants=(), revoke_id=N
                     definition_id=payload.review_definition_id)
             await repo.save(session, KbKnowledgeBase, payload.model_dump(), user, base)
         if getattr(base, "owner_key", None) == "mini.project" and (grants or revoke_id):
-            raise AppException("项目关联知识库的成员权限请在项目协作中管理", status_code=409)
+            raise AppException("项目关联知识库的成员权限请在项目设置中管理", status_code=409)
         # 整批许可共用事务，任何对象校验失败都不保存。
         for grant in grants:
             if not await repo.grant_subject_exists(session, grant, user):

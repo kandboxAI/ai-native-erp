@@ -104,3 +104,22 @@ async def snapshot_backup(session, user, owner_key):
         KbDocumentVersion.document_id.in_([d.id for d in documents])))).all()) if documents else []
     return {"kb_document": [d.model_dump(mode="json") for d in documents],
         "kb_document_version": [v.model_dump(mode="json") for v in versions]}
+
+
+async def owner_reference_versions(session, user, base, version_ids):
+    """只读取当前仍有正式版阅读授权的来源元数据，不返回历史正文。"""
+    from sqlalchemy.orm import aliased
+    from .repository import readable_statement
+
+    current = aliased(KbDocumentVersion)
+    readable = readable_statement(user, knowledge_base_ids=[base.id], include_creator=True,
+                                  human_preview=True).with_only_columns(KbDocument.id).order_by(None).correlate(None)
+    source = KbDocumentVersion
+    statement = select(source.id, source.version_no, current.id, current.version_no,
+                       current.document_id, current.document_name, current.source_kind_key).select_from(source).join(
+        current, current.document_id == source.document_id,
+    ).where(source.id.in_(version_ids), source.document_id.in_(readable),
+            source.org_id == base.org_id, current.org_id == base.org_id,
+            source.deleted_at.is_(None), current.deleted_at.is_(None),
+            source.status_code.in_(("published", "superseded")), current.status_code == "published")
+    return (await session.exec(statement)).all()

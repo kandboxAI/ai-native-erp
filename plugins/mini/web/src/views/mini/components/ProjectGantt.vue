@@ -85,7 +85,7 @@ const bars = computed(() => rows.value.map((row, index) => {
   const visible = right > 0 && left < axis.value.pixels;
   const range = start === null ? "未排期" : dateOf(start) + (start !== end ? " 至 " + dateOf(end) : "");
   const group = !!row.task.children.length;
-  const status = group ? row.task.done + "/" + row.task.total + " 完成" : labels.value.get(row.task.status_code);
+  const status = (group ? row.task.done + "/" + row.task.total + " 完成" : labels.value.get(row.task.status_code)) + " · " + row.task.progress_rate + "%";
   const hint = [row.task.task_name, status, range, row.partial && start !== null ? "日期不完整" : "", row.late ? "已延期" : ""].filter(Boolean).join(" · ");
   return { row, group, status, hint, visible, left, right, index, range,
     movable: !!data.value.can_manage && row.complete && !group,
@@ -284,7 +284,7 @@ async function finish(event: PointerEvent, row: Line) {
                 @pointerup="finish($event, bar.row)" @pointercancel="drag = undefined"
                 @lostpointercapture="drag = undefined" @keydown.enter.prevent="detail(bar.row)"
                 @click="!bar.movable && detail(bar.row)">
-                <i v-if="bar.group" :style="{ width: (100 * bar.row.task.done / bar.row.task.total) + '%' }" />
+                <i v-if="bar.row.task.progress_rate" :style="{ width: bar.row.task.progress_rate + '%' }" />
                 <span v-if="bar.width > 68">{{ bar.group ? bar.status : bar.row.task.task_name }}</span>
               </button>
               <span v-else-if="bar.row.start === null" class="unscheduled">未排期</span>
@@ -345,7 +345,7 @@ header .side, .body .line:hover .side { background: var(--el-fill-color-light); 
   color: white; overflow: hidden; box-sizing: border-box; font-size: 12px; }
 .bar span { position: relative; margin-inline: 6px; }
 .bar.group { background: var(--el-color-primary-dark-2); border-radius: 2px; }
-.bar.group i { position: absolute; inset: 0 auto 0 0; background: var(--el-color-success-dark-2); }
+.bar i { position: absolute; inset: 0 auto 0 0; background: var(--el-color-success-dark-2); }
 .bar.done { background: var(--el-color-success-dark-2); }
 .bar.cancelled { background: var(--el-color-info); }
 .bar.blocked { background: var(--el-color-warning-dark-2); }

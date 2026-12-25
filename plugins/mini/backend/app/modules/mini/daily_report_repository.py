@@ -12,7 +12,7 @@ from app.modules.organization.models import SysOrg
 from .project_task_repository import leaf_condition, participant_condition
 from .models import (
     DailyReport, DailyReportReview, DailyReportTask, ProjectProgressBrief, ProjectProgressSource,
-    SampleEmployee, SampleProject, ProjectTask, ProjectTaskParticipant, TaskDependency,
+    SampleEmployee, SampleProject, ProjectTask, ProjectTaskParticipant, TaskDependency, ProjectTaskActivity,
 )
 
 
@@ -93,6 +93,22 @@ async def managed_projects(session, user):
     return list((await session.exec(select(SampleProject.id, SampleProject.project_name).where(
         *scoped_conditions(SampleProject, user, "mini:access")
     ).order_by(SampleProject.project_name, SampleProject.id))).all())
+
+
+async def applied_tasks(session, report_id, org_id):
+    return set((await session.exec(select(ProjectTaskActivity.task_id).where(
+        ProjectTaskActivity.report_id == report_id, ProjectTaskActivity.org_id == org_id))).all())
+
+
+async def feedback_links(session, report, task_ids):
+    rows = (await session.exec(select(DailyReportTask, ProjectTask.project_id).join(
+        ProjectTask, ProjectTask.id == DailyReportTask.task_id).where(
+        DailyReportTask.report_id == report.id, DailyReportTask.org_id == report.org_id,
+        DailyReportTask.relation_code == "linked", DailyReportTask.task_id.in_(task_ids),
+        or_(DailyReportTask.is_work.is_(True), DailyReportTask.is_blocker.is_(True)),
+        ProjectTask.org_id == report.org_id, alive_condition(ProjectTask), alive_condition(DailyReportTask),
+    ).order_by(ProjectTask.project_id, ProjectTask.id))).all()
+    return [link for link, _ in rows]
 
 
 async def assigned_task(session, employee, task_id):
@@ -200,7 +216,7 @@ async def review_context(session, employee):
     rows = list((await session.exec(select(
         ProjectTask.id, SampleProject.project_name, ProjectTask.task_name, ProjectTask.status_code,
         ProjectTask.priority_code, ProjectTask.planned_end_at, ProjectTask.actual_hours,
-        ProjectTask.estimated_hours, pending_predecessors(),
+        ProjectTask.estimated_hours, pending_predecessors(), ProjectTask.progress_rate, ProjectTask.updated_at,
     ).join(SampleProject, SampleProject.id == ProjectTask.project_id).where(
         ProjectTask.org_id == employee.org_id, SampleProject.org_id == employee.org_id,
         alive_condition(ProjectTask), alive_condition(SampleProject), leaf_condition(), ProjectTask.project_id.in_(related),
@@ -276,13 +292,13 @@ async def project_evidence(session, project, *, since, until=None, report_viewer
                     alive_condition(ProjectTask), leaf_condition())
     tasks = list((await session.exec(select(ProjectTask).options(load_only(
         ProjectTask.id, ProjectTask.task_name, ProjectTask.status_code, ProjectTask.planned_end_at,
-        ProjectTask.completed_at)).where(*task_filters).order_by(
+        ProjectTask.completed_at, ProjectTask.progress_rate, ProjectTask.actual_hours)).where(*task_filters).order_by(
         ProjectTask.status_code.in_(("done", "cancelled")), ProjectTask.planned_end_at, ProjectTask.id))).all())
     if not tasks:
         return [], []
     # 仅有项目负责人身份时不读取日报正文。可看团队日报时也排除关联到其他项目或已失效任务的日报正文。
     fields = [DailyReport.id, DailyReport.report_date, ProjectTask.task_name, ProjectTask.id.label("task_id"),
-              DailyReportTask.is_work, DailyReportTask.is_blocker]
+              DailyReportTask.is_work, DailyReportTask.is_blocker, ProjectTaskActivity.reported_hours]
     if report_viewer is not None:
         other = aliased(DailyReportTask)
         local_tasks = select(ProjectTask.id).where(ProjectTask.project_id == project.id,
@@ -299,6 +315,9 @@ async def project_evidence(session, project, *, since, until=None, report_viewer
             and_(DailyReportTask.task_id == ProjectTask.id,
                  or_(DailyReportTask.is_work.is_(True), DailyReportTask.is_blocker.is_(True))),
             and_(DailyReportTask.id.is_(None), DailyReport.task_id == ProjectTask.id),
+        )).outerjoin(ProjectTaskActivity, and_(
+            ProjectTaskActivity.report_id == DailyReport.id, ProjectTaskActivity.task_id == ProjectTask.id,
+            ProjectTaskActivity.org_id == project.org_id,
         )).where(*task_filters, DailyReport.org_id == project.org_id, DailyReport.status_code == "submitted",
             DailyReport.report_date >= since, DailyReport.report_date <= (until or utc_now().date()),
             alive_condition(DailyReport), or_(

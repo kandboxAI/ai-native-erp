@@ -9,6 +9,7 @@ from app.framework.db.models import utc_now
 from app.modules.masterdata.models import MdPerson
 from app.modules.organization.models import SysOrg
 
+from .task_outline import progress_for
 from .employee_mcp_models import EmployeeUser
 from .models import ProjectEmployee, ProjectSubtask, ProjectTask, ProjectTaskActivity, ProjectTaskTag, ProjectTaskParticipant, SampleEmployee, SampleProject
 
@@ -22,15 +23,16 @@ def manages_projects(user) -> bool:
 
 def member_project_ids(user):
     now = utc_now()
-    return select(ProjectEmployee.project_id).where(
-        ProjectEmployee.deleted_at.is_(None),
-        ProjectEmployee.employee_id.in_(select(EmployeeUser.employee_id).where(
-            EmployeeUser.user_id == user.user_id,
-            EmployeeUser.deleted_at.is_(None),
-            EmployeeUser.valid_to.is_(None),
-            EmployeeUser.valid_from <= now,
-        )),
-    )
+    return select(ProjectEmployee.project_id).join(EmployeeUser, (
+        (EmployeeUser.employee_id == ProjectEmployee.employee_id) &
+        (EmployeeUser.org_id == ProjectEmployee.org_id)
+    )).join(SampleEmployee, SampleEmployee.id == ProjectEmployee.employee_id).where(
+        ProjectEmployee.org_id == SampleProject.org_id, ProjectEmployee.deleted_at.is_(None),
+        SampleEmployee.org_id == ProjectEmployee.org_id, SampleEmployee.deleted_at.is_(None),
+        SampleEmployee.employment_status_code.in_(("active", "probation")),
+        EmployeeUser.user_id == user.user_id, EmployeeUser.deleted_at.is_(None),
+        EmployeeUser.valid_to.is_(None), EmployeeUser.valid_from <= now,
+    ).correlate(SampleProject)
 
 
 def visible_project_conditions(scope):
@@ -54,6 +56,16 @@ async def task(session, org_id, project_id, task_id):
     return (await session.exec(select(ProjectTask).where(
         *alive(ProjectTask, org_id), ProjectTask.project_id == project_id,
         ProjectTask.id == task_id).with_for_update())).first()
+
+
+async def employee_projects(session, employee):
+    query = select(SampleProject).join(ProjectEmployee, ProjectEmployee.project_id == SampleProject.id).where(
+        *alive(SampleProject, employee.org_id), *alive(ProjectEmployee, employee.org_id),
+        ProjectEmployee.employee_id == employee.id,
+    ).options(load_only(SampleProject.id, SampleProject.project_name, SampleProject.project_no,
+                        SampleProject.status_code, SampleProject.org_id, SampleProject.planned_end_date,
+                        SampleProject.manager_employee_id))
+    return (await session.exec(query.order_by(SampleProject.project_name, SampleProject.id))).all()
 
 
 async def projects(session, scope):
@@ -132,7 +144,7 @@ async def outline_rows(session, scope, project):
         ProjectTask.id, ProjectTask.org_id, ProjectTask.parent_task_id, ProjectTask.sort_order,
         ProjectTask.task_name, ProjectTask.status_code, ProjectTask.priority_code, ProjectTask.assignee_employee_id,
         ProjectTask.planned_start_at, ProjectTask.planned_end_at, ProjectTask.updated_at,
-        ProjectTask.estimated_hours, ProjectTask.actual_hours,
+        ProjectTask.estimated_hours, ProjectTask.actual_hours, ProjectTask.progress_rate,
     )).join(SampleProject, SampleProject.id == ProjectTask.project_id).where(
         *task_conditions(scope, project.id, leaves=False), ProjectTask.org_id == project.org_id,
     ).order_by(ProjectTask.sort_order, ProjectTask.id)
@@ -225,15 +237,18 @@ async def project_counts(session, scope):
 
 async def summary(session, scope, project_id=None, *, employee=None, due_before=None):
     rows = (await session.exec(select(ProjectTask.status_code, func.count(),
-        func.sum(ProjectTask.estimated_hours), func.sum(ProjectTask.actual_hours)).join(
+        func.sum(ProjectTask.estimated_hours), func.sum(ProjectTask.actual_hours), func.sum(ProjectTask.progress_rate)).join(
         SampleProject, SampleProject.id == ProjectTask.project_id).where(
         *task_conditions(scope, project_id, employee=employee, due_before=due_before)).group_by(ProjectTask.status_code))).all()
-    status_counts = {status: count for status, count, _, _ in rows}
-    return {"total": sum(status_counts.values()),
+    status_counts = {status: count for status, count, *_ in rows}
+    total = sum(status_counts.values())
+    points = sum(100 * count if status == "done" else progress if status in {"blocked", "in_progress"} else 0
+                 for status, count, _, _, progress in rows)
+    return {"total": total, "progress_rate": round(points / total, 1) if total else 0,
             "done": status_counts.get("done", 0),
             "status_counts": status_counts,
-            "estimated_hours": float(sum(estimated for _, _, estimated, _ in rows)),
-            "actual_hours": float(sum(actual for _, _, _, actual in rows))}
+            "estimated_hours": float(sum(estimated for _, _, estimated, _, _ in rows)),
+            "actual_hours": float(sum(actual for _, _, _, actual, _ in rows))}
 
 
 async def project_tags(session, scope, project_id=None):
@@ -304,6 +319,7 @@ def apply_task_status(row, status_code, user_id, now):
     """写入任务状态，并按进入或离开已完成维护实际完成时间。"""
     previous = row.status_code
     row.status_code = status_code
+    row.progress_rate = progress_for(status_code, None, row.progress_rate)
     if status_code != "done":
         row.completed_at = None
     elif previous != "done" or row.completed_at is None:

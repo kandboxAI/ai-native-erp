@@ -106,7 +106,7 @@ function clearDrag() {
   target.value = "";
 }
 function move(row: ProjectTaskRow, status: string) {
-  if (!props.busy && row.status_code !== status) emit("move", row, status);
+  if (row.can_update_status && !props.busy && row.status_code !== status) emit("move", row, status);
 }
 function drop(status: string) {
   if (dragged.value) move(dragged.value, status);
@@ -137,7 +137,7 @@ function drop(status: string) {
       <article
         v-for="row in lane.rows"
         :key="row.id"
-        :draggable="!busy"
+        :draggable="!busy && !!row.can_update_status"
         @dragstart="start($event, row)"
         @dragend="clearDrag"
       >
@@ -154,7 +154,7 @@ function drop(status: string) {
             }}
           </span>
           <el-dropdown
-            :disabled="busy"
+            :disabled="busy || !row.can_update_status"
             trigger="click"
             @command="move(row, $event)"
           >

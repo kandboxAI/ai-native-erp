@@ -8,6 +8,8 @@ from sqlalchemy.exc import IntegrityError
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
+from app.framework.harness_context import is_model_request
+from . import project_plan_source_service as sources
 from . import project_plan_repository as repo, service as business, scoped_service
 from .models import (ProjectPlanDraft, ProjectTask, ProjectMilestone, ProjectRequirement,
                      RequirementTask, TaskDependency, MilestoneTask)
@@ -148,6 +150,10 @@ async def detail(scope, identity, *, validate_only=False):
         plan = read_plan(draft, await repo.members(session, draft))
         result = summary(draft)
         if not validate_only:
+            result["can_create_library"] = sources.can_create(scope.user, draft.org_id)
+            result["sources"] = [{"id": r.id, "source_no": r.source_no, "kind_code": r.kind_code,
+                                  "name": r.file_name_snapshot, "submitted": bool(r.knowledge_version_id)}
+                                 for r in await repo.sources(session, draft)]
             result["plan"] = plan.model_dump(mode="json")
             result["member_labels"] = await repo.member_labels(session, draft.org_id, plan.members)
         if not draft.project_id:
@@ -197,13 +203,15 @@ async def save(scope, body, identity=None):
 async def discard(scope, identity, revision):
     async with get_session_context() as session:
         draft = await load(session, scope, identity, revision)
+        removed = await sources.select_sources(session, draft, [], None)
         draft.deleted_by, draft.deleted_at = scope.user_id, utc_now()
         await repo.save(session, draft, scope.user_id, current=await repo.members(session, draft), wanted={})
         await session.commit()
+        await sources.cleanup(removed)
         return {"id": identity}
 
 
-async def generate(session, scope, draft, plan):
+async def generate(session, scope, draft, plan, source_ids):
     employees = {m.ref: m.employee_id for m in plan.members}
     payload = plan.project.model_dump(exclude={"manager_ref"})
     payload.update(manager_employee_id=employees.get(plan.project.manager_ref),
@@ -227,7 +235,8 @@ async def generate(session, scope, draft, plan):
     await repo.insert(session, [*tasks.values(), *marks.values()])
     requirements = {}
     for index, r in enumerate(plan.requirements, 1):
-        requirements[r.ref] = ProjectRequirement(**fields, requirement_no=f"REQ-{index:04d}",
+        requirements[r.ref] = ProjectRequirement(**fields, draft_source_id=source_ids.get(r.source_no),
+            requirement_no=f"REQ-{index:04d}",
             title=r.title, description=r.description, acceptance_criteria=r.acceptance_criteria,
             milestone_id=marks[r.milestone_ref].id if r.milestone_ref else None, is_shared=False)
     await repo.insert(session, list(requirements.values()))
@@ -242,11 +251,11 @@ async def generate(session, scope, draft, plan):
         links.extend(MilestoneTask(**relation, milestone_id=marks[m.ref].id, task_id=tasks[key].id)
                      for key in m.task_refs)
     await repo.insert(session, links)
-    return project.id
+    return project
 
 
 async def apply(scope, identity, body):
-    if not body.confirmed:
+    if is_model_request() or not body.confirmed:
         raise AppException(message="请明确确认创建项目", status_code=422)
     async with get_session_context() as session:
         draft = await load(session, scope, identity, body.revision, applying=True)
@@ -257,13 +266,32 @@ async def apply(scope, identity, body):
         if report["errors"]:
             raise AppException(message=report["errors"][0], status_code=422)
         try:
-            draft.project_id = await generate(session, scope, draft, plan)
+            rows = await repo.sources(session, draft)
+            selected = {row.source_no: row.id for row in rows if row.id in body.archive_ids}
+            if len(selected) != len(body.archive_ids) or (selected and not body.create_knowledge_base):
+                raise AppException("请核对待归档原件和建库选项", 422)
+            project = await generate(session, scope, draft, plan, selected)
+            draft.project_id = project.id
+            base_id = None
+            if body.create_knowledge_base:
+                from .project_collaboration import enable
+                if not sources.can_create(scope.user, draft.org_id):
+                    raise AppException("没有当前组织的知识库创建权限", 403)
+                base = await enable(session, project, scope.user, reuse_by_name=False,
+                                    review=body.is_knowledge_review_exempt)
+                from .project_team_service import sync
+                await sync(session, project, scope.user, initializing=True)
+                base_id = base.id
+            removed = await sources.select_sources(session, draft, body.archive_ids, base_id)
             await repo.save(session, draft, scope.user_id)
             result = summary(draft)
             await session.commit()
-            return result
         except IntegrityError as exc:
             await session.rollback()
             if getattr(exc.orig, "sqlstate", None) == "23505":
                 raise AppException(message="项目或计划记录重复，请刷新后核对", status_code=409) from exc
             raise
+    await sources.cleanup(removed)
+    if body.archive_ids:
+        result["archive_failed"] = await sources.archive(scope, identity, body.archive_ids)
+    return result

@@ -8,7 +8,7 @@ from app.framework.db.session import get_session_context
 from . import milestone_repository as repo
 from . import project_spec_repository
 from .models import ProjectMilestone
-from .project_task_service import require_project
+from .project_access_service import require_project
 
 
 async def timeline(scope, project_id):
@@ -54,7 +54,7 @@ def require_active(row):
 async def save(scope, project_id, identity, body):
     async with get_session_context() as session:
         # 项目行锁串行化同一项目下的重名检查、关联编辑和验收。
-        project = await require_project(session, scope, project_id, lock=True)
+        project = await require_project(session, scope, project_id, lock=True, manage=True)
         rows = await repo.milestones(session, project)
         if identity:
             row = existing(rows, identity, body.updated_at)
@@ -97,7 +97,7 @@ def transition(row, body, tasks, user_id, now):
 
 async def review(scope, project_id, identity, body):
     async with get_session_context() as session:
-        project = await require_project(session, scope, project_id, lock=True)
+        project = await require_project(session, scope, project_id, lock=True, manage=True)
         row = existing(await repo.milestones(session, project), identity, body.updated_at)
         links = await repo.links(session, project, [identity], utc_now())
         tasks = await repo.tasks(session, scope, project, {link.task_id for link in links}, lock=True)
@@ -111,7 +111,7 @@ async def review(scope, project_id, identity, body):
 
 async def remove(scope, project_id, identity, updated_at):
     async with get_session_context() as session:
-        project = await require_project(session, scope, project_id, lock=True)
+        project = await require_project(session, scope, project_id, lock=True, manage=True)
         row = existing(await repo.milestones(session, project), identity, updated_at)
         require_active(row)
         if await project_spec_repository.milestone_in_use(session, project, identity):

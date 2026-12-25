@@ -7,6 +7,25 @@ from app.core.exceptions import AppException
 MAX_DEPTH = 5
 
 
+def task_progress(row):
+    if row.status_code == "done":
+        return 100
+    if row.status_code in {"todo", "cancelled"}:
+        return 0
+    return getattr(row, "progress_rate", 0) or 0
+
+
+def progress_for(status, requested, previous):
+    if status == "done":
+        return 100
+    if status in {"todo", "cancelled"}:
+        return 0
+    value = requested if requested is not None else (previous if previous < 100 else 0)
+    if value == 100:
+        raise AppException("进度达到 100% 时请同时选择已完成", status_code=422)
+    return value
+
+
 class TaskOutline:
     def __init__(self, rows):
         self.tasks = {row.id: row for row in rows}
@@ -32,11 +51,13 @@ class TaskOutline:
             number = f"{prefix}{index}"
             children = self._branch(identity, number + ".", depth + 1)
             self.height[identity] = 1 + max((self.height[c["id"]] for c in children), default=0)
+            total = sum(c["total"] for c in children) if children else 1
+            points = sum(c["progress_points"] for c in children) if children else task_progress(row)
             items.append({
                 "id": identity, "number": number, "task_name": row.task_name,
                 "parent_task_id": parent, "assignee_employee_id": row.assignee_employee_id,
                 "status_code": None if children else row.status_code,
-                "total": sum(c["total"] for c in children) if children else 1,
+                "total": total, "progress_points": points, "progress_rate": round(points / total, 1),
                 "done": sum(c["done"] for c in children) if children else int(row.status_code == "done"),
                 "estimated_hours": sum(c["estimated_hours"] for c in children) if children else row.estimated_hours,
                 "actual_hours": sum(c["actual_hours"] for c in children) if children else row.actual_hours,

@@ -160,6 +160,7 @@ async function save(
         >
       </header>
       <h2>{{ task.task_name }}</h2>
+      <p v-if="!task.has_children">执行进度 {{ task.progress_rate ?? 0 }}% · 实际 {{ task.actual_hours }} / 预计 {{ task.estimated_hours }} 小时</p>
       <p v-if="task.has_children">分解前为{{ status }}，预计 {{ task.estimated_hours }} h，实际 {{ task.actual_hours }} h。以上记录不计入汇总，当前进度见「任务 → 分解树」。</p>
       <p>
         {{ task.project_name }} · 负责人 {{ task.assignee_name || "未分配" }}

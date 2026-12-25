@@ -7,7 +7,20 @@ export type DailyReportInput = {
   next_plan: string | null;
   blockers: string | null;
 };
+export type FeedbackUpdate = {
+  task_id: string;
+  updated_at: string;
+  status_code: string | null;
+  progress_rate: number | null;
+  added_hours: number;
+  blocker: string;
+};
 export type DailyReportTaskLink = {
+  progress_rate?: number;
+  actual_hours?: string;
+  updated_at?: string;
+  is_synced?: boolean;
+  suggestion?: Partial<Omit<FeedbackUpdate, "added_hours">> & { added_hours?: string };
   sections: ("work_content" | "next_plan" | "blockers")[];
   priority_code: string;
   planned_end_at: string | null;
@@ -28,6 +41,7 @@ export type DailyReportRow = DailyReportInput & {
   status_code: "draft" | "submitted";
   review_text: string;
   can_confirm: boolean;
+  review_id?: string;
   analysis_error: string;
   employee_name: string;
   org_name: string;
@@ -85,10 +99,11 @@ export const dailyReportApi = {
       `/api/mini/daily-reports${id ? `/${id}` : ""}`,
       { data },
     ),
-  confirm: (id: string) =>
+  confirm: (id: string, reviewId: string, updates: FeedbackUpdate[]) =>
     http.request<Envelope<DailyReportRow>>(
       "post",
       `/api/mini/daily-reports/${encodeURIComponent(id)}/confirm`,
+      { data: { review_id: reviewId, updates } },
     ),
   updateTaskStatus: (taskId: string, statusCode: string) =>
     http.request<Envelope<{ id: string; status_code: string }>>(

@@ -73,3 +73,21 @@ test("连续追加任务保留原计划和侧栏，按栏目去重，重分析�
   assert.equal(vm.canConfirm.value, true);
   assert.equal(vm.pending.value.length, 0);
 });
+
+
+test("任务同步需要主动勾选，排除仅明日计划和已同步任务", () => {
+  const work = { ...task, updated_at: "2027-03-01T00:00:00Z", sections: ["work_content", "next_plan"],
+    suggestion: { status_code: "in_progress", progress_rate: 50, added_hours: "2.5" } };
+  const rows = tasks.feedbackRows([work, { ...work, id: "plan", sections: ["next_plan"] },
+    { ...work, id: "prior", is_synced: true }, { ...work, id: "issue", sections: ["blockers"] }]);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(tasks.feedbackUpdates(rows), []);
+  rows[0].selected = true;
+  rows[0].hours = 3;
+  assert.equal(tasks.feedbackUpdates(rows)[0].added_hours, 3);
+  rows[1].selected = true;
+  const issue = tasks.feedbackUpdates(rows)[1];
+  assert.equal(issue.status_code, "blocked");
+  assert.equal(issue.progress_rate, null);
+  assert.equal(issue.added_hours, 0);
+});

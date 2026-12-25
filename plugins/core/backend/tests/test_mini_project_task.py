@@ -161,15 +161,23 @@ def test_other_project_task_cannot_be_updated_or_deleted(env):
     env.session.commit.assert_not_awaited()
 
 
-def test_employee_can_change_status_but_not_other_task_fields(env):
+def test_employee_can_change_status_but_not_other_task_fields(env, monkeypatch):
     user = AuthenticatedUser(
         auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test",
         user_id=uuid4(), org_id=env.org, org_ids=[env.org], permissions=["mini:task:self"],
         permission_scopes={"mini:task:self": "self"},
     )
     scope = BusinessScope(user)
+    employee = NS(id=uuid4(), org_id=env.org, employment_status_code="active")
+    env.project.manager_employee_id = uuid4()
+    monkeypatch.setattr(service.employees, "current_binding", AsyncMock(return_value=[NS(employee_id=employee.id, org_id=env.org)]))
+    monkeypatch.setattr(service.employees, "active_employee", AsyncMock(return_value=employee))
     row = ProjectTask(org_id=env.org, project_id=env.project.id, task_name="任务", status_code="todo")
     repo.task.return_value = row
+    with pytest.raises(AppException) as denied:
+        run(service.save_task(scope, env.project.id, row.id, ProjectTaskPatch(status_code="done")))
+    assert denied.value.status_code == 403
+    row.assignee_employee_id = employee.id
     with pytest.raises(AppException) as error:
         run(service.save_task(scope, env.project.id, row.id, ProjectTaskPatch(priority_code="high")))
     assert error.value.status_code == 403 and row.status_code == "todo"
@@ -257,6 +265,7 @@ def test_employee_task_list_does_not_evaluate_management_scope(env, monkeypatch)
         permission_scopes={"mini:task:self": "self"},
     )
     env.project.project_name = "本人项目"
+    monkeypatch.setattr(service.employees, "current_binding", AsyncMock(return_value=[]))
     monkeypatch.setattr(repo, "page_tasks", AsyncMock(return_value=(0, [])))
     monkeypatch.setattr(repo, "projects", AsyncMock(return_value=[env.project]))
     monkeypatch.setattr(repo, "summary", AsyncMock(return_value={"total": 0, "done": 0, "estimated_hours": 0, "actual_hours": 0}))
@@ -268,6 +277,10 @@ def test_employee_task_list_does_not_evaluate_management_scope(env, monkeypatch)
     assert result["total"] == 0
     assert result["projects"][0]["org_name"] == "组织A"
     organizations.assert_not_awaited()
+    repo.employees.return_value = [{"id": "member"}, {"id": "other"}]
+    repo.member_ids_for_projects.return_value = {env.project.id: ["member"]}
+    options = run(service.task_options(BusinessScope(user)))
+    assert [item["id"] for item in options["assignees"]] == ["member"]
 
 
 def test_employee_org_names_come_from_visible_projects_only():
@@ -294,6 +307,7 @@ def test_employee_task_queries_only_member_projects():
     run(repo.projects(session, scope))
     project_sql = sql(session.exec.call_args.args[0])
     assert "mini_project_employee" in project_sql and str(user_id) in project_sql
+    assert "employment_status_code" in project_sql and "mini_employee_user.org_id" in project_sql
     assert str(org) not in project_sql
     session.exec.reset_mock()
     run(repo.page_tasks(session, scope, None, page=1, page_size=20))
@@ -441,12 +455,12 @@ def test_task_insights_exclude_free_text_and_identity(env):
 
 
 def test_project_summary_counts_all_scoped_statuses(env):
-    rows = [("done", 4, 10, 8), ("blocked", 2, 5, 3), ("cancelled", 1, 1, 0)]
+    rows = [("done", 4, 10, 8, 0), ("blocked", 2, 5, 3, 90), ("cancelled", 1, 1, 0, 0)]
     session = NS(exec=AsyncMock(return_value=NS(all=lambda: rows)))
     project_id = uuid4()
     result = run(repo.summary(session, env.scope, project_id))
     assert result == {
-        "total": 7, "done": 4, "estimated_hours": 16, "actual_hours": 11,
+        "total": 7, "done": 4, "progress_rate": 70, "estimated_hours": 16, "actual_hours": 11,
         "status_counts": {"done": 4, "blocked": 2, "cancelled": 1},
     }
     query = sql(session.exec.call_args.args[0])
@@ -831,3 +845,65 @@ def test_participant_lookup_filters_parent_soft_delete_and_org_consistency():
     assert "mini_project_task_participant.deleted_at IS NULL" in query
     assert "mini_project_task.deleted_at IS NULL" in query
     assert str(org_id) in query and str(task_id) in query
+
+
+def test_same_employee_can_manage_only_their_project_and_loses_access_on_handover(env, monkeypatch):
+    employee = NS(id=uuid4(), org_id=env.org, employment_status_code="active")
+    scope = BusinessScope(env.scope.user.model_copy(update={
+        "permissions": ["mini:task:self"], "permission_scopes": {"mini:task:self": "self"}}))
+    monkeypatch.setattr(service.employees, "current_binding", AsyncMock(return_value=[
+        NS(employee_id=employee.id, org_id=env.org)]))
+    monkeypatch.setattr(service.employees, "active_employee", AsyncMock(return_value=employee))
+    first, second = [NS(id=uuid4(), org_id=env.org, project_no=name, project_name=name,
+                        manager_employee_id=identity, status_code="active", planned_end_date=None,
+                        pipeline_amount=1234) for name, identity in [("A", employee.id), ("B", uuid4())]]
+    monkeypatch.setattr(repo, "employee_projects", AsyncMock(return_value=[first, second]))
+    result = run(service.project_memberships(scope))
+    assert [p["is_manager"] for p in result] == [True, False]
+    assert all("pipeline_amount" not in p for p in result)
+    repo.project.side_effect = lambda session, scope, key, **kwargs: {first.id: first, second.id: second}.get(key)
+    task = ProjectTask(org_id=env.org, project_id=first.id, task_name="分解", priority_code="normal")
+    repo.task.return_value = task
+    patch = ProjectTaskPatch(priority_code="high")
+    run(service.save_task(scope, first.id, task.id, patch))
+    assert task.priority_code == "high"
+    first.manager_employee_id = uuid4()
+    for project in [first, second]:
+        for action in (service.save_task(scope, project.id, task.id, patch),
+                       service.delete_task(scope, project.id, task.id),
+                       service.change_dependency(scope, project.id, task.id, uuid4())):
+            with pytest.raises(AppException) as denied:
+                run(action)
+            assert denied.value.status_code == 403
+    with pytest.raises(AppException) as missing:
+        run(service.delete_task(scope, uuid4(), task.id))
+    assert missing.value.status_code == 404
+    env.session.commit.assert_awaited_once()
+
+
+def test_member_center_query_uses_active_membership_and_excludes_financial_fields():
+    employee = NS(id=uuid4(), org_id=uuid4())
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: [])))
+    run(repo.employee_projects(session, employee))
+    query = sql(session.exec.call_args.args[0])
+    assert str(employee.id) in query and str(employee.org_id) in query
+    assert "mini_project_employee.deleted_at IS NULL" in query and "mini_project.deleted_at IS NULL" in query
+    assert "pipeline_amount" not in query and "manager_employee_id" in query
+
+
+def test_progress_rollup_and_status_transitions():
+    root = ProjectTask(org_id=uuid4(), project_id=uuid4(), task_name="父任务", status_code="done")
+    def child(parent, status, rate):
+        return ProjectTask(org_id=root.org_id, project_id=root.project_id, task_name="子任务",
+                           parent_task_id=parent.id, status_code=status, progress_rate=rate)
+    branch = child(root, "todo", 0)
+    done = child(branch, "done", 0)
+    partial = child(branch, "blocked", 50)
+    waiting = child(root, "todo", 0)
+    tree = service.TaskOutline([root, branch, done, partial, waiting])
+    assert tree.items[0]["progress_rate"] == 50
+    assert tree.items[0]["children"][0]["progress_rate"] == 75
+    repo.apply_task_status(partial, "done", uuid4(), datetime.now(UTC))
+    assert partial.progress_rate == 100
+    repo.apply_task_status(partial, "in_progress", uuid4(), datetime.now(UTC))
+    assert partial.progress_rate == 0

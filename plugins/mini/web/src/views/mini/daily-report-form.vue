@@ -29,7 +29,7 @@ import {
   type DailyReportTaskLink,
   type PreviousPlan,
 } from "@plugins/mini/web/src/api/miniDailyReport";
-import { pendingTasks, previousLabel, priorityLabels, taskLine, type TargetSection } from "./components/dailyReportTasks";
+import { feedbackRows, feedbackUpdates, pendingTasks, previousLabel, priorityLabels, taskLine, type TargetSection } from "./components/dailyReportTasks";
 import { reportHtml, reportText } from "./components/dailyReportContent";
 
 const route = useRoute();
@@ -45,6 +45,10 @@ const saving = ref(false);
 const confirming = ref(false);
 const reviewText = ref("");
 const analysisError = ref("");
+const reviewId = ref("");
+const feedback = ref<ReturnType<typeof feedbackRows>>([]);
+const updates = computed(() => feedbackUpdates(feedback.value));
+const addedHours = computed(() => Number(updates.value.reduce((sum, item) => sum + item.added_hours, 0).toFixed(2)));
 const linkedTasks = ref<DailyReportTaskLink[]>([]);
 const unreportedTasks = ref<DailyReportTaskLink[]>([]);
 const analyzedSnapshot = ref("");
@@ -219,7 +223,7 @@ const canConfirm = computed(
     serverCanConfirm.value &&
     analyzedSnapshot.value !== "" &&
     analyzedSnapshot.value === JSON.stringify(form) &&
-    !confirming.value,
+    !confirming.value && !statusSaving.value && addedHours.value <= 24,
 );
 
 function created(key: ContentKey, editor: IDomEditor) {
@@ -294,6 +298,7 @@ onMounted(async () => {
       const row = detail.data;
       reviewText.value = row.review_text || "";
       serverCanConfirm.value = row.can_confirm;
+      reviewId.value = row.review_id || "";
       analysisError.value = "";
       linkedTasks.value = row.linked_tasks || [];
       unreportedTasks.value = row.unreported_tasks || [];
@@ -363,6 +368,8 @@ async function save() {
     if (serverCanConfirm.value) {
       reviewText.value = response.data.review_text || "";
       linkedTasks.value = response.data.linked_tasks || [];
+      reviewId.value = response.data.review_id || "";
+      feedback.value = feedbackRows(linkedTasks.value);
       unreportedTasks.value = response.data.unreported_tasks || [];
       analyzedSnapshot.value = initialSnapshot.value;
     }
@@ -397,10 +404,10 @@ async function confirmReport() {
   if (!canConfirm.value || !reportId.value) return;
   confirming.value = true;
   try {
-    const response = await dailyReportApi.confirm(reportId.value);
+    const response = await dailyReportApi.confirm(reportId.value, reviewId.value, updates.value);
     if (response.code !== 0) throw new Error(response.message);
     initialSnapshot.value = JSON.stringify(form);
-    ElMessage.success("日报已提交");
+    ElMessage.success(updates.value.length ? `日报已提交，已同步 ${updates.value.length} 项任务` : "日报已提交");
     confirming.value = false;
     back();
   } catch (error) {
@@ -551,6 +558,40 @@ async function confirmReport() {
         </section>
         <el-alert v-if="analyzedSnapshot && !linksCurrent" type="warning" :closable="false"
           title="正文已修改，以下保留上次分析结果。补充完毕后请重新分析。" />
+        <section v-if="feedback.length && linksCurrent && serverCanConfirm" class="feedback">
+          <h3>同步任务进展 · 已选 {{ updates.length }} 项</h3>
+          <p class="assist-hint">核对后勾选，随日报一次提交。未勾选的任务保持原样。阻塞原因将写入项目成员可见的任务动态。</p>
+          <el-form label-position="top" size="small" :disabled="saving || confirming">
+            <div v-for="row in feedback" :key="row.task.id" class="feedback-row">
+              <el-checkbox v-model="row.selected">{{ row.task.task_name }}</el-checkbox>
+              <el-tag v-if="row.task.suggestion" size="small" effect="plain">AI 建议</el-tag>
+              <p class="assist-hint">{{ row.task.project_name }} · {{ taskStatusText(row.task.status_code) }} · 当前 {{ row.task.progress_rate }}% · 累计 {{ row.task.actual_hours }} h</p>
+              <div class="feedback-fields">
+                <el-form-item label="同步状态">
+                  <el-select v-model="row.status" :disabled="!row.work" placeholder="不变"
+                    @change="row.rate = row.status === 'done' ? 100 : row.rate === 100 ? undefined : row.rate">
+                    <el-option label="不变" value="" />
+                    <el-option v-for="item in taskStatusOptions.slice(1, 4)" :key="item.value"
+                      :label="item.label" :value="item.value" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item v-if="row.work" label="执行进度 %">
+                  <el-input-number v-model="row.rate" placeholder="不变" :min="0" :max="100"
+                    :precision="0" :controls="false" :disabled="row.status === 'done'"
+                    @change="value => { if (value === 100) row.status = 'done'; else if (value && !row.status && ['todo', 'done'].includes(row.task.status_code)) row.status = 'in_progress'; }" />
+                </el-form-item>
+                <el-form-item v-if="row.work" label="新增工时 h">
+                  <el-input-number v-model="row.hours" :min="0" :max="24" :precision="2" :controls="false" />
+                </el-form-item>
+              </div>
+              <el-input v-if="row.status === 'blocked'" v-model="row.blocker" maxlength="300"
+                type="textarea" :rows="2" placeholder="阻塞原因（项目成员可见）" />
+            </div>
+          </el-form>
+          <el-alert v-if="addedHours > 24" type="warning" :closable="false" title="新增工时合计不能超过 24 小时" />
+        </section>
+        <p v-if="linksCurrent && linkedTasks.some(t => t.is_synced)" class="assist-hint">此前已同步的任务不会重复登记。</p>
+        <p v-if="linksCurrent && !feedback.length && linkedTasks.some(t => !t.updated_at)" class="assist-hint">重新分析日报可获得最新的任务同步建议。</p>
         <section v-if="!taskGroups.length">
           <h3>关联任务</h3>
           <p class="assist-hint">{{ analyzedSnapshot ? "上次分析未匹配到任务。" :
@@ -565,7 +606,8 @@ async function confirmReport() {
                   <strong>{{ item.task_name }}</strong>
                   <span>{{ item.project_name }}</span>
                 </div>
-                <el-dropdown
+                <span v-if="feedback.some(row => row.task.id === item.id)" class="task-status">{{ taskStatusText(item.status_code) }}</span>
+                <el-dropdown v-else
                   trigger="click"
                   :disabled="!!statusSaving || saving || confirming"
                   @command="changeTaskStatus(item, $event)"
@@ -640,7 +682,7 @@ async function confirmReport() {
           :loading="confirming"
           :disabled="!canConfirm"
           @click="confirmReport"
-          >确认提交</el-button
+          >{{ updates.length && linksCurrent ? `提交并同步 ${updates.length} 项 · +${addedHours} h` : "确认提交" }}</el-button
         >
       </div>
     </div>
@@ -648,6 +690,12 @@ async function confirmReport() {
 </template>
 
 <style scoped>
+.feedback-row { padding: 10px 0; border-top: 1px solid var(--el-border-color-lighter); }
+.feedback-row .el-tag { margin-left: 8px; }
+.feedback-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 8px; }
+.feedback-fields :deep(.el-input-number) { width: 100%; }
+.feedback-row :deep(.el-checkbox__label) { white-space: normal; overflow-wrap: anywhere; }
+.feedback-row :deep(.el-checkbox) { height: auto; max-width: 100%; }
 .daily-report-form {
   margin: 16px;
   min-width: 0;

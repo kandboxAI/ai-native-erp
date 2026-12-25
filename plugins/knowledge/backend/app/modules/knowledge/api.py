@@ -526,8 +526,8 @@ async def delete_connection(item_id: UUID, user: AuthenticatedUser = ConnectionM
 
 
 @router.get("/bases")
-async def bases(user: AuthenticatedUser = LibraryUser):
-    return success_response(await service.bases(user))
+async def bases(user: AuthenticatedUser = LibraryUser, knowledge_base_id: UUID | None = None):
+    return success_response(await service.bases(user, knowledge_base_id))
 
 
 @router.post("/base-options", summary="查询当前用户可贡献或管理的知识库名称和标识，供新建文档选择目标")

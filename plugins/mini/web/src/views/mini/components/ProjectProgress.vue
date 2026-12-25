@@ -6,9 +6,9 @@ import { getHttpErrorMessage } from "@/utils/http";
 import { useSampleApi, type ProgressBrief, type ProgressPeriod } from "@plugins/mini/web/src/api/mini";
 import { projectLocation } from "./projectNavigation";
 
+const props = defineProps<{ current?: { id: string; project_name: string } }>();
 const { projectProgress } = useSampleApi();
 const router = useRouter();
-const visible = ref(false);
 const busy = ref(false);
 const project = ref({ id: "", project_name: "" });
 const period = ref<ProgressPeriod>("recent");
@@ -29,19 +29,13 @@ function open(row: { id: string; project_name: string }) {
   question.value = draft.value = "";
   result.value = undefined;
   busy.value = false;
-  visible.value = true;
 }
-defineExpose({ open });
+if (props.current) open(props.current);
+defineExpose({ open, canLeave: discard });
 async function discard() {
   if (!edited.value) return true;
   return ElMessageBox.confirm("编辑内容仅保留在此窗口，请先复制需要的文字。确定放弃修改？", "放弃修改")
     .then(() => true).catch(() => false);
-}
-async function close(done: () => void) {
-  if (await discard()) {
-    request++;
-    done();
-  }
 }
 async function change(value: ProgressPeriod) {
   if (busy.value || value === period.value || !(await discard())) return;
@@ -75,14 +69,13 @@ async function copy() {
 }
 async function follow(task_id: string) {
   if (!(await discard())) return;
-  visible.value = false;
+  draft.value = result.value?.summary_text ?? "";
   void router.push(projectLocation(router, project.value.id, "list", { task_id }));
 }
 </script>
 
 <template>
-  <el-dialog v-model="visible" :title="project.project_name + ' · 分析与周报'" append-to-body
-    width="min(760px, 96vw)" top="5vh" :close-on-click-modal="false" :before-close="close">
+  <section>
     <div class="brief">
       <el-radio-group :model-value="period" :disabled="busy" @update:model-value="change($event as ProgressPeriod)">
         <el-radio-button v-for="m in modes" :key="m.value" :value="m.value">{{ m.label }}</el-radio-button>
@@ -122,15 +115,14 @@ async function follow(task_id: string) {
         <span v-if="result.task_count > 80 || result.report_count > 40" class="note">统计覆盖全部记录，AI 参考最多 80 项任务和 40 份日报。</span>
       </template>
     </div>
-    <template #footer>
+
       <div class="erp-form-actions">
         <el-button v-if="result" :disabled="busy || !draft.trim()" @click="copy">复制正文</el-button>
         <el-button type="primary" :loading="busy" @click="generate">
           {{ result ? "重新生成" : period === "recent" ? "分析进度" : "生成周报" }}
         </el-button>
       </div>
-    </template>
-  </el-dialog>
+  </section>
 </template>
 
 <style scoped>

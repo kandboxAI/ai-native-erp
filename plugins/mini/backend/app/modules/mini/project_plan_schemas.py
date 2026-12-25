@@ -32,6 +32,7 @@ class DraftMember(Definition):
 
 
 class DraftRequirement(Definition):
+    source_no: Ref | None = None
     ref: Ref
     title: Title
     description: str | None = Field(default=None, max_length=5000)
@@ -112,7 +113,18 @@ class Revision(Definition):
     revision: int = Field(strict=True, ge=1)
 
 
+class DraftUpload(Definition):
+    source_no: Ref
+    kind_code: Literal["contract", "requirement", "features", "proposal", "meeting", "other"] = "other"
+    file_name: str = Field(min_length=1, max_length=255, pattern=r"^[^/\\\x00-\x1f]+$")
+    content_type: str = Field(max_length=128)
+    content_base64: str = Field(min_length=4, max_length=27962028)
+
+
 class ApplyDraft(Revision):
+    create_knowledge_base: bool = Field(default=False, strict=True)
+    is_knowledge_review_exempt: bool = Field(default=False, strict=True)
+    archive_ids: list[UUID] = Field(default_factory=list, max_length=10)
     confirmed: bool = Field(strict=True)
 
 
@@ -125,6 +137,7 @@ class ProjectChange(Definition):
 
 
 class RequirementChange(Definition):
+    source_no: Ref | None = None
     ref: Ref
     title: Title | None = None
     description: str | None = Field(default=None, max_length=5000)

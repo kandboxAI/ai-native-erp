@@ -6,8 +6,7 @@ import {
 } from "@plugins/mini/web/src/api/mini";
 import { reportHtml } from "./dailyReportContent";
 import ProjectSchedule from "./ProjectSchedule.vue";
-import ProjectProgress from "./ProjectProgress.vue";
-const progress = ref<InstanceType<typeof ProjectProgress>>();
+
 import type {
   ProjectTaskPage,
   ProjectTaskRow,
@@ -19,6 +18,7 @@ const props = defineProps<{
   statuses: Array<{ value: string; label: string; color: string }>;
 }>();
 defineEmits<{
+  progress: [];
   inspect: [status: string];
   detail: [task: ProjectTaskRow];
 }>();
@@ -43,8 +43,7 @@ watch(
   { immediate: true },
 );
 const completion = computed(() => {
-  const { done, total } = props.data.summary;
-  return total ? Math.round((done / total) * 100) : 0;
+  return props.data.summary.progress_rate ?? 0;
 });
 const members = computed(() => {
   const names = new Map(
@@ -63,7 +62,7 @@ const members = computed(() => {
   <div class="overview">
     <section class="materials" v-loading="!profile && !failed">
       <div class="materials-body">
-        <h3>项目资料</h3>
+        <h3>项目基本信息</h3>
         <el-button v-if="failed" link type="danger" @click="retry++"
           >加载失败，点击重试</el-button
         >
@@ -107,9 +106,8 @@ const members = computed(() => {
     <section>
       <div class="analysis-heading">
         <h3>任务进度</h3>
-        <el-button v-if="profile?.can_analyze" type="primary" plain @click="progress?.open(project)">AI 分析与周报</el-button>
+        <el-button v-if="profile?.can_analyze" type="primary" plain @click="$emit('progress')">AI 分析与周报</el-button>
       </div>
-      <ProjectProgress :key="project.id" ref="progress" />
       <div class="progress">
         <el-progress
           type="circle"
@@ -118,7 +116,7 @@ const members = computed(() => {
           :stroke-width="10"
         >
           <strong>{{ data.summary.total ? completion + "%" : "—" }}</strong>
-          <small>完成率</small>
+          <small title="按最末级任务等权计算">执行进度</small>
         </el-progress>
         <div class="distribution">
           <button

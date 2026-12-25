@@ -281,10 +281,10 @@ async def inspect_connection(item_id, user):
     return await (await client(connection, user)).inspect()
 
 
-async def bases(user):
+async def bases(user, base_id=None):
     library_permission(user)
     async with get_session_context() as session:
-        records = await repo.library_bases(session, user)
+        records = await repo.library_bases(session, user, base_id) if base_id else await repo.library_bases(session, user)
         if not records:
             return []
         base_ids = [row.id for row in records]
@@ -858,6 +858,7 @@ async def documents(
                                "latest_version_id": str(latest.id), "latest_version_no": latest.version_no,
                                "is_engine_baseline": latest.is_engine_baseline,
                                "version_status_code": latest.status_code, "publish_status_code": latest.publish_status_code,
+                               "published_version_id": str(published.id) if published else None,
                                "published_version_no": published.version_no if published else None})
                 continue
             source_matches = remote.get("knowledge_base_id") == base.weknora_base_no
@@ -1086,7 +1087,7 @@ async def write_grant(payload, user):
         await repo.require_access_schema(session)
         document, base = await grant_target(session, payload, user, for_update=True)
         if getattr(base, "owner_key", None) == "mini.project":
-            raise AppException("项目关联知识库的成员权限请在项目协作中管理", status_code=409)
+            raise AppException("项目关联知识库的成员权限请在项目设置中管理", status_code=409)
         if not await repo.grant_subject_exists(session, payload, user):
             raise AppException("授权用户或角色不存在、已停用或不在管理范围内", status_code=404)
         row = await repo.find_grant(session, payload)
@@ -1109,7 +1110,7 @@ async def batch_grants(payload, user):
                 raise AppException("所选文档已删除或不在管理范围内，请刷新后重试", status_code=404)
             targets = [(document, base) for document, base, _connection in records]
         if any(getattr(base, "owner_key", None) == "mini.project" for _, base in targets):
-            raise AppException("项目关联知识库的成员权限请在项目协作中管理", status_code=409)
+            raise AppException("项目关联知识库的成员权限请在项目设置中管理", status_code=409)
         subjects = ([{"user_id": item} for item in payload.user_ids] + [{"role_id": item} for item in payload.role_ids]
                     + [{"department_id": item} for item in payload.department_ids])
         if payload.action == "grant":

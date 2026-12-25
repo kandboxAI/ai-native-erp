@@ -1,6 +1,6 @@
 import type { LocationQueryRaw, Router } from "vue-router";
 
-export const projectViews = ["overview", "materials", "requirements", "list", "board", "wbs", "gantt", "calendar", "milestones"];
+export const projectViews = ["overview", "materials", "requirements", "list", "board", "wbs", "gantt", "calendar", "milestones", "progress", "collaboration", "settings"];
 
 export function projectSection(view: string) {
   if (["list", "board", "wbs"].includes(view)) return "list";

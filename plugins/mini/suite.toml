@@ -1,8 +1,8 @@
 format_version = 1
 key = "mini"
 name = "经营套件"
-version = "0.1.3"
-plugins = ["mini"]
+version = "0.1.8"
+plugins = ["mini", "knowledge"]
 
 [desktop]
 product_name = "鲲达管理智能体"

@@ -1,7 +1,9 @@
 """日报编排；独立自助权限，复用员工账号绑定，不依赖报销权限。"""
-from types import SimpleNamespace
+from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from app.auth.scope_filters import ensure_org_access, resolve_effective_data_scope
@@ -10,6 +12,9 @@ from app.framework.datetime_local import local_now
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from . import daily_report_repository as repo, employee_mcp_repository as employees, project_task_repository as task_repo
+from .daily_report_schemas import TaskFeedback
+from .models import ProjectTaskActivity
+from .task_outline import task_progress, progress_for
 from .project_task_service import record_status, check_dependency_status
 from .progress_ai import content_hash, match_tasks, review_daily_report
 
@@ -78,6 +83,9 @@ def _public_links(items):
              "project_name": item.get("project_name") or "", "status_code": item.get("status_code") or "",
              "sections": item.get("sections", []), "priority_code": item.get("priority_code"),
              "planned_end_at": item.get("planned_end_at"), "estimated_hours": item.get("estimated_hours"),
+             "progress_rate": item.get("progress_rate"), "actual_hours": item.get("actual_hours"),
+             "updated_at": item.get("updated_at"), "suggestion": item.get("suggestion"),
+             "is_synced": item.get("is_synced", False),
              "pending_predecessors": item.get("pending_predecessors", 0)} for item in items]
 
 
@@ -103,6 +111,7 @@ def dump(row, labels, user, employee, review=None, links=None):
     matched = review is not None and review.content_hash == content_hash(row.model_dump())
     grouped = links or {"linked_tasks": [], "unreported_tasks": []}
     return {**row.model_dump(mode="json", include=fields), **labels,
+            "review_id": getattr(review, "id", None) if matched else None,
             "review_text": review.review_text if matched else "",
             "can_confirm": bool(matched and row.status_code == "draft"),
             "analysis_error": "",
@@ -167,6 +176,38 @@ async def save_report(user, report_id, body):
         raise
 
 
+def attach_suggestions(linked, mentioned, allowed):
+    updates = mentioned.get("updates", []) if isinstance(mentioned, dict) else []
+    candidates = {row["id"]: row for row in linked if row["id"] in allowed}
+    for raw in updates:
+        if not isinstance(raw, dict) or not isinstance(raw.get("task_id"), str):
+            continue
+        task = candidates.pop(raw["task_id"], None)
+        if not task or not {"work_content", "blockers"}.intersection(task["sections"]):
+            continue
+        try:
+            update = TaskFeedback.model_validate({**raw, "updated_at": task["updated_at"]})
+        except ValidationError:
+            continue
+        if "work_content" not in task["sections"]:
+            update.progress_rate, update.added_hours = None, Decimal(0)
+            if update.status_code != "blocked":
+                update.status_code = None
+        if update.blocker:
+            update.status_code = "blocked"
+        if update.status_code == "done":
+            update.progress_rate = 100
+        elif update.progress_rate == 100:
+            if update.status_code:
+                update.progress_rate = None
+            else:
+                update.status_code = "done"
+        elif update.progress_rate and not update.status_code and task["status_code"] == "todo":
+            update.status_code = "in_progress"
+        if update.status_code or update.progress_rate is not None or update.added_hours:
+            task["suggestion"] = update.model_dump(mode="json", exclude={"updated_at", "task_id"})
+
+
 async def complete_review(user, report: dict) -> ReportAnalysis:
     async with get_session_context() as session:
         employee = await identity(session, user)
@@ -181,29 +222,43 @@ async def complete_review(user, report: dict) -> ReportAnalysis:
         "planned_end_at": planned.isoformat() if planned else None,
         "actual_hours": str(hours),
         "estimated_hours": str(estimated),
-        "pending_predecessors": pending,
-    } for task_id, project_name, task_name, status, priority, planned, hours, estimated, pending in tasks]
+        "pending_predecessors": pending, "progress_rate": 100 if status == "done" else progress,
+        "updated_at": updated_at,
+    } for task_id, project_name, task_name, status, priority, planned, hours, estimated, pending, progress, updated_at in tasks]
     review_text, mentioned = await review_daily_report(user, visible, list(projects), prepared[:60])
     linked, unreported = match_tasks(prepared, mentioned, report.get("work_content"), report.get("next_plan"), report.get("blockers"))
+    attach_suggestions(linked, mentioned, {task["id"] for task in prepared[:60]})
     return ReportAnalysis(review_text, linked, unreported)
 
 
 async def analyze_report(user, report_id, body):
     saved = await save_report(user, report_id, body)
-    holder = SimpleNamespace(id=UUID(str(saved["id"])), org_id=UUID(str(saved["org_id"])))
     try:
         outcome = await complete_review(user, saved)
+        failure = ""
     except AppException as error:
-        async with get_session_context() as session:
+        failure = error.message
+        outcome = None
+    async with get_session_context() as session:
+        employee = await identity(session, user)
+        holder = await repo.own_report(session, user.user_id, employee.id, UUID(str(saved["id"])))
+        if (not holder or holder.org_id != employee.org_id or holder.status_code != "draft"
+                or content_hash(holder.model_dump()) != content_hash(saved)
+                or holder.updated_at != datetime.fromisoformat(saved["updated_at"])):
+            raise AppException("日报已变更，请重新加载后分析", status_code=409)
+        if not outcome:
             await repo.clear_task_links(session, holder.id, user.user_id)
             await session.commit()
-        return {**saved, "review_text": "", "can_confirm": False, "analysis_error": error.message,
-                "linked_tasks": [], "unreported_tasks": []}
-    async with get_session_context() as session:
+            return {**saved, "review_text": "", "can_confirm": False, "analysis_error": failure,
+                    "linked_tasks": [], "unreported_tasks": []}
+        applied = await repo.applied_tasks(session, holder.id, holder.org_id)
+        for task in outcome.linked:
+            task["is_synced"] = UUID(str(task["id"])) in applied
         await repo.replace_task_links(session, holder, outcome.linked, outcome.unreported, user.user_id)
-        await repo.add_review(session, holder, content_hash(saved), outcome.review, user.user_id)
+        review = await repo.add_review(session, holder, content_hash(saved), outcome.review, user.user_id)
+        review_id = review.id
         await session.commit()
-    return {**saved, "review_text": outcome.review, "can_confirm": True, "analysis_error": "",
+    return {**saved, "review_id": review_id, "review_text": outcome.review, "can_confirm": True, "analysis_error": "",
             "linked_tasks": _public_links(outcome.linked), "unreported_tasks": _public_links(outcome.unreported)}
 
 
@@ -216,14 +271,73 @@ async def update_task_status(user, task_id, status_code):
         if row is None:
             raise AppException("任务不存在或不是本人负责、参与的任务", status_code=404)
         previous = row.status_code
+        previous_rate = task_progress(row)
         await check_dependency_status(session, row, status_code)
         await task_repo.set_status(session, row, status_code, user.user_id)
         record_status(session, row, user, previous)
+        if previous_rate != task_progress(row):
+            task_repo.record_activity(session, row, user, "progress", f"进度 {previous_rate}% → {task_progress(row)}%")
         await session.commit()
         return {"id": str(row.id), "status_code": row.status_code}
 
 
-async def confirm_report(user, report_id):
+async def apply_feedback(session, user, employee, report, updates):
+    entries = {entry.task_id: entry for entry in updates}
+    links = await repo.feedback_links(session, report, list(entries))
+    if len(links) != len(entries):
+        raise AppException("只能同步今日工作或问题阻碍已关联的任务", status_code=403)
+    if entries.keys() & await repo.applied_tasks(session, report.id, report.org_id):
+        raise AppException("本日报已同步过该任务，请勿重复登记", status_code=409)
+    pending = {}
+    for link in links:
+        entry = entries[link.task_id]
+        task = await repo.assigned_task(session, employee, link.task_id)
+        if not task:
+            raise AppException("任务已变更或不再由本人负责、参与", status_code=403)
+        if entry.updated_at != task.updated_at or task.status_code == "cancelled":
+            raise AppException(f"「{task.task_name}」已变更，请重新分析", status_code=409)
+        if not link.is_work and (entry.added_hours or entry.progress_rate is not None or entry.status_code != "blocked"):
+            raise AppException("仅关联问题阻碍时只能登记阻塞", status_code=422)
+        status = entry.status_code or task.status_code
+        if entry.blocker and status != "blocked":
+            raise AppException("填写阻塞原因时请选择已阻塞", status_code=422)
+        rate = progress_for(status, entry.progress_rate, task_progress(task))
+        if entry.progress_rate is not None and rate != entry.progress_rate:
+            raise AppException("进度与任务状态不一致，请核对", status_code=422)
+        if entry.added_hours + task.actual_hours >= Decimal("100000000"):
+            raise AppException("累计工时超出上限", status_code=422)
+        if status == task.status_code and rate == task_progress(task) and not entry.added_hours and not entry.blocker:
+            raise AppException(f"「{task.task_name}」未填写变更，请取消勾选或补充", status_code=422)
+        pending[task.id] = (task, entry, status, rate)
+    # 锁定后按依赖顺序写入，允许同一份日报同时完成前置和后置任务。
+    while pending:
+        for key, (task, entry, status, rate) in list(pending.items()):
+            try:
+                await check_dependency_status(session, task, status)
+            except AppException as error:
+                if error.status_code != 409:
+                    raise
+                conflict = error
+                continue
+            old_rate, old_status = task_progress(task), task.status_code
+            task.actual_hours += entry.added_hours
+            task.progress_rate = rate
+            await task_repo.set_status(session, task, status, user.user_id)
+            record_status(session, task, user, old_status)
+            message = (f"{report.report_date} 日报 · 进度 {old_rate}% → {rate}%，"
+                       f"新增 {entry.added_hours} 小时，累计 {task.actual_hours} 小时")
+            if entry.blocker:
+                message += f"。阻塞原因：{entry.blocker}"
+            session.add(ProjectTaskActivity(task_id=task.id, org_id=task.org_id, report_id=report.id,
+                event_key="daily_progress", reported_hours=entry.added_hours, content=message,
+                created_by=user.user_id, actor_name_snapshot=user.display_name))
+            del pending[key]
+            break
+        else:
+            raise conflict
+
+
+async def confirm_report(user, report_id, body=None):
     authorize(user)
     async with get_session_context() as session:
         employee = await identity(session, user)
@@ -233,6 +347,10 @@ async def confirm_report(user, report_id):
         review = await repo.latest_review(session, row.id)
         if review is None or review.content_hash != content_hash(row.model_dump()):
             raise AppException("请先完成 AI 分析；若修改了内容，请重新分析后再提交", status_code=409)
+        if row.status_code != "draft" or (body and body.review_id != review.id):
+            raise AppException("日报已提交或分析版本已变化，请重新加载", status_code=409)
+        if body and body.updates:
+            await apply_feedback(session, user, employee, row, body.updates)
         row.status_code = "submitted"
         row.updated_at, row.updated_by = utc_now(), user.user_id
         session.add(row)

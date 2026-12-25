@@ -29,15 +29,20 @@ export type FlexField = {
 };
 export type FlexValues = Record<string, string | number | boolean | null>;
 
-export type ProjectDocument = {
-  id: string;
-  name: string;
-  kind: string | null;
-  version_no: number | null;
-  has_file: boolean;
-  own_file_id: string | null;
-  created_at: string;
+export type ProjectKnowledgeRole = "owner" | "member" | "reader" | "none";
+export type ProjectTeamOptions = {
+  project?: ProjectRow & ProjectProfile;
+  can_edit?: boolean;
+  linked?: boolean;
+  accounts?: string[];
+  own_employee_id?: string | null;
+  roles?: Record<string, ProjectKnowledgeRole>;
+  member_employee_ids?: string[];
+  member_names?: string[];
+  manager_employee_id?: string | null;
+  extra?: { id: string; name: string; role_key: ProjectKnowledgeRole }[];
 };
+export type TeamPermissions = { roles: Record<string, ProjectKnowledgeRole>; remove_accounts: string[] };
 
 export type ProjectSessionSummary = {
   id: string;
@@ -51,13 +56,11 @@ export type ProjectSessionSummary = {
 export type ProjectCollaboration = {
   enabled: boolean;
   can_enable?: boolean;
+  library_message?: string;
   can_manage: boolean;
   can_write: boolean;
   base_id: string;
-  members: Array<{ id: string; name: string; role_key: string; self: boolean }>;
-  options: Array<{ id: string; name: string }>;
   sessions: ProjectSessionSummary[];
-  documents: ProjectDocument[];
   usage: Array<{ name: string; provider: string; model: string; calls: number; input: number | null; output: number | null; cache_read: number | null; cache_write: number | null }>;
 };
 export type ProjectMessage = {
@@ -80,11 +83,13 @@ export type ProjectTaskInput = {
   planned_end_at: string | null;
   estimated_hours: number;
   actual_hours: number;
+  progress_rate?: number;
   tags: string[];
   participant_employee_ids: string[];
 };
 export type ProjectTaskRow = ProjectTaskInput & {
   has_children?: boolean;
+  can_update_status?: boolean;
   id: string;
   project_id: string;
   org_id: string;
@@ -94,7 +99,7 @@ export type ProjectTaskRow = ProjectTaskInput & {
   org_name?: string;
   participants: Array<{ employee_id: string; full_name: string | null }>;
 };
-export type TaskNode = Pick<ProjectTaskRow, "id" | "task_name" | "assignee_employee_id" | "estimated_hours" | "actual_hours"> & {
+export type TaskNode = { progress_rate: number } & Pick<ProjectTaskRow, "id" | "task_name" | "assignee_employee_id" | "estimated_hours" | "actual_hours"> & {
   parent_task_id: string | null;
   number: string;
   status_code: string | null;
@@ -133,6 +138,15 @@ export type ProjectTaskPatch = Partial<Pick<ProjectTaskInput,
   "status_code" | "priority_code" | "assignee_employee_id" | "tags" |
   "planned_start_at" | "planned_end_at" | "estimated_hours" | "actual_hours" | "participant_employee_ids"
 >>;
+export type MemberProject = {
+  id: string;
+  project_name: string;
+  project_no: string;
+  status_code: string;
+  planned_end_date: string | null;
+  is_manager: boolean;
+};
+
 export type ProjectTaskOptions = {
   projects: Array<{
     id: string;
@@ -140,6 +154,7 @@ export type ProjectTaskOptions = {
     org_id: string;
     org_name: string;
     member_employee_ids?: string[];
+    can_manage?: boolean;
   }>;
   assignees: Array<{
     id: string;
@@ -159,6 +174,7 @@ export type ProjectTaskPage = PagedResult<ProjectTaskRow> & ProjectTaskOptions &
     done: number;
     estimated_hours: number;
     actual_hours: number;
+    progress_rate?: number;
     status_counts?: Record<string, number>;
   };
 };
@@ -349,7 +365,17 @@ export type ProjectMaterial = {
   is_shared: boolean;
   versions: MaterialVersion[];
 };
+export type KnowledgeSource = {
+  id: string;
+  document_name: string;
+  document_type: string;
+  version_id: string;
+  version_no: number;
+  current_version_id: string;
+  current_version_no: number;
+};
 export type RequirementInput = {
+  knowledge_version_id?: string | null;
   title: string;
   description: string | null;
   acceptance_criteria: string | null;
@@ -365,12 +391,14 @@ export type RequirementRow = Omit<RequirementInput, "task_ids"> & {
   id: string;
   requirement_no: string;
   source_restricted: boolean;
+  knowledge_source?: KnowledgeSource | null;
+  suggested_source?: KnowledgeSource | null;
   tasks: Milestone["tasks"];
 };
 export type Specification = {
+  library_message?: string;
+  knowledge_base?: { id: string; name: string; can_read: boolean } | null;
   can_manage: boolean;
-  can_read_contract: boolean;
-  kinds: { value: string; label: string }[];
   materials: ProjectMaterial[];
   requirements: RequirementRow[];
   milestones: Pick<Milestone, "id" | "title" | "status_code">[];
@@ -668,6 +696,8 @@ export type DraftTask = {
   predecessor_refs: string[];
 };
 export type DraftPreview = Omit<DraftSummary, "project_name"> & {
+  can_create_library: boolean;
+  sources: { id: string; source_no: string; name: string; kind_code: string; submitted: boolean }[];
   member_labels: Record<string, string>;
   plan: {
     project: {
@@ -680,7 +710,7 @@ export type DraftPreview = Omit<DraftSummary, "project_name"> & {
       flex_form: Record<string, unknown>;
     };
     questions: string[];
-    requirements: { ref: string; title: string; description: string | null; acceptance_criteria: string | null; milestone_ref: string | null }[];
+    requirements: { ref: string; source_no?: string | null; title: string; description: string | null; acceptance_criteria: string | null; milestone_ref: string | null }[];
     tasks: DraftTask[];
     milestones: { ref: string; title: string; due_date: string; acceptance_criteria: string; task_refs: string[] }[];
   };
@@ -877,6 +907,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
       { period_month },
     );
 
+  const memberProjects = () => get<MemberProject[]>("/api/mini/project-memberships");
   const listProjects = () => get<ProjectRow[]>("/api/mini/projects");
   const projectProgress = (id: string, question: string, period: ProgressPeriod = "recent") =>
     send<ProgressBrief>("post", `/api/mini/projects/${id}/progress-brief`, { question, period });
@@ -942,8 +973,11 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
       get<{ items: DraftSummary[]; total: number }>(draftsPath, { page, page_size }),
     detail: (id: string) => get<DraftPreview>(`${draftsPath}/${id}`),
     version: (id: string) => get<{ revision: number; is_applied: boolean }>(`${draftsPath}/${id}/version`),
-    apply: (id: string, revision: number) =>
-      send<{ project_id: string }>("post", `${draftsPath}/${id}/apply`, { revision, confirmed: true }),
+    apply: (id: string, revision: number, create_knowledge_base: boolean, archive_ids: string[], is_knowledge_review_exempt: boolean) =>
+      send<{ project_id: string; archive_failed?: number }>("post", `${draftsPath}/${id}/apply`,
+        { revision, confirmed: true, create_knowledge_base, archive_ids, is_knowledge_review_exempt }),
+    retry: (id: string, sourceId: string) =>
+      send<{ submitted: boolean }>("post", `${draftsPath}/${id}/sources/${sourceId}/retry`, {}),
     discard: (id: string, revision: number) =>
       send<{ id: string }>("delete", `${draftsPath}/${id}?revision=${revision}`),
   };
@@ -951,12 +985,6 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     const path = `/api/mini/projects/${projectId}`;
     return {
       load: () => get<Specification>(path + "/specification"),
-      upload: (items: (Omit<ProjectMaterial, "id" | "versions"> & { file_id: string })[]) =>
-        send<null>("post", path + "/materials", { items }),
-      version: (row: ProjectMaterial, file_id: string, change_note: string) =>
-        send<null>("post", `${path}/materials/${row.id}/versions`, {
-          file_id, change_note, previous_version_no: row.versions[0].version_no,
-        }),
       save: (input: RequirementInput, id?: string) =>
         send<{ id: string; requirement_no: string }>(id ? "put" : "post",
           path + "/requirements" + (id ? "/" + id : ""), input),
@@ -993,6 +1021,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     status_code: string;
     pipeline_amount?: number;
     flex_form?: FlexValues;
+    knowledge_permissions?: TeamPermissions;
     create_knowledge_base?: boolean;
     knowledge_base_id?: string | null;
     is_knowledge_review_exempt?: boolean;
@@ -1248,18 +1277,18 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     updatePayslip,
     closePayroll,
     exportPayroll,
+    memberProjects,
     listProjects,
     projectKnowledgeOptions: (project_id?: string) =>
-      get<{ org_id: string | null; knowledge_base_id: string | null;
+      get<{ reason?: string; org_id: string | null; knowledge_base_id: string | null;
         bases: Array<{ id: string; name: string; is_review_exempt: boolean }> }>(
         "/api/mini/project-knowledge-options", { project_id },
       ),
     projectCollaboration: (id: string) => get<ProjectCollaboration>(`/api/mini/projects/${id}/collaboration`),
-    enableCollaboration: (id: string) => send("post", `/api/mini/projects/${id}/collaboration`),
-    changeProjectMember: (id: string, user_id: string, role_key: string) =>
-      send("put", `/api/mini/projects/${id}/collaboration/members`, { user_id, role_key }),
-    projectOriginal: (document_id: string, kind: "image" | "excel" | "document" | "file") =>
-      send<FileItem>("post", `/api/knowledge/material-library/shared-${kind}-link`, { document_id }),
+    teamOptions: (project_id?: string) =>
+      get<ProjectTeamOptions>("/api/mini/project-team-options", { project_id }),
+    saveTeamPermissions: (id: string, body: TeamPermissions) =>
+      send("put", `/api/mini/projects/${id}/knowledge-permissions`, body),
     projectMessages: (session_id: string, before?: number) =>
       send<ProjectMessage[]>("post", "/api/knowledge/material-library/collaboration-events", { session_id, before }),
     saveProjectAnswer: (baseId: string, document_name: string, content: string) =>

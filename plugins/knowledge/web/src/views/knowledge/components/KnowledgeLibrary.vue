@@ -78,7 +78,7 @@ const emit = defineEmits<{
 }>();
 const route = useRoute();
 const router = useRouter();
-// 从岗位知识进入时固定当前库，查询和重置均不扩大到其他库。
+// 从业务页面进入时固定当前库，查询和重置均不扩大到其他库。
 const scopedBaseId = computed(() => props.embedded
   ? props.knowledgeBaseId || ""
   : typeof route.query.knowledge_base_id === "string" ? route.query.knowledge_base_id : "");
@@ -372,6 +372,7 @@ function searchDocuments() {
   return action(loadDocuments);
 }
 function browseFolder(folderId: string, baseId = selectedBase.value) {
+  if (isBaseScoped.value && baseId !== scopedBaseId.value) return;
   const enteringLibrary = selectedBase.value !== baseId;
   selectedBase.value = baseId;
   selectedFolder.value = folderId;
@@ -566,9 +567,10 @@ async function changeSelectedInheritance(value: boolean) {
   });
 }
 async function load() {
+  if (props.embedded && !scopedBaseId.value) return;
   const [baseReply, connectionReply] = await Promise.all([
-    listBases(),
-    canManage.value
+    listBases(props.embedded ? scopedBaseId.value : undefined),
+    canManage.value && !props.embedded
       ? listConnections()
       : Promise.resolve({ data: [] as Connection[] }),
   ]);
@@ -578,7 +580,7 @@ async function load() {
     selectedBase.value &&
     !bases.value.some((row) => row.id === selectedBase.value)
   )
-    if (props.embedded || route.query.knowledge_base_id) throw new Error("该岗位知识库当前不可贡献或无权访问，请联系管理员核对任职和权限");
+    if (props.embedded || route.query.knowledge_base_id) throw new Error("该知识库不可用或无权访问，请核对知识库授权");
     else selectedBase.value = "";
   await refreshDocumentsAndFolders();
 }
@@ -1460,9 +1462,10 @@ function resetList1() {
                   : "待同步"
               }}</template></el-table-column
             >
-            <el-table-column label="操作" width="240"
+            <el-table-column label="操作" :width="$slots.documentActions ? 340 : 240"
               ><template #default="{ row }">
                 <template v-if="!row.is_folder">
+                <slot name="documentActions" :document="row as Document" :busy="loading" />
                 <el-button v-if="hasPerms('knowledge:read') && row.is_active && row.published_version_no" link type="primary" :disabled="loading" @click="validationDialog.openReader(row as Document)">查看</el-button
                 ><el-button
                   data-list-action="edit"

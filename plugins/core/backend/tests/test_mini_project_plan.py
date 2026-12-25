@@ -33,9 +33,9 @@ def test_draft_contract():
     routes = {(m, r.path) for r in api.router.routes if hasattr(r, "methods")
               and "/project-plan-drafts" in r.path for m in r.methods}
     root = "/api/mini/project-plan-drafts"
-    allowed = {("POST", root), ("GET", root + "/receipt"), ("GET", root + "/{draft_id}/review"),
+    allowed = {("POST", root + "/{draft_id}/sources"), ("POST", root), ("GET", root + "/receipt"), ("GET", root + "/{draft_id}/review"),
                ("PATCH", root + "/{draft_id}/revise")}
-    assert len(routes) == 11 and routes - PROVIDER.deny_routes == allowed
+    assert len(routes) == 13 and routes - PROVIDER.deny_routes == allowed
     assert ("PATCH", root + "/{draft_id}/revise") in PROVIDER.write_routes
     assert ("GET", root + "/{draft_id}/review") in PROVIDER.read_routes
     assert ("POST", root) in PROVIDER.write_routes
@@ -104,6 +104,7 @@ def env(plan, monkeypatch):
     monkeypatch.setattr(service, "get_session_context", context)
     monkeypatch.setattr(service, "list_flex_fields", AsyncMock(return_value=[]))
     monkeypatch.setattr(service.scoped_service, "new_org", AsyncMock(return_value=org))
+    monkeypatch.setattr(service.repo, "sources", AsyncMock(return_value=[]))
     monkeypatch.setattr(service.repo, "name_exists", AsyncMock(return_value=False))
     monkeypatch.setattr(service.repo, "active_members", AsyncMock(return_value={plan.members[0].employee_id}))
     monkeypatch.setattr(service.business, "save_project_in_session", AsyncMock(return_value=NS(id=uuid4())))
@@ -286,3 +287,129 @@ def test_recheck_members_and_no_partial_commit(env, plan, monkeypatch):
         run(service.apply(env.scope, draft.id, body))
     env.session.commit.assert_not_called()
     assert draft.project_id is None
+
+
+def test_source_upload_private_idempotent_and_locked(env, plan, monkeypatch):
+    from app.modules.mini.project_plan_schemas import DraftUpload
+    from app.modules.mini.models import ProjectDraftSource
+    draft = saved(env, plan, monkeypatch)
+    src = service.sources
+    monkeypatch.setattr(src, "get_session_context", service.get_session_context)
+    upload = AsyncMock(return_value={"id": str(uuid4())})
+    monkeypatch.setattr(src.files, "upload_bytes", upload)
+    monkeypatch.setattr(src.files, "bind", AsyncMock())
+    body = DraftUpload(file_name="test.pdf", source_no="F1", content_type="application/pdf",
+                       content_base64="JVBERi0xLjcK", kind_code="contract")
+    env.scope.user.enabled_plugin_keys = ["mini", "knowledge"]
+    assert run(src.stage(env.scope, draft.id, body)) == {"revision": 2}
+    source = next(c.args[0] for c in env.session.add.call_args_list if isinstance(c.args[0], ProjectDraftSource))
+    assert source.draft_id == draft.id and source.created_by == env.scope.user_id
+    service.repo.sources.return_value = [source]
+    assert run(src.stage(env.scope, draft.id, body)) == {"revision": 2}
+    with pytest.raises(AppException):
+        run(src.stage(env.scope, draft.id, body.model_copy(update={"content_base64": "YWJj"})))
+    with pytest.raises(AppException):
+        run(src.stage(env.scope, draft.id, body.model_copy(update={"source_no": "F2"})))
+    with pytest.raises(AppException):
+        run(src.select_sources(env.session, draft, [uuid4()], uuid4()))
+    with pytest.raises(AppException):
+        run(src.select_sources(env.session, draft, [source.id], None))
+    draft.project_id = uuid4()
+    with pytest.raises(AppException):
+        run(src.stage(env.scope, draft.id, body))
+    upload.assert_awaited_once()
+    assert "CREATE TABLE" in str(CreateTable(ProjectDraftSource.__table__).compile(dialect=dialect()))
+
+
+def test_archive_failure_after_apply_and_replay(env, plan, monkeypatch):
+    from app.modules.mini import project_collaboration
+    draft = saved(env, plan, monkeypatch)
+    source = NS(id=uuid4(), source_no="F1", knowledge_base_id=None)
+    draft.plan_config["requirements"][0]["source_no"] = "F1"
+    service.repo.sources.return_value = [source]
+    base = NS(id=uuid4())
+    monkeypatch.setattr(service.sources, "can_create", lambda *_: True)
+    monkeypatch.setattr(project_collaboration, "enable", AsyncMock(return_value=base))
+    monkeypatch.setattr("app.modules.mini.project_team_service.sync", AsyncMock())
+    async def fail(*args):
+        assert draft.project_id and source.knowledge_base_id == base.id
+        assert env.session.commit.await_count == 2
+        assert env.session.add_all.call_args_list[1].args[0][0].draft_source_id == source.id
+        raise AppException("送审失败", 409)
+    archive = AsyncMock(side_effect=fail)
+    monkeypatch.setattr(service.sources, "archive_one", archive)
+    body = ApplyDraft(revision=1, confirmed=True, create_knowledge_base=True, archive_ids=[source.id])
+    result = run(service.apply(env.scope, draft.id, body))
+    assert result["archive_failed"] == 1 and result["project_id"] == draft.project_id
+    assert run(service.apply(env.scope, draft.id, body))["project_id"] == draft.project_id
+    service.business.save_project_in_session.assert_awaited_once()
+    archive.assert_awaited_once()
+
+
+def test_harness_large_original_requires_approval_and_cannot_apply(env, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.auth.dependencies import get_current_user
+    from app.framework.router import framework_router
+    from app.integrations import harness_api, harness_api_policy, harness_http_catalog
+    app = FastAPI()
+    app.include_router(framework_router)
+    # 用当前路由编译内存快照，避免要求本机先生成部署目录。
+    registry = harness_api_policy.http_registry(app.routes)
+    operation = registry.operations[("POST", "/api/mini/project-plan-drafts/{draft_id}/sources")]
+    assert operation.mode == "write" and operation.max_request_bytes == 28_000_000
+    assert ("POST", "/api/mini/project-plan-drafts/{draft_id}/apply") not in registry.operations
+    monkeypatch.setattr(harness_http_catalog, "static_operations",
+                        lambda *_: [harness_http_catalog.operation_document(operation)])
+    user = env.scope.user
+    user.enabled_plugin_keys = ["mini", "knowledge"]
+    app.dependency_overrides[get_current_user] = lambda: user
+    stage = AsyncMock(return_value={"revision": 2})
+    monkeypatch.setattr(service.sources, "stage", stage)
+    monkeypatch.setattr(harness_api, "issue_grant", lambda *_: "test-token")
+    monkeypatch.setattr(harness_api, "consume_grant", AsyncMock())
+    path = f"/api/mini/project-plan-drafts/{uuid4()}"
+    request = {"method": "POST", "path": path + "/sources", "body": {
+        "file_name": "private.pdf", "content_type": "application/pdf",
+        "source_no": "F1", "content_base64": "QUJD" * 50000}}
+    with TestClient(app) as client:
+        assert client.post("/api/harness/api", json=request).status_code == 409
+        stage.assert_not_awaited()
+        grant = client.post("/api/harness/write-approval", json=request)
+        assert grant.status_code == 200
+        response = client.post("/api/harness/api", json={**request, "write_approval": "test-token"})
+        assert response.status_code == 200 and response.json()["data"]["ok"]
+        assert "private.pdf" not in response.text and "QUJD" not in response.text
+        stage.assert_awaited_once()
+        for suffix in ("/apply", f"/sources/{uuid4()}/retry"):
+            assert client.post("/api/harness/api", json={"method": "POST", "path": path + suffix}).status_code == 403
+
+
+def test_archive_retry_checks_original_and_commits_receipt_once(env, plan, monkeypatch):
+    import hashlib
+    src = service.sources
+    draft = saved(env, plan, monkeypatch)
+    draft.project_id = uuid4()
+    project = NS(id=draft.project_id, org_id=env.org, status_code="active")
+    original = NS(id=uuid4(), org_id=env.org)
+    row = NS(id=uuid4(), file_id=original.id, org_id=env.org, knowledge_base_id=uuid4(),
+             knowledge_version_id=None, content_hash=hashlib.sha256(b"pdf").hexdigest())
+    service.repo.sources.return_value = [row]
+    monkeypatch.setattr(src, "get_session_context", service.get_session_context)
+    monkeypatch.setattr(src, "require_project", AsyncMock(return_value=project))
+    reader = AsyncMock(return_value=(original, b"changed"))
+    monkeypatch.setattr(src.files, "read_bound_for_ingest", reader)
+    monkeypatch.setattr(src.files, "remove_bound_reference", AsyncMock(return_value=original))
+    monkeypatch.setattr(src.files, "delete_storage_object", AsyncMock())
+    submit = AsyncMock(return_value=uuid4())
+    monkeypatch.setattr(src.governance, "submit_owner_original", submit)
+    with pytest.raises(AppException):
+        run(src.archive_one(env.scope, draft.id, row.id))
+    submit.assert_not_awaited()
+    reader.return_value = (original, b"pdf")
+    run(src.archive_one(env.scope, draft.id, row.id))
+    run(src.archive_one(env.scope, draft.id, row.id))
+    submit.assert_awaited_once()
+    assert submit.await_args.kwargs["base_id"] == row.knowledge_base_id
+    assert row.file_id is None and row.knowledge_version_id == submit.return_value
+    src.files.delete_storage_object.assert_awaited_once_with(original)

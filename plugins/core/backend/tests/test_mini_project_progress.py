@@ -33,10 +33,11 @@ def test_one_report_updates_all_actual_task_dates_but_counts_only_once():
     tasks = [NS(id=uuid4(), task_name=name, status_code="todo", planned_end_at=None, actual_hours=0)
              for name in ["开发", "联调", "明天测试"]]
     rows = [NS(id=report.id, report_date=today, task_name=t.task_name, task_id=t.id,
-               is_work=True, is_blocker=False, work_content=report.work_content) for t in tasks[:2]]
+               is_work=True, is_blocker=False, work_content=report.work_content, reported_hours=2) for t in tasks[:2]]
     prepared, _, reports, ids = service._prepare(tasks, rows, datetime(2027, 3, 1, tzinfo=timezone.utc), today, today)
     assert len(reports) == 1 and reports[0]["work_tasks"] == ["开发", "联调"]
     assert ids == [report.id]
+    assert service._facts(prepared, reports)["reported_hours"] == "4"
     assert [t["last_report_date"] for t in prepared] == [today.isoformat(), today.isoformat(), None]
 
 
@@ -83,7 +84,7 @@ def test_week_boundaries_and_current_risks():
 def test_project_manager_analysis_rejects_other_members_and_falls_back(monkeypatch):
     project = NS(id=uuid4(), org_id=uuid4(), manager_employee_id=uuid4(), project_name="试点")
     scope = BusinessScope(NS(user_id=uuid4(), permissions=["mini:task:self"]))
-    binding = NS(employee_id=uuid4(), org_id=project.org_id)
+    binding = NS(employee_id=project.manager_employee_id, org_id=uuid4())
     session = NS(commit=AsyncMock(), flush=AsyncMock(), add=Mock())
 
     @asynccontextmanager
@@ -95,7 +96,7 @@ def test_project_manager_analysis_rejects_other_members_and_falls_back(monkeypat
     monkeypatch.setattr(service.tasks, "manages_projects", lambda user: False)
     monkeypatch.setattr(access.employees, "current_binding", AsyncMock(return_value=[binding]))
     monkeypatch.setattr(access.employees, "active_employee", AsyncMock(return_value=NS(
-        org_id=project.org_id, employment_status_code="active")))
+        id=project.manager_employee_id, org_id=project.org_id, employment_status_code="active")))
     task = NS(id=uuid4(), task_name="联调", status_code="blocked", planned_end_at=None)
     evidence = AsyncMock(return_value=([task], []))
     monkeypatch.setattr(service.evidence, "project_evidence", evidence)
@@ -104,7 +105,7 @@ def test_project_manager_analysis_rejects_other_members_and_falls_back(monkeypat
         run(service.brief(scope, project.id, "", "last_week"))
     assert exc.value.status_code == 403
     evidence.assert_not_awaited()
-    binding.employee_id = project.manager_employee_id
+    binding.org_id = project.org_id
     result = run(service.brief(scope, project.id, "", "last_week"))
     assert evidence.await_args.kwargs["report_viewer"] is None
     assert "项目周报" in result["summary_text"] and "系统汇总" in result["warning"]

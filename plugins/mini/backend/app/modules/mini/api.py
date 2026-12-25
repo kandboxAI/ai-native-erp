@@ -19,19 +19,19 @@ from . import employee_mcp_service
 from .viewer_context import MiniViewerProfile, coerce_mini_viewer
 from .employee_mcp_schemas import BindingBody
 from .employee_self_api import router as employee_self_router
-from . import project_task_service, project_collaboration
+from . import project_task_service, project_collaboration, project_team_service
 from . import project_spec_service as spec
-from .project_spec_schemas import MaterialBatch, VersionBody, RequirementBody
+from .project_spec_schemas import RequirementBody
 from . import project_template_service
 from . import project_plan_service as plans
-from .project_plan_schemas import ApplyDraft, CreateDraft, PatchDraft, Ref, ReviseDraft
+from .project_plan_schemas import ApplyDraft, DraftUpload, CreateDraft, PatchDraft, Ref, ReviseDraft
 from .project_template_schemas import TemplateBody
 from .project_task_schemas import TaskMove, ScheduleShift
 from . import milestone_service
 from .milestone_schemas import MilestoneAction, MilestoneBody
 from .project_task_schemas import ProjectTaskBody, ProjectTaskPatch, SubtaskCompletion, SubtaskCreate, TaskComment
 from . import daily_report_service
-from .daily_report_schemas import DailyReportBody, LinkedTaskStatusBody
+from .daily_report_schemas import DailyReportBody, LinkedTaskStatusBody, ReportConfirmation
 from . import project_progress_service
 
 router = APIRouter(prefix="/api/mini", tags=["经营"])
@@ -80,8 +80,8 @@ async def update_daily_report(report_id: UUID, body: DailyReportBody, user=Depen
 
 
 @router.post("/daily-reports/{report_id}/confirm", dependencies=_daily_guard)
-async def confirm_daily_report(report_id: UUID, user=Depends(get_current_user)):
-    return success_response(await daily_report_service.confirm_report(user, report_id))
+async def confirm_daily_report(report_id: UUID, body: ReportConfirmation | None = None, user=Depends(get_current_user)):
+    return success_response(await daily_report_service.confirm_report(user, report_id, body))
 
 
 @router.patch("/daily-reports/tasks/{task_id}", dependencies=_daily_guard)
@@ -371,6 +371,7 @@ class ProgressQuestion(BaseModel):
 
 
 class ProjectBody(OrganizationBody):
+    knowledge_permissions: project_team_service.Permissions | None = None
     create_knowledge_base: bool = False
     is_knowledge_review_exempt: bool | None = None
     knowledge_base_id: UUID | None = None
@@ -462,6 +463,8 @@ async def create_draft(body: CreateDraft, user=Depends(business_user)):
     task_name、requirement_refs、predecessor_refs、estimated_hours，时间带时区。至少一项任务。
     仅传业务摘要，不上传原文或个人信息。关键疑问先向用户核实。成功或结果不确定时用
     GET /api/mini/project-plan-drafts/receipt 查询 request_no，用返回的 id 打开 MiniProject 的 draft_id。
+    有 PDF、Office 原件时，需求可用 source_no=F1、F2 等对应文件顺序。获取草案 id 后先调用
+    erp_stage_project_files 暂存用户同意的原件，再打开预览。不要将文件编码写入计划。
     已有草案调整时请用原 draft_id 调用 review 和 revise，不要再次创建。正式创建只能由用户在预览页面确认。"""
     if is_model_request() and not body.request_no:
         raise AppException(message="智能体创建草案必须指定唯一的 request_no", status_code=422)
@@ -512,6 +515,18 @@ async def patch_draft(draft_id: UUID, body: PatchDraft, user=Depends(business_us
 @router.post("/project-plan-drafts/{draft_id}/validate", dependencies=_guard)
 async def validate_draft(draft_id: UUID, user=Depends(business_user)):
     return success_response(await plans.detail(user, draft_id, validate_only=True))
+
+
+@router.post("/project-plan-drafts/{draft_id}/sources", dependencies=_guard,
+             summary="暂存本人项目草案原件，仅使用 erp_stage_project_files 传输，禁止模型手填文件编码")
+async def stage_draft_source(draft_id: UUID, body: DraftUpload, user=Depends(business_user)):
+    return success_response(await plans.sources.stage(user, draft_id, body))
+
+
+@router.post("/project-plan-drafts/{draft_id}/sources/{source_id}/retry", dependencies=_guard)
+async def retry_source(draft_id: UUID, source_id: UUID, user=Depends(business_user)):
+    await plans.sources.archive_one(user, draft_id, source_id)
+    return success_response({"submitted": True})
 
 
 @router.post("/project-plan-drafts/{draft_id}/apply", dependencies=_guard, summary="人工确认指定版本并一次性创建项目")
@@ -583,14 +598,14 @@ async def update_project(project_id: UUID, body: ProjectBody, user: Authenticate
     return success_response(await service.save_project(_org(user), user.user_id, project_id, payload))
 
 
-@router.post("/projects/{project_id}/tasks/{task_id}/predecessors/{predecessor_id}", dependencies=_guard)
-async def add_predecessor(project_id: UUID, task_id: UUID, predecessor_id: UUID, user=Depends(business_user)):
+@router.post("/projects/{project_id}/tasks/{task_id}/predecessors/{predecessor_id}", dependencies=_task_guard)
+async def add_predecessor(project_id: UUID, task_id: UUID, predecessor_id: UUID, user=Depends(task_user)):
     await project_task_service.change_dependency(user, project_id, task_id, predecessor_id)
     return success_response()
 
 
-@router.delete("/projects/{project_id}/tasks/{task_id}/predecessors/{predecessor_id}", dependencies=_guard)
-async def remove_predecessor(project_id: UUID, task_id: UUID, predecessor_id: UUID, user=Depends(business_user)):
+@router.delete("/projects/{project_id}/tasks/{task_id}/predecessors/{predecessor_id}", dependencies=_task_guard)
+async def remove_predecessor(project_id: UUID, task_id: UUID, predecessor_id: UUID, user=Depends(task_user)):
     await project_task_service.change_dependency(user, project_id, task_id, predecessor_id, remove=True)
     return success_response()
 
@@ -600,37 +615,25 @@ async def project_specification(project_id: UUID, user=Depends(task_user)):
     return success_response(await spec.specification(user, project_id))
 
 
-@router.post("/projects/{project_id}/materials", dependencies=_guard)
-async def upload_materials(project_id: UUID, body: MaterialBatch, user=Depends(business_user)):
-    await spec.upload(user, project_id, body)
-    return success_response()
-
-
-@router.post("/projects/{project_id}/materials/{material_id}/versions", dependencies=_guard)
-async def upload_material_version(project_id: UUID, material_id: UUID, body: VersionBody, user=Depends(business_user)):
-    await spec.upload_version(user, project_id, material_id, body)
-    return success_response()
-
-
-@router.post("/projects/{project_id}/requirements", dependencies=_guard)
-async def create_requirement(project_id: UUID, body: RequirementBody, user=Depends(business_user)):
+@router.post("/projects/{project_id}/requirements", dependencies=_task_guard)
+async def create_requirement(project_id: UUID, body: RequirementBody, user=Depends(task_user)):
     return success_response(await spec.change_requirement(user, project_id, None, body))
 
 
-@router.post("/projects/{project_id}/requirements/{requirement_id}/tasks", dependencies=_guard)
+@router.post("/projects/{project_id}/requirements/{requirement_id}/tasks", dependencies=_task_guard)
 async def create_requirement_task(project_id: UUID, requirement_id: UUID, updated_at: AwareDatetime,
-                                  body: ProjectTaskBody, user=Depends(business_user)):
+                                  body: ProjectTaskBody, user=Depends(task_user)):
     return success_response(await project_task_service.save_task(
         user, project_id, None, body, requirement_id=requirement_id, requirement_version=updated_at))
 
 
-@router.put("/projects/{project_id}/requirements/{requirement_id}", dependencies=_guard)
-async def update_requirement(project_id: UUID, requirement_id: UUID, body: RequirementBody, user=Depends(business_user)):
+@router.put("/projects/{project_id}/requirements/{requirement_id}", dependencies=_task_guard)
+async def update_requirement(project_id: UUID, requirement_id: UUID, body: RequirementBody, user=Depends(task_user)):
     return success_response(await spec.change_requirement(user, project_id, requirement_id, body))
 
 
-@router.delete("/projects/{project_id}/requirements/{requirement_id}", dependencies=_guard)
-async def delete_requirement(project_id: UUID, requirement_id: UUID, updated_at: AwareDatetime, user=Depends(business_user)):
+@router.delete("/projects/{project_id}/requirements/{requirement_id}", dependencies=_task_guard)
+async def delete_requirement(project_id: UUID, requirement_id: UUID, updated_at: AwareDatetime, user=Depends(task_user)):
     return success_response(await spec.change_requirement(user, project_id, requirement_id, None, deleted_version=updated_at))
 
 
@@ -639,8 +642,8 @@ async def project_gantt(project_id: UUID, user=Depends(task_user)):
     return success_response(await project_task_service.gantt(user, project_id))
 
 
-@router.patch("/projects/{project_id}/gantt/{task_id}", dependencies=_guard)
-async def shift_task_schedule(project_id: UUID, task_id: UUID, body: ScheduleShift, user=Depends(business_user)):
+@router.patch("/projects/{project_id}/gantt/{task_id}", dependencies=_task_guard)
+async def shift_task_schedule(project_id: UUID, task_id: UUID, body: ScheduleShift, user=Depends(task_user)):
     await project_task_service.shift_schedule(user, project_id, task_id, body)
     return success_response()
 
@@ -650,13 +653,13 @@ async def task_outline(project_id: UUID, user=Depends(task_user)):
     return success_response(await project_task_service.task_outline(user, project_id))
 
 
-@router.post("/projects/{project_id}/wbs/{parent_id}/children", dependencies=_guard)
-async def create_child_task(project_id: UUID, parent_id: UUID, body: ProjectTaskBody, user=Depends(business_user)):
+@router.post("/projects/{project_id}/wbs/{parent_id}/children", dependencies=_task_guard)
+async def create_child_task(project_id: UUID, parent_id: UUID, body: ProjectTaskBody, user=Depends(task_user)):
     return success_response(await project_task_service.save_task(user, project_id, None, body, parent_id=parent_id))
 
 
-@router.patch("/projects/{project_id}/wbs/{task_id}", dependencies=_guard)
-async def move_project_task(project_id: UUID, task_id: UUID, body: TaskMove, user=Depends(business_user)):
+@router.patch("/projects/{project_id}/wbs/{task_id}", dependencies=_task_guard)
+async def move_project_task(project_id: UUID, task_id: UUID, body: TaskMove, user=Depends(task_user)):
     await project_task_service.move_task(user, project_id, task_id, body)
     return success_response({"id": str(task_id)})
 
@@ -666,24 +669,24 @@ async def milestone_list(project_id: UUID, user=Depends(task_user)):
     return success_response(await milestone_service.timeline(user, project_id))
 
 
-@router.post("/projects/{project_id}/milestones", dependencies=_guard)
-async def create_milestone(project_id: UUID, body: MilestoneBody, user=Depends(business_user)):
+@router.post("/projects/{project_id}/milestones", dependencies=_task_guard)
+async def create_milestone(project_id: UUID, body: MilestoneBody, user=Depends(task_user)):
     return success_response(await milestone_service.save(user, project_id, None, body))
 
 
-@router.put("/projects/{project_id}/milestones/{milestone_id}", dependencies=_guard)
-async def update_milestone(project_id: UUID, milestone_id: UUID, body: MilestoneBody, user=Depends(business_user)):
+@router.put("/projects/{project_id}/milestones/{milestone_id}", dependencies=_task_guard)
+async def update_milestone(project_id: UUID, milestone_id: UUID, body: MilestoneBody, user=Depends(task_user)):
     return success_response(await milestone_service.save(user, project_id, milestone_id, body))
 
 
-@router.post("/projects/{project_id}/milestones/{milestone_id}/review", dependencies=_guard)
-async def review_milestone(project_id: UUID, milestone_id: UUID, body: MilestoneAction, user=Depends(business_user)):
+@router.post("/projects/{project_id}/milestones/{milestone_id}/review", dependencies=_task_guard)
+async def review_milestone(project_id: UUID, milestone_id: UUID, body: MilestoneAction, user=Depends(task_user)):
     await milestone_service.review(user, project_id, milestone_id, body)
     return success_response()
 
 
-@router.delete("/projects/{project_id}/milestones/{milestone_id}", dependencies=_guard)
-async def delete_milestone(project_id: UUID, milestone_id: UUID, updated_at: AwareDatetime, user=Depends(business_user)):
+@router.delete("/projects/{project_id}/milestones/{milestone_id}", dependencies=_task_guard)
+async def delete_milestone(project_id: UUID, milestone_id: UUID, updated_at: AwareDatetime, user=Depends(task_user)):
     await milestone_service.remove(user, project_id, milestone_id, updated_at)
     return success_response()
 
@@ -722,6 +725,11 @@ async def project_tasks(
         user, project_id, page=page, page_size=page_size, keyword=keyword,
         status_code=status_code, priority_code=priority_code,
         assignee_employee_id=assignee_employee_id, tag=tag))
+
+
+@router.get("/project-memberships", dependencies=_task_guard)
+async def project_memberships(user=Depends(task_user)):
+    return success_response(await project_task_service.project_memberships(user))
 
 
 @router.get("/tasks/options", dependencies=_task_guard)
@@ -767,8 +775,8 @@ async def comment_on_task(project_id: UUID, task_id: UUID, body: TaskComment, us
     return success_response(None)
 
 
-@router.post("/projects/{project_id}/tasks/{task_id}/subtasks", dependencies=_guard)
-async def create_subtask(project_id: UUID, task_id: UUID, body: SubtaskCreate, user=Depends(business_user)):
+@router.post("/projects/{project_id}/tasks/{task_id}/subtasks", dependencies=_task_guard)
+async def create_subtask(project_id: UUID, task_id: UUID, body: SubtaskCreate, user=Depends(task_user)):
     await project_task_service.create_subtask(user, project_id, task_id, body)
     return success_response(None)
 
@@ -780,8 +788,8 @@ async def complete_subtask(project_id: UUID, task_id: UUID, subtask_id: UUID, bo
     return success_response(None)
 
 
-@router.delete("/projects/{project_id}/tasks/{task_id}/subtasks/{subtask_id}", dependencies=_guard)
-async def delete_subtask(project_id: UUID, task_id: UUID, subtask_id: UUID, user=Depends(business_user)):
+@router.delete("/projects/{project_id}/tasks/{task_id}/subtasks/{subtask_id}", dependencies=_task_guard)
+async def delete_subtask(project_id: UUID, task_id: UUID, subtask_id: UUID, user=Depends(task_user)):
     await project_task_service.change_subtask(user, project_id, task_id, subtask_id, None)
     return success_response(None)
 
@@ -791,20 +799,20 @@ async def project_task_detail(project_id: UUID, task_id: UUID, user=Depends(task
     return success_response(await project_task_service.task_detail(user, project_id, task_id))
 
 
-@router.post("/projects/{project_id}/tasks", dependencies=_guard, summary="在指定项目新建任务，需用户确认",
+@router.post("/projects/{project_id}/tasks", dependencies=_task_guard, summary="在指定项目新建任务，需用户确认",
              description="使用当前项目 project_id，task_name 必填。计划时间带时区，负责人须为在职项目成员。"
                          "创建成功后可用 erp_open_page 打开 MiniTask，query 传 project_id 和 view=list。")
-async def create_project_task(project_id: UUID, body: ProjectTaskBody, user=Depends(business_user)):
+async def create_project_task(project_id: UUID, body: ProjectTaskBody, user=Depends(task_user)):
     return success_response(await project_task_service.save_task(user, project_id, None, body))
 
 
-@router.put("/projects/{project_id}/tasks/{task_id}", dependencies=_guard)
-async def update_project_task(project_id: UUID, task_id: UUID, body: ProjectTaskBody, user=Depends(business_user)):
+@router.put("/projects/{project_id}/tasks/{task_id}", dependencies=_task_guard)
+async def update_project_task(project_id: UUID, task_id: UUID, body: ProjectTaskBody, user=Depends(task_user)):
     return success_response(await project_task_service.save_task(user, project_id, task_id, body))
 
 
-@router.delete("/projects/{project_id}/tasks/{task_id}", dependencies=_guard)
-async def delete_project_task(project_id: UUID, task_id: UUID, user=Depends(business_user)):
+@router.delete("/projects/{project_id}/tasks/{task_id}", dependencies=_task_guard)
+async def delete_project_task(project_id: UUID, task_id: UUID, user=Depends(task_user)):
     return success_response(await project_task_service.delete_task(user, project_id, task_id))
 
 
@@ -1096,16 +1104,17 @@ async def employee_account_unbind(user_id: UUID, employee_id: UUID, user: Authen
     return success_response(await employee_mcp_service.unbind_account(user, user_id, employee_id))
 
 
-@router.get("/projects/{project_id}/collaboration", dependencies=_guard)
-async def collaboration_overview(project_id: UUID, user=Depends(business_user)):
+@router.get("/projects/{project_id}/collaboration", dependencies=_task_guard)
+async def collaboration_overview(project_id: UUID, user=Depends(task_user)):
     return success_response(await project_collaboration.overview(user, project_id))
 
 
-@router.post("/projects/{project_id}/collaboration", dependencies=_guard)
-async def enable_collaboration(project_id: UUID, user=Depends(business_user)):
-    return success_response(await project_collaboration.configure(user, project_id))
+@router.get("/project-team-options", dependencies=_task_guard)
+async def project_team_options(project_id: UUID | None = None, user=Depends(task_user)):
+    return success_response(await project_team_service.options(user, project_id))
 
 
-@router.put("/projects/{project_id}/collaboration/members", dependencies=_guard)
-async def change_member(project_id: UUID, body: project_collaboration.MemberChange, user=Depends(business_user)):
-    return success_response(await project_collaboration.configure(user, project_id, body))
+@router.put("/projects/{project_id}/knowledge-permissions", dependencies=_task_guard)
+async def project_team_permissions(project_id: UUID, body: project_team_service.Permissions, user=Depends(task_user)):
+    await project_team_service.update(user, project_id, body)
+    return success_response()

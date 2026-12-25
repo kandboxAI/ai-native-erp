@@ -78,6 +78,7 @@ export type Document = {
   latest_version_id?: string;
   latest_version_no?: number;
   published_version_no?: number | null;
+  published_version_id?: string | null;
   version_status_code?: string;
   publish_status_code?: string;
   is_engine_baseline?: boolean;
@@ -482,8 +483,8 @@ export const applyConnectionDefaults = (id: string) =>
   );
 export const deleteConnection = (id: string) =>
   http.request<Reply<object>>("delete", `${root}/connections/${id}`);
-export const listBases = () =>
-  http.request<Reply<Base[]>>("get", `${root}/bases`);
+export const listBases = (knowledgeBaseId?: string) =>
+  http.request<Reply<Base[]>>("get", `${root}/bases`, { params: { knowledge_base_id: knowledgeBaseId } });
 export const getBaseCatalog = (id: string) =>
   http.request<Reply<{ external_no: string; name: string }[]>>(
     "get",

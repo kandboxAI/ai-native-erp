@@ -62,6 +62,7 @@ class ProjectTaskBody(BaseModel):
     planned_start_at: AwareDatetime | None = None
     planned_end_at: AwareDatetime | None = None
     estimated_hours: Hours = Decimal("0")
+    progress_rate: int | None = Field(default=None, ge=0, le=100, strict=True)
     actual_hours: Hours = Decimal("0")
     tags: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(default_factory=list, max_length=20)
     participant_employee_ids: list[UUID] = Field(default_factory=list, max_length=100)
@@ -103,6 +104,7 @@ class ProjectTaskPatch(BaseModel):
     planned_start_at: AwareDatetime | None = None
     planned_end_at: AwareDatetime | None = None
     estimated_hours: Hours | None = None
+    progress_rate: int | None = Field(default=None, ge=0, le=100, strict=True)
     actual_hours: Hours | None = None
     tags: list[Annotated[str, Field(min_length=1, max_length=32)]] | None = Field(default=None, max_length=20)
     participant_employee_ids: list[UUID] | None = Field(default=None, max_length=100)

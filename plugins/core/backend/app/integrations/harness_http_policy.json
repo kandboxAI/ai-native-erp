@@ -49,6 +49,10 @@
     "POST /api/knowledge/bases/{item_id}/documents/file": {
       "mode": "deny"
     },
+    "POST /api/mini/project-plan-drafts/{draft_id}/sources": {
+      "mode": "write",
+      "max_request_bytes": 28000000
+    },
     "POST /api/knowledge/bases/{item_id}/documents/upload": {
       "mode": "write",
       "max_request_bytes": 28000000

@@ -336,6 +336,8 @@ class ProjectEmployee(SQLModel, table=True):
     """项目成员：一个项目与一名人员名册成员的有效关系。"""
 
     __tablename__ = "mini_project_employee"
+    knowledge_role_key: str | None = Field(default=None, max_length=16, sa_column_kwargs={
+        "comment": "项目知识权限 owner 管理、member 贡献、reader 阅读、none 无权限；空保留既有账号授权"})
     __table_args__ = (
         Index(
             "uk_mini_project_employee_project_id_employee_id",
@@ -418,6 +420,9 @@ class ProjectRequirement(SQLModel, table=True):
     __tablename__ = "mini_project_requirement"
     __table_args__ = (
         Index("uk_mini_project_requirement_project_id_requirement_no", "project_id", "requirement_no", unique=True),
+        Index("idx_mini_project_requirement_draft_source_id", "draft_source_id"),
+        Index("idx_mini_project_requirement_knowledge_version_id", "knowledge_version_id"),
+        CheckConstraint("knowledge_version_id IS NULL OR source_version_id IS NULL", name="single_source"),
         Index("idx_mini_project_requirement_source_version_id", "source_version_id"),
         Index("idx_mini_project_requirement_milestone_id", "milestone_id"),
         {"comment": "项目需求：一行为一条可追溯到资料版本的项目交付要求。"},
@@ -431,8 +436,12 @@ class ProjectRequirement(SQLModel, table=True):
     description: str | None = Field(default=None, max_length=5000, sa_column_kwargs={"comment": "需求范围；敏感：内部自由文本"})
     acceptance_criteria: str | None = Field(default=None, max_length=2000,
         sa_column_kwargs={"comment": "需求验收标准；空表示待补充；敏感：内部自由文本"})
+    draft_source_id: UUID | None = Field(default=None, foreign_key="mini_project_draft_source.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "待复核的草案来源，引用同项目 mini_project_draft_source.id，确认正式来源后清空"})
+    knowledge_version_id: UUID | None = Field(default=None, foreign_key="kb_document_version.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "需求所依据的项目知识库正式版本，引用同组织 kb_document_version.id，与项目附件来源互斥"})
     source_version_id: UUID | None = Field(default=None, foreign_key="mini_material_version.id", ondelete="RESTRICT",
-        sa_column_kwargs={"comment": "来源版本；引用同项目 mini_material_version.id；空表示手工录入"})
+        sa_column_kwargs={"comment": "项目附件来源版本；引用同项目 mini_material_version.id；两种来源均空表示手工录入"})
     source_location: str | None = Field(default=None, max_length=200,
         sa_column_kwargs={"comment": "版本内的页码、章节、工作表或行号；敏感：随原件授权"})
     milestone_id: UUID | None = Field(default=None, foreign_key="mini_project_milestone.id", ondelete="RESTRICT",
@@ -556,6 +565,7 @@ class ProjectTask(SQLModel, table=True):
     __table_args__ = (
         Index("idx_mini_project_task_org_id_project_id", "org_id", "project_id"),
         Index("idx_mini_project_task_parent_task_id", "parent_task_id"),
+        CheckConstraint("progress_rate BETWEEN 0 AND 100", name="progress_range"),
         CheckConstraint("parent_task_id <> id", name="distinct_parent"),
         CheckConstraint("estimated_hours >= 0 AND actual_hours >= 0", name="hours_nonnegative"),
         CheckConstraint("planned_end_at >= planned_start_at", name="planned_time_order"),
@@ -577,7 +587,8 @@ class ProjectTask(SQLModel, table=True):
     planned_start_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "计划开始时间；带时区"})
     planned_end_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "计划完成时间；不得早于计划开始时间；带时区"})
     estimated_hours: Decimal = Field(default=Decimal("0"), sa_type=Numeric(10, 2), nullable=False, sa_column_kwargs={"server_default": text("0"), "comment": "预计工时；小时，非负，精确到 0.01 小时"})
-    actual_hours: Decimal = Field(default=Decimal("0"), sa_type=Numeric(10, 2), nullable=False, sa_column_kwargs={"server_default": text("0"), "comment": "实际累计工时；小时，人工登记，非负，不自动计薪"})
+    progress_rate: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": text("0"), "comment": "任务执行进度；整数百分比 0 至 100，已完成按 100 计算，父任务按末级汇总"})
+    actual_hours: Decimal = Field(default=Decimal("0"), sa_type=Numeric(10, 2), nullable=False, sa_column_kwargs={"server_default": text("0"), "comment": "实际累计工时；小时，人工登记或本人确认日报后累加，非负，不自动计薪"})
     completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "实际完成时间；进入已完成状态时记录，重新打开时清空；带时区"})
     created_at: datetime = created_at_field()
     created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
@@ -697,6 +708,8 @@ class ProjectSubtask(SQLModel, table=True):
 class ProjectTaskActivity(SQLModel, table=True):
     __tablename__ = "mini_project_task_activity"
     __table_args__ = (
+        Index("uk_mini_project_task_activity_report_id_task_id", "report_id", "task_id", unique=True,
+              postgresql_where=text("report_id IS NOT NULL")),
         Index("idx_mini_project_task_activity_task_id_id", "task_id", "id"),
         {"comment": "任务协作流水：一行为一条成员评论或任务变更事件，只追加。"},
     )
@@ -704,6 +717,10 @@ class ProjectTaskActivity(SQLModel, table=True):
     org_id: UUID = org_field(index=False, ondelete="RESTRICT")
     task_id: UUID = Field(foreign_key="mini_project_task.id", ondelete="RESTRICT",
                           sa_column_kwargs={"comment": "所属任务；引用 mini_project_task.id，与任务同组织"})
+    report_id: UUID | None = Field(default=None, foreign_key="mini_daily_report.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "来源日报；引用 mini_daily_report.id，每份日报对同一任务只同步一次，非日报事件为空"})
+    reported_hours: Decimal | None = Field(default=None, sa_type=Numeric(10, 2),
+        sa_column_kwargs={"comment": "本次日报确认新增的工时；单位小时，非日报事件为空"})
     event_key: str = Field(max_length=40, sa_column_kwargs={"comment": "任务协作事件的稳定程序标识"})
     content: str = Field(max_length=2000, sa_column_kwargs={"comment": "评论正文或变更说明；敏感：内部自由文本，不默认提供给 AI"})
     actor_name_snapshot: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={
@@ -1215,4 +1232,34 @@ class ProjectMember(SQLModel, table=True):
     updated_by: UUID | None = audit_user_field("修改人")
     deleted_at: datetime | None = deleted_at_field()
     deleted_by: UUID | None = audit_user_field("删除人")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectDraftSource(SQLModel, table=True):
+    __tablename__ = "mini_project_draft_source"
+    __table_args__ = (
+        Index("uk_mini_project_draft_source_draft_id_source_no", "draft_id", "source_no", unique=True),
+        Index("uk_mini_project_draft_source_draft_id_content_hash", "draft_id", "content_hash", unique=True),
+        Index("idx_mini_project_draft_source_file_id", "file_id"),
+        Index("idx_mini_project_draft_source_knowledge_version_id", "knowledge_version_id"),
+        {"comment": "项目草案原件：一行为创建人确认暂存的原件及其入库回执。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    draft_id: UUID = Field(foreign_key="mini_project_plan_draft.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "所属草案，引用同组织 mini_project_plan_draft.id"})
+    source_no: str = Field(max_length=40, sa_column_kwargs={"comment": "草案内原件编号，供需求追溯"})
+    kind_code: str = Field(max_length=64, sa_column_kwargs={"comment": "资料分类，字典 mini_material_kind"})
+    content_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "原件 SHA-256，用于幂等核对，敏感：内部"})
+    file_name_snapshot: str = Field(max_length=255, sa_column_kwargs={"comment": "暂存时原始文件名，敏感：仅创建人可见"})
+    file_id: UUID | None = Field(default=None, foreign_key="file_attachment.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "暂存原件，引用 file_attachment.id，归档成功后清空"})
+    knowledge_base_id: UUID | None = Field(default=None, foreign_key="kb_knowledge_base.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "确认归档时的同组织目标库，引用 kb_knowledge_base.id"})
+    knowledge_version_id: UUID | None = Field(default=None, foreign_key="kb_document_version.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "成功提交的版本，引用 kb_document_version.id，不代表已发布"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
     flex_form: dict[str, Any] = flex_form_field()

@@ -34,3 +34,29 @@ export function taskLine(task: Task) {
 export function previousLabel(date: string, earlier: string) {
   return Date.parse(date) - Date.parse(earlier) === day ? "昨日计划回顾" : "上次计划回顾";
 }
+
+export function feedbackRows(items: Task[]) {
+  return items.filter(task => !task.is_synced && task.updated_at && task.status_code !== "cancelled" &&
+    (task.sections.includes("work_content") || task.sections.includes("blockers"))).map(task => {
+    const suggestion = task.suggestion;
+    const work = task.sections.includes("work_content");
+    return {
+      task, work, selected: false,
+      status: work ? suggestion?.status_code || "" : "blocked",
+      rate: work ? suggestion?.progress_rate ?? undefined : undefined,
+      hours: work ? Number(suggestion?.added_hours || 0) : 0,
+      blocker: suggestion?.blocker || "",
+    };
+  });
+}
+
+export function feedbackUpdates(rows: ReturnType<typeof feedbackRows>) {
+  return rows.filter(row => row.selected).map(row => ({
+    task_id: row.task.id,
+    updated_at: row.task.updated_at!,
+    status_code: row.status || null,
+    progress_rate: !row.work ? null : row.status === "done" ? 100 : row.rate ?? null,
+    added_hours: row.hours || 0,
+    blocker: row.status === "blocked" ? row.blocker.trim() : "",
+  }));
+}

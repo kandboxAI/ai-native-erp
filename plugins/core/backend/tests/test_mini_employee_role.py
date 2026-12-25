@@ -12,8 +12,8 @@ def test_employee_role_uses_declared_catalog():
     assert "mini:access" not in PERMISSION_KEYS
     assert "mini:task:self" in PERMISSION_KEYS
     assert "MiniTask" in MENU_KEYS
-    assert "MiniProject" not in MENU_KEYS
+    assert {"MiniProject", "MiniProjectSpace"} <= set(MENU_KEYS)
     assert "MiniHome" not in MENU_KEYS
     menus = {item.key: item for item in MENUS}
     assert "mini:task:self" in menus["MiniTask"].default_permissions_any
-    assert "mini:task:self" not in menus["MiniProject"].default_permissions_any
+    assert "mini:task:self" in menus["MiniProject"].default_permissions_any

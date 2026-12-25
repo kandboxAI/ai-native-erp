@@ -315,8 +315,16 @@ def library_base_statement(user):
     return select(KbKnowledgeBase).where(or_(project, readable, library_writable_base_condition(user))).order_by(KbKnowledgeBase.created_at.desc()).limit(200)
 
 
-async def library_bases(session, user):
-    return list((await session.exec(library_base_statement(user))).all())
+async def library_includes(session, user, base_id):
+    statement = library_base_statement(user).where(KbKnowledgeBase.id == base_id)
+    return (await session.exec(statement)).first() is not None
+
+
+async def library_bases(session, user, base_id=None):
+    statement = library_base_statement(user)
+    if base_id is not None:
+        statement = statement.where(KbKnowledgeBase.id == base_id)
+    return list((await session.exec(statement)).all())
 
 
 async def writable_document_ids(session, user, document_ids):

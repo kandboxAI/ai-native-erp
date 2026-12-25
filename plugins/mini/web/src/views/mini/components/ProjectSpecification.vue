@@ -6,9 +6,12 @@ import { getHttpErrorMessage } from "@/utils/http";
 import ActionButton from "@/components/ActionButton/index.vue";
 import ListPagination from "@/components/ListPagination/index.vue";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
-import MaterialUpload from "./MaterialUpload.vue";
+import KnowledgeLibrary from "@plugins/knowledge/web/src/views/knowledge/components/KnowledgeLibrary.vue";
+import DocumentValidation from "@plugins/knowledge/web/src/views/knowledge/components/DocumentValidation.vue";
+import type { Document as KnowledgeDocument } from "@plugins/knowledge/web/src/api/knowledge";
+import type { KnowledgeSource } from "@plugins/mini/web/src/api/mini";
 import {
-  useSampleApi, type MaterialVersion, type ProjectMaterial, type ProjectTaskRow, type RequirementInput,
+  useSampleApi, type MaterialVersion, type ProjectTaskRow, type RequirementInput,
   type RequirementRow, type Specification, type TaskNode,
 } from "@plugins/mini/web/src/api/mini";
 
@@ -18,42 +21,41 @@ const { projectSpec, getTaskOutline, getProjectTask } = useSampleApi();
 const api = projectSpec(props.projectId);
 const data = shallowRef<Specification>();
 const busy = ref(false);
+const library = computed(() => data.value?.knowledge_base);
+const reader = ref<InstanceType<typeof DocumentValidation>>();
+const selectedSource = ref<KnowledgeSource>();
+const changed = (row: RequirementRow) => !!row.knowledge_source &&
+  row.knowledge_source.current_version_id !== row.knowledge_source.version_id;
+function registerDocument(doc: KnowledgeDocument) {
+  if (doc.knowledge_base_id !== library.value?.id || !doc.published_version_id || !doc.published_version_no) return;
+  return edit(undefined, {
+    id: doc.id, document_name: doc.document_name, document_type: doc.document_type,
+    version_id: doc.published_version_id, version_no: doc.published_version_no,
+    current_version_id: doc.published_version_id, current_version_no: doc.published_version_no,
+  });
+}
 const errorText = ref("");
 const keyword = ref("");
 const filter = ref("");
 const page = ref(1);
 const size = ref(20);
-const showUpload = ref(false);
-const target = shallowRef<ProjectMaterial>();
 const form = ref<RequirementInput>();
 const editingId = ref<string>();
 const options = shallowRef<TaskNode[]>([]);
 const marks = computed(() => new Map(data.value?.milestones.map(m => [m.id, m]) ?? []));
-const versions = computed(() => (data.value?.materials ?? []).flatMap(m => m.versions.map((v, i) => ({
-  ...v, label: m.title + " · V" + v.version_no, old: i > 0,
+const versions = computed(() => (data.value?.materials ?? []).flatMap(m => m.versions.map(v => ({
+  ...v, label: m.title + " · V" + v.version_no,
 }))));
 const source = computed(() => new Map(versions.value.map(v => [v.id, v])));
-const citations = computed(() => {
-  const map = new Map<string, RequirementRow[]>();
-  for (const row of data.value?.requirements ?? []) {
-    if (!row.source_version_id) continue;
-    if (!map.has(row.source_version_id)) map.set(row.source_version_id, []);
-    map.get(row.source_version_id).push(row);
-  }
-  return map;
-});
-const kinds = computed(() => new Map(data.value?.kinds.map(k => [k.value, k.label]) ?? []));
 const matches = (text: string) => text.toLowerCase().includes(keyword.value.trim().toLowerCase());
-const materials = computed(() => (data.value?.materials ?? []).filter(m =>
-  (!filter.value || m.kind_code === filter.value) && (matches(m.title) || m.versions.some(v => matches(v.file_name ?? "")))));
 const requirements = computed(() => (data.value?.requirements ?? []).filter(r =>
-  matches([r.requirement_no, r.title, r.description, r.acceptance_criteria, source.value.get(r.source_version_id)?.label,
+  matches([r.requirement_no, r.title, r.description, r.acceptance_criteria, r.knowledge_source?.document_name, source.value.get(r.source_version_id)?.label,
     ...r.tasks.map(t => t.task_name)].join(" ")) && (
     !filter.value || (filter.value === "missing" && !r.tasks.length) ||
     (filter.value === "criteria" && !r.acceptance_criteria) ||
-    (filter.value === "changed" && source.value.get(r.source_version_id)?.old) ||
+    (filter.value === "changed" && changed(r)) ||
     (filter.value === "milestone" && !r.milestone_id))));
-const total = computed(() => props.materialsView ? materials.value.length : requirements.value.length);
+const total = computed(() => requirements.value.length);
 function slice<T>(rows: T[]) {
   return rows.slice((page.value - 1) * size.value, page.value * size.value);
 }
@@ -82,10 +84,6 @@ function resetQuery() {
   filter.value = "";
   void load();
 }
-function upload(material?: ProjectMaterial) {
-  target.value = material;
-  showUpload.value = true;
-}
 async function download(version: MaterialVersion) {
   if (!version?.file_id) return ElMessage.warning("原件不可用");
   try {
@@ -99,7 +97,7 @@ async function download(version: MaterialVersion) {
 function leaves(items: TaskNode[]): TaskNode[] {
   return items.flatMap(t => t.children.length ? leaves(t.children) : [t]);
 }
-async function edit(row?: RequirementRow, version?: MaterialVersion) {
+async function edit(row?: RequirementRow, knowledge?: KnowledgeSource) {
   if (busy.value) return;
   busy.value = true;
   try {
@@ -107,9 +105,11 @@ async function edit(row?: RequirementRow, version?: MaterialVersion) {
     if (result.code !== 0) throw new Error(result.message);
     options.value = leaves(result.data.items);
     editingId.value = row?.id;
+    selectedSource.value = knowledge ?? row?.knowledge_source ?? undefined;
     form.value = {
       title: row?.title ?? "", description: row?.description ?? "", acceptance_criteria: row?.acceptance_criteria ?? "",
-      source_version_id: row?.source_version_id ?? version?.id ?? null, source_location: row?.source_location ?? "",
+      knowledge_version_id: selectedSource.value?.version_id ?? null,
+      source_version_id: row?.source_version_id ?? null, source_location: row?.source_location ?? "",
       milestone_id: row?.milestone_id ?? null, task_ids: row?.tasks.map(t => t.id) ?? [],
       is_shared: row?.is_shared ?? false, updated_at: row?.updated_at,
     };
@@ -126,7 +126,7 @@ async function save() {
   try {
     const input = form.value;
     const result = await api.save({ ...input, source_version_id: input.source_version_id || null,
-      source_location: input.source_version_id ? input.source_location : null, milestone_id: input.milestone_id || null,
+      source_location: input.source_version_id || input.knowledge_version_id ? input.source_location : null, milestone_id: input.milestone_id || null,
     }, editingId.value);
     if (result.code !== 0) throw new Error(result.message);
     ElMessage.success(result.data.requirement_no + " 已保存");
@@ -170,42 +170,44 @@ const tableHeader = {
   background: "var(--el-fill-color-light)",
   color: "var(--el-text-color-primary)",
 };
-function material(row: unknown) {
-  return row as ProjectMaterial;
-}
 function requirement(row: unknown) {
   return row as RequirementRow;
-}
-function latest(row: unknown) {
-  return material(row).versions[0];
 }
 function doneCount(row: unknown) {
   return requirement(row).tasks.filter((task) => task.status_code === "done").length;
 }
-function openLatest(row: unknown) {
-  const version = latest(row);
-  if (version) void download(version);
-}
-defineExpose({ canLeave: () => !showUpload.value && !form.value });
+defineExpose({ canLeave: () => !form.value });
 </script>
 
 <template>
   <section v-loading="busy" class="list-page">
+    <template v-if="materialsView">
+      <el-alert v-if="errorText" type="error" :title="errorText" :closable="false" />
+      <el-empty v-else-if="data && !library" :description="data.library_message">
+        <el-button v-if="data.can_manage" type="primary" @click="emit('view', 'settings')">前往项目设置</el-button>
+        <el-button @click="load">刷新</el-button>
+      </el-empty>
+      <template v-else-if="library">
+        <p class="notice">文档发布后，拥有项目知识阅读权限的成员均可查看。上传敏感资料前请核对成员授权。</p>
+        <KnowledgeLibrary :key="library.id" embedded :knowledge-base-id="library.id">
+          <template v-if="data?.can_manage && library.can_read" #documentActions="{ document: doc, busy: pending }">
+            <el-button v-if="doc.is_active && doc.published_version_id" link type="primary"
+              :disabled="pending || busy" @click="registerDocument(doc)">登记需求</el-button>
+          </template>
+        </KnowledgeLibrary>
+      </template>
+    </template>
+    <template v-else>
     <el-form :inline="true" class="list-filters" @submit.prevent="load">
       <el-form-item label="关键词：">
-        <el-input v-model="keyword" clearable :placeholder="materialsView ? '搜索资料标题、文件名' : '搜索编号、需求、来源、关联任务'" />
+        <el-input v-model="keyword" clearable placeholder="搜索编号、需求、来源、关联任务" />
       </el-form-item>
-      <el-form-item :label="materialsView ? '分类：' : '需求：'">
-        <el-select v-model="filter" clearable :placeholder="materialsView ? '全部分类' : '全部需求'">
-          <template v-if="materialsView">
-            <el-option v-for="kind in data?.kinds" :key="kind.value" v-bind="kind" />
-          </template>
-          <template v-else>
-            <el-option value="missing" label="未关联任务" />
-            <el-option value="criteria" label="缺少验收标准" />
-            <el-option value="milestone" label="未安排验收节点" />
-            <el-option value="changed" label="来源有新版" />
-          </template>
+      <el-form-item label="需求：">
+        <el-select v-model="filter" clearable placeholder="全部需求">
+          <el-option value="missing" label="未关联任务" />
+          <el-option value="criteria" label="缺少验收标准" />
+          <el-option value="milestone" label="未安排验收节点" />
+          <el-option value="changed" label="来源有新版" />
         </el-select>
       </el-form-item>
       <el-form-item>
@@ -215,60 +217,10 @@ defineExpose({ canLeave: () => !showUpload.value && !form.value });
     </el-form>
     <div v-if="data?.can_manage" class="list-card-toolbar list-card-toolbar-compact">
       <div class="list-card-actions">
-        <ActionButton v-if="materialsView" intent="upload" @click="upload()">上传资料</ActionButton>
-        <ActionButton v-else intent="create" @click="edit()">新增需求</ActionButton>
+        <ActionButton intent="create" @click="edit()">新增需求</ActionButton>
       </div>
     </div>
     <el-alert v-if="errorText" type="error" :title="errorText" :closable="false" />
-    <el-table
-      v-else-if="materialsView"
-      :data="slice(materials)"
-      row-key="id"
-      :empty-text="busy ? '加载中' : '暂无可见资料'"
-      :header-cell-style="tableHeader"
-    >
-      <el-table-column type="expand">
-        <template #default="{ row }">
-          <div v-for="v in row.versions" :key="v.id" class="version">
-            <div class="file-info">
-              <strong>V{{ v.version_no }} · {{ v.file_name || "原件不可用" }}</strong>
-              <small>{{ new Date(v.created_at).toLocaleString("zh-CN") }} · {{ Math.ceil((v.file_size || 0) / 1024) }} KB</small>
-              <p v-if="v.change_note">{{ v.change_note }}</p>
-              <details v-if="citations.has(v.id)">
-                <summary>引用此版本的需求（{{ citations.get(v.id).length }}）</summary>
-                <p v-for="r in citations.get(v.id)" :key="r.id">
-                  {{ r.requirement_no }} · {{ r.title }} {{ r.source_location ? " · " + r.source_location : "" }}
-                  <el-button v-if="data?.can_manage" link type="primary" @click="edit(r)">复核</el-button>
-                </p>
-              </details>
-            </div>
-            <el-button v-if="data?.can_manage" link type="primary" @click="edit(undefined, v)">登记需求</el-button>
-            <ActionButton intent="download" :disabled="!v.file_id" @click="download(v)">打开原件</ActionButton>
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column label="分类" width="120">
-        <template #default="{ row }">{{ kinds.get(row.kind_code) || row.kind_code }}</template>
-      </el-table-column>
-      <el-table-column label="资料" min-width="180" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.title }}</template>
-      </el-table-column>
-      <el-table-column label="最新文件" min-width="180" show-overflow-tooltip>
-        <template #default="{ row }">{{ latest(row)?.file_name || "原件不可用" }}</template>
-      </el-table-column>
-      <el-table-column label="版本" width="80">
-        <template #default="{ row }">{{ latest(row) ? "V" + latest(row).version_no : "—" }}</template>
-      </el-table-column>
-      <el-table-column label="可见范围" width="120">
-        <template #default="{ row }">{{ row.kind_code === "contract" ? "合同受限" : row.is_shared ? "成员可见" : "仅管理人员" }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="220" fixed="right" align="center">
-        <template #default="{ row }">
-          <el-button link type="primary" :disabled="!latest(row)?.file_id" @click="openLatest(row)">打开原件</el-button>
-          <el-button v-if="data?.can_manage" link type="primary" @click="upload(material(row))">上传新版</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
     <el-table
       v-else
       :data="slice(requirements)"
@@ -282,12 +234,21 @@ defineExpose({ canLeave: () => !showUpload.value && !form.value });
           <div class="meta">
             <small>来源</small>
             <span v-if="row.source_restricted">受限资料</span>
+            <template v-else-if="row.suggested_source">
+              <span>{{ row.suggested_source.document_name }} · 草案原件已发布</span>
+              <el-button link type="primary" @click="reader?.openReader(row.suggested_source)">查看正式版</el-button>
+              <el-button link type="primary" @click="edit(requirement(row), row.suggested_source)">复核并关联</el-button>
+            </template>
+            <template v-else-if="row.knowledge_source">
+              <span>{{ row.knowledge_source.document_name }} · 引用 V{{ row.knowledge_source.version_no }} {{ row.source_location }}</span>
+              <el-tag v-if="changed(row as RequirementRow)" type="warning">来源有新版，请复核</el-tag>
+              <el-button link type="primary" @click="reader?.openReader(row.knowledge_source)">查看正式版 V{{ row.knowledge_source.current_version_no }}</el-button>
+            </template>
             <template v-else-if="source.has(row.source_version_id)">
               <el-button link type="primary" @click="download(source.get(row.source_version_id))">
                 {{ source.get(row.source_version_id).label }}
               </el-button>
               <span>{{ row.source_location }}</span>
-              <el-tag v-if="source.get(row.source_version_id).old" type="warning">来源有新版，请复核</el-tag>
             </template>
             <span v-else>手工录入</span>
           </div>
@@ -309,6 +270,8 @@ defineExpose({ canLeave: () => !showUpload.value && !form.value });
       <el-table-column label="来源" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.source_restricted">受限资料</span>
+          <el-button v-else-if="row.suggested_source" link type="primary" @click="edit(requirement(row), row.suggested_source)">复核草案原件</el-button>
+          <span v-else-if="row.knowledge_source">{{ row.knowledge_source.document_name }} · V{{ row.knowledge_source.version_no }}{{ changed(row as RequirementRow) ? "（有新版）" : "" }}</span>
           <span v-else-if="source.has(row.source_version_id)">{{ source.get(row.source_version_id).label }}</span>
           <span v-else>手工录入</span>
         </template>
@@ -348,19 +311,29 @@ defineExpose({ canLeave: () => !showUpload.value && !form.value });
       @update:current-page="page = $event"
       @update:page-size="size = $event"
     />
-    <MaterialUpload v-if="showUpload" :project-id="projectId" :material="target" :kinds="data.kinds"
-      @close="showUpload = false" @saved="showUpload = false; load()" />
+    </template>
+    <DocumentValidation ref="reader" />
     <el-dialog :model-value="!!form" :title="editingId ? '编辑需求' : '新增需求'" width="min(720px, 96vw)"
       :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @close="form = undefined">
       <el-form v-if="form" label-width="96px" :disabled="busy">
         <el-form-item label="需求标题" required><el-input v-model="form.title" maxlength="200" /></el-form-item>
         <el-form-item label="需求说明"><el-input v-model="form.description" type="textarea" :rows="3" maxlength="5000" /></el-form-item>
         <el-form-item label="来源版本">
-          <el-select v-model="form.source_version_id" clearable filterable placeholder="手工录入" @change="form.source_location = ''">
-            <el-option v-for="v in versions" :key="v.id" :value="v.id" :label="v.label + (v.old ? '（历史）' : '')" />
-          </el-select>
+          <template v-if="form.knowledge_version_id && selectedSource">
+            <el-select v-model="form.knowledge_version_id" @change="form.source_location = ''">
+              <el-option :value="selectedSource.version_id" :label="selectedSource.document_name + ' · V' + selectedSource.version_no" />
+              <el-option v-if="selectedSource.current_version_id !== selectedSource.version_id"
+                :value="selectedSource.current_version_id" :label="selectedSource.document_name + ' · V' + selectedSource.current_version_no + '（当前正式版）'" />
+            </el-select>
+            <el-button link @click="form.knowledge_version_id = null; form.source_location = ''">解除来源</el-button>
+          </template>
+          <template v-else-if="form.source_version_id">
+            {{ source.get(form.source_version_id)?.label }}
+            <el-button link @click="form.source_version_id = null; form.source_location = ''">解除来源</el-button>
+          </template>
+          <el-text v-else>手工录入。如需引用文档，请在「资料」中从已发布的文档登记需求。</el-text>
         </el-form-item>
-        <el-form-item v-if="form.source_version_id" label="来源位置">
+        <el-form-item v-if="form.source_version_id || form.knowledge_version_id" label="来源位置">
           <el-input v-model="form.source_location" maxlength="200" placeholder="例如第 8 页 §3.2，或功能清单第 12–18 行" />
         </el-form-item>
         <el-form-item label="关联任务">
@@ -388,13 +361,8 @@ defineExpose({ canLeave: () => !showUpload.value && !form.value });
 </template>
 
 <style scoped>
-.meta, .version { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.version > div { margin-right: auto; }
-.version, .meta { margin-top: 12px; font-size: 14px; }
-.version { padding: 8px 0; border-top: 1px solid var(--el-border-color-lighter); }
-.version small { display: block; margin-top: 4px; }
-.file-info { min-width: min(260px, 100%); flex: 1; }
-summary { margin-top: 8px; color: var(--el-color-primary); cursor: pointer; }
+.notice { margin: 0 0 16px; color: var(--el-text-color-secondary); }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; font-size: 14px; }
 small { color: var(--el-text-color-secondary); font-size: 13px; }
 .meta small { width: 62px; }
 .meta :deep(.el-button span) { white-space: normal; overflow-wrap: anywhere; text-align: left; }

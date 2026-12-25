@@ -4,23 +4,25 @@ from sqlmodel import select
 
 from app.modules.user_profile.models import SysUser
 
-from .models import ProjectMember, SampleProject
+from .models import SampleProject
+from .project_team_repository import effective_members
 
 OWNER_KEY = "mini.project"
-ROLE_LABELS = {"owner": "负责人", "member": "成员", "reader": "只读"}
+ROLE_LABELS = {"owner": "知识管理员", "member": "知识贡献者", "reader": "只读"}
 
 
 def membership(user, project_id, org_id, *, roles=None):
     if "mini" not in getattr(user, "enabled_plugin_keys", ()):
         return false()
-    query = select(ProjectMember.id).join(SampleProject, SampleProject.id == ProjectMember.project_id).where(
+    grants = effective_members()
+    query = select(grants.c.id).join(SampleProject, SampleProject.id == grants.c.project_id).where(
         SampleProject.id == project_id, SampleProject.org_id == org_id, SampleProject.deleted_at.is_(None),
-        ProjectMember.org_id == org_id, ProjectMember.user_id == user.user_id,
-        ProjectMember.deleted_at.is_(None), ProjectMember.role_key.in_(roles or ("owner", "member", "reader")),
+        grants.c.org_id == org_id, grants.c.user_id == user.user_id,
+        grants.c.role_key.in_(roles or ("owner", "member", "reader")),
     )
     if roles:
         query = query.where(SampleProject.status_code == "active")
-    return query.correlate_except(ProjectMember, SampleProject).exists()
+    return query.correlate_except(grants, SampleProject).exists()
 
 
 def writable(user, project_id, org_id):
@@ -37,10 +39,11 @@ async def _has_account_binding(session, user, *, enabled_plugin_keys, roles=None
     from app.modules.knowledge.models import KbKnowledgeBase
     from app.modules.knowledge.repository import base_connection_alive_condition
 
+    grants = effective_members()
     query = (
         select(KbKnowledgeBase.id)
         .join(SampleProject, SampleProject.id == KbKnowledgeBase.owner_entity_id)
-        .join(ProjectMember, ProjectMember.project_id == SampleProject.id)
+        .join(grants, grants.c.project_id == SampleProject.id)
         .where(
             KbKnowledgeBase.owner_key == OWNER_KEY,
             KbKnowledgeBase.org_id == user.org_id,
@@ -49,10 +52,9 @@ async def _has_account_binding(session, user, *, enabled_plugin_keys, roles=None
             base_connection_alive_condition(),
             SampleProject.org_id == KbKnowledgeBase.org_id,
             SampleProject.deleted_at.is_(None),
-            ProjectMember.org_id == KbKnowledgeBase.org_id,
-            ProjectMember.user_id == user.id,
-            ProjectMember.deleted_at.is_(None),
-            ProjectMember.role_key.in_(roles or ("owner", "member", "reader")),
+            grants.c.org_id == KbKnowledgeBase.org_id,
+            grants.c.user_id == user.id,
+            grants.c.role_key.in_(roles or ("owner", "member", "reader")),
         )
     )
     if roles:
@@ -73,13 +75,14 @@ async def has_readable_account_binding(session, user, *, enabled_plugin_keys):
 async def audience_rows(session, document_ids):
     from app.modules.knowledge.models import KbDocument, KbKnowledgeBase
 
+    grants = effective_members()
     statement = (
-        select(KbDocument.id, SysUser.id, SysUser.display_name, KbKnowledgeBase.id, ProjectMember.role_key)
+        select(KbDocument.id, SysUser.id, SysUser.display_name, KbKnowledgeBase.id, grants.c.role_key)
         .select_from(KbDocument)
         .join(KbKnowledgeBase, KbKnowledgeBase.id == KbDocument.knowledge_base_id)
         .join(SampleProject, SampleProject.id == KbKnowledgeBase.owner_entity_id)
-        .join(ProjectMember, ProjectMember.project_id == SampleProject.id)
-        .join(SysUser, SysUser.id == ProjectMember.user_id)
+        .join(grants, grants.c.project_id == SampleProject.id)
+        .join(SysUser, SysUser.id == grants.c.user_id)
         .where(
             KbDocument.id.in_(document_ids),
             KbDocument.deleted_at.is_(None),
@@ -89,13 +92,12 @@ async def audience_rows(session, document_ids):
             KbKnowledgeBase.deleted_at.is_(None),
             SampleProject.org_id == KbKnowledgeBase.org_id,
             SampleProject.deleted_at.is_(None),
-            ProjectMember.org_id == KbKnowledgeBase.org_id,
-            ProjectMember.deleted_at.is_(None),
-            ProjectMember.role_key.in_(("owner", "member", "reader")),
+            grants.c.org_id == KbKnowledgeBase.org_id,
+            grants.c.role_key.in_(("owner", "member", "reader")),
             SysUser.is_active.is_(True),
             SysUser.deleted_at.is_(None),
         )
-        .order_by(KbDocument.id, ProjectMember.created_at, SysUser.id)
+        .order_by(KbDocument.id, grants.c.created_at, SysUser.id)
     )
     return [
         (document_id, user_id, None, None, base_id, f"项目{ROLE_LABELS.get(role_key, '成员')}·{name}")
@@ -107,29 +109,29 @@ async def member_details(session, user, base):
     """返回项目知识库当前生效的协作成员及权限映射，供知识库权限设置页面只读展示。"""
     if "mini" not in getattr(user, "enabled_plugin_keys", ()) or not getattr(base, "owner_entity_id", None):
         return []
+    grants = effective_members()
     statement = (
         select(
             SysUser.id,
             SysUser.display_name,
-            ProjectMember.role_key,
+            grants.c.role_key,
             SampleProject.project_name,
             SampleProject.status_code,
         )
-        .select_from(ProjectMember)
-        .join(SampleProject, SampleProject.id == ProjectMember.project_id)
-        .join(SysUser, SysUser.id == ProjectMember.user_id)
+        .select_from(grants)
+        .join(SampleProject, SampleProject.id == grants.c.project_id)
+        .join(SysUser, SysUser.id == grants.c.user_id)
         .where(
             SampleProject.id == base.owner_entity_id,
             SampleProject.org_id == base.org_id,
             SampleProject.deleted_at.is_(None),
-            ProjectMember.org_id == base.org_id,
-            ProjectMember.deleted_at.is_(None),
-            ProjectMember.role_key.in_(("owner", "member", "reader")),
+            grants.c.org_id == base.org_id,
+            grants.c.role_key.in_(("owner", "member", "reader")),
             SysUser.org_id == base.org_id,
             SysUser.is_active.is_(True),
             SysUser.deleted_at.is_(None),
         )
-        .order_by(ProjectMember.created_at, SysUser.display_name, SysUser.id)
+        .order_by(grants.c.created_at, SysUser.display_name, SysUser.id)
     )
     rows = (await session.execute(statement)).all()
     result = []
@@ -147,7 +149,7 @@ async def member_details(session, user, base):
             "role_key": role_key,
             "role_label": f"项目{ROLE_LABELS.get(role_key, '成员')}",
             "source_label": f"项目协作（{project_name}）" if active else f"项目协作（{project_name} · 已结束只读）",
-            "maintain_hint": "在项目协作中维护",
+            "maintain_hint": "在项目设置中维护",
             "permissions": permissions,
         })
     return result

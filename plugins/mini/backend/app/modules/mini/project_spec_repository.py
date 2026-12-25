@@ -21,30 +21,16 @@ async def version_owner(session, version_id):
     return pair[0] if pair else None
 
 
-async def versions(session, project, *, manager, contracts):
+async def versions(session, project, *, manager, contracts, version_ids=None):
     query = version_pairs().where(*owned(ProjectMaterial, project))
+    if version_ids is not None:
+        query = query.where(MaterialVersion.id.in_(version_ids))
     if not manager:
         query = query.where(ProjectMaterial.is_shared.is_(True))
     if not contracts or not manager:
         query = query.where(ProjectMaterial.kind_code != "contract")
     return (await session.exec(query.order_by(ProjectMaterial.updated_at.desc(), ProjectMaterial.id,
                                               MaterialVersion.version_no.desc()))).all()
-
-
-async def title_exists(session, project, titles):
-    query = select(ProjectMaterial.id).where(*owned(ProjectMaterial, project), ProjectMaterial.title.in_(titles))
-    return (await session.exec(query.limit(1))).first() is not None
-
-
-async def add_version(session, material, number, note, user_id, now):
-    material.updated_by, material.updated_at = user_id, now
-    session.add(material)
-    await session.flush()
-    version = MaterialVersion(org_id=material.org_id, material_id=material.id, version_no=number,
-                              change_note=note, created_by=user_id, updated_by=user_id)
-    session.add(version)
-    await session.flush()
-    return version
 
 
 async def requirements(session, project, manager):
@@ -126,3 +112,15 @@ async def save_requirement(session, row, values, current, wanted, user_id, now):
         session.add(RequirementTask(org_id=row.org_id, requirement_id=row.id, task_id=task_id,
                                     valid_from=now, created_by=user_id, updated_by=user_id))
     await session.flush()
+
+
+async def draft_versions(session, project, source_ids):
+    """仅解析本项目已确认归档的草案来源。知识阅读权由调用方另行验证。"""
+    if not source_ids:
+        return {}
+    from .models import ProjectDraftSource as Source, ProjectPlanDraft as Draft
+    rows = await session.exec(select(Source.id, Source.knowledge_version_id).join(
+        Draft, Draft.id == Source.draft_id).where(
+        Source.id.in_(source_ids), Source.org_id == project.org_id, Draft.org_id == project.org_id,
+        Draft.project_id == project.id, Draft.deleted_at.is_(None), Source.knowledge_version_id.is_not(None)))
+    return {key: value for key, value in rows.all()}

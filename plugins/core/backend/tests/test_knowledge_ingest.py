@@ -466,6 +466,7 @@ def test_management_list_only_enables_verified_manual_sources(monkeypatch, kind,
     monkeypatch.setattr(service.repo, "management_documents", records)
     async def writable(*_): return {document.id}
     monkeypatch.setattr(service.repo, "writable_document_ids", writable)
+    monkeypatch.setattr(service.repo, "deletable_document_ids", writable)
     async def access_ready(*_args): pass
     monkeypatch.setattr(service.repo, "require_access_schema", access_ready)
     async def audience(*_args): return []

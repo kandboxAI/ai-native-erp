@@ -12,7 +12,7 @@ from app.framework.db.session import get_session_context
 from . import dependency_repository, milestone_repository, project_task_repository
 from . import project_template_repository as repo
 from .models import MilestoneTask, ProjectMilestone, ProjectTask, TaskDependency
-from .project_task_service import require_project
+from .project_access_service import require_project
 from .project_template_schemas import TemplatePlan
 from .task_outline import TaskOutline
 

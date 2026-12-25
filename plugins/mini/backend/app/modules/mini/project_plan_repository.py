@@ -94,3 +94,10 @@ async def save(session, draft, user_id, *, current=(), wanted=None):
 async def insert(session, rows):
     session.add_all(rows)
     await session.flush()
+
+
+async def sources(session, draft):
+    from .models import ProjectDraftSource as Source
+    return (await session.exec(select(Source).where(
+        Source.draft_id == draft.id, Source.org_id == draft.org_id,
+        Source.created_by == draft.created_by).order_by(Source.created_at))).all()

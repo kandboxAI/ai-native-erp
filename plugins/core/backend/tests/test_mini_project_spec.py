@@ -1,6 +1,5 @@
 """项目资料原件、需求可见范围和版本引用。全部为离线测试。"""
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -13,12 +12,12 @@ from sqlalchemy.schema import CreateTable
 from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
-from app.modules.file.models import STATUS_BOUND, STATUS_PENDING
+from app.modules.file.models import STATUS_BOUND
 from app.modules.file.service import scene
 from app.modules.mini import api, project_spec_service as spec
 from app.modules.mini.ai_catalog import PROVIDER
 from app.modules.mini.models import MaterialVersion, ProjectMaterial, ProjectRequirement, RequirementTask
-from app.modules.mini.project_spec_schemas import MaterialBatch, RequirementBody, VersionBody
+from app.modules.mini.project_spec_schemas import RequirementBody
 from app.modules.mini.scoped_service import BusinessScope
 
 
@@ -51,7 +50,6 @@ def env(monkeypatch):
     monkeypatch.setattr(spec.milestone_repository, "milestones", AsyncMock(return_value=[]))
     monkeypatch.setattr(spec.milestone_repository, "tasks", AsyncMock(return_value={}))
     monkeypatch.setattr(spec.repo, "task_links", AsyncMock(return_value=[]))
-    monkeypatch.setattr(spec.repo, "title_exists", AsyncMock(return_value=False))
     monkeypatch.setattr(spec.repo, "next_number", AsyncMock(return_value="REQ-0001"))
     material = ProjectMaterial(org_id=org, project_id=project.id, title="规格说明书", kind_code="requirement")
     version = MaterialVersion(org_id=org, material_id=material.id, version_no=1)
@@ -67,13 +65,29 @@ def test_model_names_access_rules_and_scene():
         assert all(len(i.name.encode()) <= 63 for i in table.indexes)
         assert "CREATE TABLE" in str(CreateTable(table).compile(dialect=dialect()))
     policy = scene(spec.SCENE)
-    assert policy.max_count == 1 and policy.max_bytes == 20 * 1024 * 1024
-    assert {"application/pdf", "text/markdown", "text/plain"} <= policy.content_types().keys()
-    assert "text/html" not in policy.content_types()
+    assert not policy.content_types() and policy.max_bytes == 20 * 1024 * 1024
     routes = {(method, route.path) for route in api.router.routes if hasattr(route, "methods")
               for method in route.methods if any(p in route.path for p in ("/materials", "/requirements", "/specification"))}
     assert ("POST", "/api/mini/projects/{project_id}/requirements/{requirement_id}/tasks") in routes
-    assert len(routes) == 7 and routes <= PROVIDER.deny_routes
+    assert all("/materials" not in path for _, path in routes)
+    assert len(routes) == 5 and routes <= PROVIDER.deny_routes
+
+
+def test_library_guidance_respects_binding_and_permissions(env, monkeypatch):
+    from app.modules.mini import project_collaboration as collab
+
+    env.project.status_code = "active"
+    env.user.enabled_plugin_keys.append("knowledge")
+    monkeypatch.setattr(collab, "project_base", AsyncMock(return_value=None))
+    monkeypatch.setattr(collab, "members", AsyncMock(return_value={}))
+    args = env.session, env.project, env.user
+    assert "缺少知识库授权管理权限" in run(spec.library_message(*args))
+    env.user.permissions.append(collab.service.AUTHORIZATION)
+    assert "开启「关联知识库」" in run(spec.library_message(*args))
+    collab.members.return_value = {env.user.user_id: NS(role_key="reader")}
+    assert "仅项目知识管理员" in run(spec.library_message(*args))
+    collab.project_base.return_value = NS()
+    assert "已关联知识库" in run(spec.library_message(*args))
 
 
 def test_version_queries_scope_project_org_and_visibility(env):
@@ -114,50 +128,17 @@ def test_member_file_sharing_and_no_write(env, monkeypatch):
     assert error.value.status_code == 403
 
 
-def test_batch_binds_originals_to_separate_versions_once(env, monkeypatch):
-    files = [NS(id=uuid4(), status_code=STATUS_PENDING, uploader_user_id=env.user.user_id,
-                scene_code=spec.SCENE, expires_at=utc_now() + timedelta(hours=1)) for _ in range(2)]
-    env.session.exec = AsyncMock(side_effect=[NS(all=lambda f=f: [f]) for f in files])
-    batch = MaterialBatch(items=[dict(file_id=f.id, title=str(i), kind_code="features") for i, f in enumerate(files)])
-    run(spec.upload(env.scope, env.project.id, batch))
-    env.session.commit.assert_awaited_once()
-    spec.tasks.project.assert_awaited_once_with(env.session, env.scope, env.project.id, lock=True)
-    assert files[0].business_id != files[1].business_id
-    assert all(f.status_code == STATUS_BOUND and f.org_id == env.org and f.business_type_code == spec.BUSINESS
-               for f in files)
-
-
-def test_failed_second_binding_does_not_commit_batch(env, monkeypatch):
-    monkeypatch.setattr(spec.files, "bind", AsyncMock(side_effect=[[], AppException("附件失效", status_code=422)]))
-    body = MaterialBatch(items=[dict(title=str(i), kind_code="meeting", file_id=uuid4()) for i in range(2)])
-    with pytest.raises(AppException):
-        run(spec.upload(env.scope, env.project.id, body))
-    env.session.commit.assert_not_awaited()
-
-
-def test_contract_cannot_be_shared_or_uploaded_without_permission(env):
-    item = dict(title="合同", kind_code="contract", file_id=uuid4())
-    with pytest.raises(ValidationError):
-        MaterialBatch(items=[{**item, "is_shared": True}])
-    with pytest.raises(AppException) as error:
-        run(spec.upload(env.scope, env.project.id, MaterialBatch(items=[item])))
-    assert error.value.status_code == 403
-    env.session.add.assert_not_called()
-
-
-def test_append_version_conflict_and_original_identity(env, monkeypatch):
+def test_historical_source_can_only_be_preserved(env, monkeypatch):
     monkeypatch.setattr(spec.repo, "versions", AsyncMock(return_value=[(env.material, env.version)]))
-    monkeypatch.setattr(spec.files, "bind", AsyncMock())
-    body = VersionBody(previous_version_no=2, file_id=uuid4(), change_note="增加条款")
-    args = env.scope, env.project.id, env.material.id, body
-    with pytest.raises(AppException) as error:
-        run(spec.upload_version(*args))
-    assert error.value.status_code == 409
-    body.previous_version_no = 1
-    run(spec.upload_version(*args))
-    version = env.session.add.call_args.args[0]
-    assert version.id != env.version.id and version.version_no == 2 and env.version.version_no == 1
-    assert spec.files.bind.call_args.kwargs["business_id"] == version.id
+    row = ProjectRequirement(project_id=env.project.id, org_id=env.org, title="原需求",
+                             requirement_no="REQ-0001", source_version_id=env.version.id)
+    monkeypatch.setattr(spec.repo, "requirement", AsyncMock(return_value=row))
+    args = env.session, env.scope, env.project
+    assert run(spec.editable_requirement(*args, row.id, row.updated_at, env.version.id)) is row
+    for identity, source in [(None, env.version.id), (row.id, uuid4())]:
+        with pytest.raises(AppException) as error:
+            run(spec.editable_requirement(*args, identity, row.updated_at, source))
+        assert error.value.status_code == 422
 
 
 def test_member_sees_shared_requirement_without_private_source(env, monkeypatch):
@@ -198,3 +179,50 @@ def test_edit_replaces_links_preserves_history_and_checks_version(env, monkeypat
         run(spec.change_requirement(*args))
     assert error.value.status_code == 409
     env.session.commit.assert_awaited_once()
+
+
+def test_knowledge_reference_requires_one_readable_current_source(env, monkeypatch):
+    old, current, foreign = uuid4(), uuid4(), uuid4()
+    with pytest.raises(ValidationError):
+        RequirementBody(title="需求", source_version_id=env.version.id, knowledge_version_id=current)
+    monkeypatch.setattr(spec, "can_manage_project", AsyncMock(return_value=True))
+    refs = {v: {"current_version_id": str(current)} for v in (old, current)}
+    monkeypatch.setattr(spec, "knowledge_sources", AsyncMock(return_value=({}, refs)))
+    args = env.session, env.scope, env.project
+    for identity, status in ((foreign, 403), (old, 409)):
+        with pytest.raises(AppException) as error:
+            run(spec.editable_requirement(*args, None, None, knowledge_version_id=identity))
+        assert error.value.status_code == status
+    row = ProjectRequirement(org_id=env.org, project_id=env.project.id, knowledge_version_id=old,
+                             title="需求", requirement_no="REQ-0001")
+    monkeypatch.setattr(spec.repo, "requirement", AsyncMock(return_value=row))
+    for version in (old, current):
+        run(spec.editable_requirement(*args, row.id, row.updated_at, knowledge_version_id=version))
+    refs.clear()
+    with pytest.raises(AppException) as error:
+        run(spec.editable_requirement(*args, row.id, row.updated_at))
+    assert error.value.status_code == 403
+
+
+def test_project_library_checks_binding_and_version_visibility(env, monkeypatch):
+    doc = spec.business_documents
+    env.user.enabled_plugin_keys.append("knowledge")
+    env.user.permissions.append(doc.access.READ)
+    env.user.permission_scopes[doc.access.READ] = "organization"
+    base = NS(id=uuid4(), org_id=uuid4(), knowledge_base_name="项目库", is_active=True)
+    monkeypatch.setattr(doc.repo, "owner_base", AsyncMock(return_value=base))
+    includes = AsyncMock(return_value=False)
+    monkeypatch.setattr(doc.repo, "library_includes", includes)
+    version = uuid4()
+    args = env.session, env.user, env.project, {version}
+    assert run(spec.knowledge_sources(*args)) == (None, {})
+    includes.assert_not_awaited()
+    base.org_id = env.org
+    assert run(spec.knowledge_sources(*args)) == (None, {})
+    includes.return_value = True
+    env.session.exec = AsyncMock(return_value=NS(all=lambda: [(version, 1, uuid4(), 2, uuid4(), "需求说明", "file")]))
+    library, refs = run(spec.knowledge_sources(*args))
+    assert library["id"] == str(base.id) and refs[version]["current_version_no"] == 2
+    sql = env.session.exec.await_args.args[0].compile(dialect=dialect())
+    assert [base.id] in sql.params.values() and [version] in sql.params.values()
+    assert "deleted_at IS NULL" in str(sql) and "kb_document_version" in str(sql)

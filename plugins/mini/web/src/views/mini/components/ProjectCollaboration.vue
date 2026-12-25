@@ -14,36 +14,25 @@ import {
 import {
   useSampleApi,
   type ProjectCollaboration,
-  type ProjectDocument,
   type ProjectMessage,
-  type ProjectRow,
   type ProjectSessionSummary,
 } from "@plugins/mini/web/src/api/mini";
 
 import MarkdownPreview from "@/components/MarkdownPreview/index.vue";
-import { getFileUrl } from "@/api/systemFile";
 import { formatTime } from "@/utils/datetime";
-import { readKnowledgeDocument, readPublishedMarkdown } from "@plugins/knowledge/web/src/api/knowledge";
 
-const props = defineProps<{ project: ProjectRow }>();
-defineEmits<{ close: [] }>();
+const props = defineProps<{ project: { id: string }; canManage: boolean }>();
+defineEmits<{ settings: [] }>();
 const api = useSampleApi();
 const data = ref<ProjectCollaboration>();
+const tab = ref("chat");
 const busy = ref(false);
 const loadingMessages = ref(false);
 const error = ref("");
-const person = ref("");
-const role = ref("member");
 const sessionQuery = ref("");
 const activeSessionId = ref("");
 const messages = ref<ProjectMessage[]>([]);
 const more = ref(false);
-const roles = [
-  { value: "owner", label: "负责人" },
-  { value: "member", label: "成员" },
-  { value: "reader", label: "只读" },
-];
-
 const filteredSessions = computed(() => {
   const rows = data.value?.sessions ?? [];
   const keyword = sessionQuery.value.trim().toLowerCase();
@@ -83,17 +72,6 @@ async function load() {
     messages.value = [];
     more.value = false;
   }
-  person.value = "";
-}
-
-function update(id?: string, key?: string) {
-  void run(async () => {
-    const result = id && key
-      ? await api.changeProjectMember(props.project.id, id, key)
-      : await api.enableCollaboration(props.project.id);
-    if (result.code !== 0) throw new Error(result.message);
-    await load();
-  });
 }
 
 async function fetchMessages(id: string, before?: number) {
@@ -158,80 +136,6 @@ async function copyMessage(content: string) {
   }
 }
 
-const preview = ref<ProjectDocument>();
-const body = ref("");
-const imageUrl = ref("");
-const page = ref(1);
-const pageCount = ref(1);
-
-async function original(row: ProjectDocument) {
-  const kind = /\.(png|jpe?g|webp)$/i.test(row.name) ? "image" : "file";
-  const result = row.own_file_id
-    ? await getFileUrl(row.own_file_id)
-    : await api.projectOriginal(row.id, kind);
-  if (result.code !== 0) throw new Error(result.message);
-  return result.data;
-}
-
-async function markdown(row: ProjectDocument) {
-  const result = await readPublishedMarkdown(row.id);
-  if (result.code !== 0) throw new Error(result.message);
-  return result.data.content;
-}
-
-function viewDocument(row: ProjectDocument, target = 1) {
-  void run(async () => {
-    let text = "";
-    let image = "";
-    let pages = 1;
-    if (row.own_file_id) {
-      await downloadOriginal(row);
-      return;
-    }
-    if (row.kind === "manual") {
-      text = await markdown(row);
-    } else if (row.has_file && /\.(png|jpe?g|webp)$/i.test(row.name)) {
-      image = (await original(row)).url;
-    } else {
-      const result = await readKnowledgeDocument(row.id, target);
-      if (result.code !== 0) throw new Error(result.message);
-      const { chunks, total_chunks, page_size } = result.data;
-      pages = Math.max(1, Math.ceil(total_chunks / page_size));
-      text = chunks.map(chunk => chunk.content + (chunk.truncated ? "…（片段已截断）" : "")).join("\n\n");
-    }
-    page.value = target;
-    pageCount.value = pages;
-    body.value = text;
-    imageUrl.value = image;
-    preview.value = row;
-  });
-}
-
-async function downloadOriginal(row: ProjectDocument) {
-  const file = await original(row);
-  const link = document.createElement("a");
-  link.href = file.url;
-  link.download = file.file_name;
-  link.rel = "noopener noreferrer";
-  link.target = "_blank";
-  link.click();
-}
-
-function download(row: ProjectDocument) {
-  void run(async () => {
-    if (row.kind === "manual") {
-      const link = document.createElement("a");
-      const blob = new Blob([await markdown(row)], { type: "text/markdown;charset=utf-8" });
-      link.href = URL.createObjectURL(blob);
-      link.download = /\.md$/i.test(row.name) ? row.name : row.name + ".md";
-      link.click();
-      URL.revokeObjectURL(link.href);
-    } else {
-      await downloadOriginal(row);
-    }
-  });
-}
-
 async function save(content: string, task: boolean) {
   const title = await ElMessageBox.prompt(task ? "任务名称" : "资料名称", task ? "创建项目任务" : "保存为知识库草稿", {
     inputValue: content.trim().split("\n")[0].replace(/^[#>*\-\s]+/, "").slice(0, 60),
@@ -258,93 +162,16 @@ onMounted(() => run(load));
 </script>
 
 <template>
-  <el-drawer :model-value="true" :title="project.project_name + ' · 项目协作'" size="min(840px, 100%)" @closed="$emit('close')">
     <div v-loading="busy" class="collab-root">
       <div v-if="error" class="error-banner">
         <el-alert :title="error" type="error" :closable="false" />
         <el-button size="small" @click="activeSessionId ? refreshActiveSession() : run(load)">重试</el-button>
       </div>
-      <el-empty v-if="data && !data.enabled" description="项目尚未开通协作">
-        <el-button v-if="data.can_enable" type="primary" @click="update()">创建项目知识库并开通协作</el-button>
-        <p v-else>请联系知识库管理员在所属组织开通进行中的项目。</p>
+      <el-empty v-if="data && !data.enabled" description="尚未关联项目知识库">
+        <p>{{ data.library_message }}</p>
+        <el-button v-if="canManage" type="primary" @click="$emit('settings')">前往项目设置</el-button>
       </el-empty>
-      <el-tabs v-if="data?.enabled" @tab-change="$event === 'chat' && !activeSessionId && refreshSessionList()">
-        <el-tab-pane label="项目成员">
-          <el-space v-if="data.can_manage" wrap class="erp-query-form">
-            <el-select v-model="person" filterable placeholder="选择组织账号" style="width: 200px">
-              <el-option v-for="item in data.options" :key="item.id" :label="item.name" :value="item.id" />
-            </el-select>
-            <el-select v-model="role" style="width: 110px">
-              <el-option v-for="item in roles" :key="item.value" v-bind="item" />
-            </el-select>
-            <el-button type="primary" :disabled="!person" @click="update(person, role)">添加成员</el-button>
-          </el-space>
-          <el-table :data="data.members">
-            <el-table-column prop="name" label="姓名" />
-            <el-table-column label="项目角色">
-              <template #default="{ row }">
-                <el-select v-if="data.can_manage && !row.self" :model-value="row.role_key" @change="update(row.id, $event)">
-                  <el-option v-for="item in roles" :key="item.value" v-bind="item" />
-                </el-select>
-                <span v-else>{{ roles.find(item => item.value === row.role_key)?.label }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column v-if="data.can_manage" label="操作" width="100">
-              <template #default="{ row }">
-                <el-popconfirm v-if="!row.self" title="移除后将无法访问项目协作内容，确认移除？" @confirm="update(row.id, 'remove')">
-                  <template #reference><el-button link type="danger">移除</el-button></template>
-                </el-popconfirm>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-tab-pane>
-
-        <el-tab-pane label="项目资料">
-          <div class="toolbar">
-            <span>最近 20 份资料 · 未发布的本人上传文件可下载查看</span>
-            <el-button link type="primary" @click="run(load)">刷新</el-button>
-          </div>
-          <el-table :data="data.documents" row-key="id" stripe empty-text="暂无项目资料">
-            <el-table-column label="资料名称" min-width="165" show-overflow-tooltip>
-              <template #default="{ row }">
-                <el-button v-if="row.version_no || row.own_file_id" link type="primary" @click="viewDocument(row as ProjectDocument)">{{ row.name }}</el-button>
-                <span v-else>{{ row.name }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="正式版本" width="100">
-              <template #default="{ row }">
-                <el-tag :type="row.version_no ? 'success' : 'info'" size="small">{{ row.version_no ? 'V' + row.version_no : row.own_file_id ? '本人上传' : '暂无正式版' }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="添加时间" width="156">
-              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="132" fixed="right">
-              <template #default="{ row }">
-                <el-button v-if="row.version_no" link type="primary" @click="viewDocument(row as ProjectDocument)">查看</el-button>
-                <el-button v-if="row.has_file || row.kind === 'manual'" link type="primary" @click="download(row as ProjectDocument)">{{ row.own_file_id ? "下载查看" : "下载" }}</el-button>
-                <small v-else-if="!row.version_no">待发布</small>
-                <small v-else>无原件</small>
-              </template>
-            </el-table-column>
-          </el-table>
-          <el-dialog v-if="preview" :model-value="true" :title="preview.name" append-to-body width="min(780px, 94vw)" @close="preview = undefined">
-            <el-alert v-if="error" type="error" :title="error" :closable="false" />
-            <el-scrollbar max-height="60vh" v-loading="busy">
-              <img v-if="imageUrl" :src="imageUrl" :alt="preview.name" style="max-width: 100%" />
-              <MarkdownPreview v-else-if="preview.kind === 'manual' && body" :content="body" preview-only />
-              <div v-else class="text">{{ body || '暂无可预览的正文，请下载原件查看。' }}</div>
-            </el-scrollbar>
-            <template #footer>
-              <div class="toolbar">
-                <el-pagination v-if="pageCount > 1" layout="prev, pager, next" :current-page="page" :page-count="pageCount" @current-change="preview && viewDocument(preview, $event)" />
-                <span v-else>{{ preview.kind === 'file' && !imageUrl ? '知识库正文预览，排版以原件为准' : '' }}</span>
-                <el-button v-if="preview.has_file || preview.kind === 'manual'" type="primary" @click="download(preview)">下载</el-button>
-              </div>
-            </template>
-          </el-dialog>
-        </el-tab-pane>
-
+      <el-tabs v-if="data?.enabled" v-model="tab">
         <el-tab-pane label="共享会话" name="chat">
           <!-- 会话列表视图 -->
           <div v-if="!activeSession" class="session-list-view">
@@ -464,7 +291,7 @@ onMounted(() => run(load));
                             <el-icon><DocumentAdd /></el-icon>
                             <span>保存到项目知识库</span>
                           </button>
-                          <button type="button" class="action-chip" @click="save(msg.content, true)">
+                          <button type="button" v-if="canManage" class="action-chip" @click="save(msg.content, true)">
                             <el-icon><Plus /></el-icon>
                             <span>创建项目任务</span>
                           </button>
@@ -493,7 +320,6 @@ onMounted(() => run(load));
         </el-tab-pane>
       </el-tabs>
     </div>
-  </el-drawer>
 </template>
 
 <style scoped>

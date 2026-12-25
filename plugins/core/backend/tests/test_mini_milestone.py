@@ -86,7 +86,7 @@ def test_other_project_task_cannot_be_linked(session, milestone):
     with pytest.raises(AppException) as error:
         asyncio.run(service.save(scope, milestone.project_id, None, body))
     assert error.value.status_code == 422
-    service.require_project.assert_awaited_once_with(session, scope, milestone.project_id, lock=True)
+    service.require_project.assert_awaited_once_with(session, scope, milestone.project_id, lock=True, manage=True)
     session.commit.assert_not_awaited()
 
 

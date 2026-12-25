@@ -23,7 +23,8 @@ function setup(component, props, api, files = {}) {
     "@/components/ActionButton/index.vue": {},
     "@/components/ListPagination/index.vue": {},
     "@/components/ReIcon/src/hooks": { useRenderIcon: () => undefined },
-    "./MaterialUpload.vue": {},
+    "@plugins/knowledge/web/src/views/knowledge/components/KnowledgeLibrary.vue": {},
+    "@plugins/knowledge/web/src/views/knowledge/components/DocumentValidation.vue": {},
     "@plugins/mini/web/src/api/mini": { useSampleApi: () => ({ projectSpec: () => api, ...api }) },
   };
   const module = {};
@@ -35,11 +36,11 @@ function setup(component, props, api, files = {}) {
   return { vm, events, errors };
 }
 
-test("旧来源单独提示，版本反查、任务缺口和验收筛选各自独立", async () => {
+test("知识来源更新提示、任务缺口和验收筛选各自独立", async () => {
   const data = {
     materials: [{ title: "需求说明", versions: [{ id: "new", version_no: 2 }, { id: "old", version_no: 1 }] }],
     requirements: [
-      { id: "a", title: "导入", source_version_id: "old", tasks: [], acceptance_criteria: "可导入" },
+      { id: "a", title: "导入", knowledge_source: { version_id: "a", current_version_id: "b" }, tasks: [], acceptance_criteria: "可导入" },
       { id: "b", title: "导出", source_version_id: "new", tasks: [{ task_name: "生成表格" }], milestone_id: "m" },
     ],
     milestones: [], kinds: [],
@@ -49,7 +50,7 @@ test("旧来源单独提示，版本反查、任务缺口和验收筛选各自�
   });
   await new Promise(setImmediate);
   assert.equal(vm.total.value, 2);
-  assert.equal(vm.citations.value.get("old")[0].id, "a");
+  assert.equal(vm.source.value.get("new").label, "需求说明 · V2");
   for (const [filter, id] of [["missing", "a"], ["changed", "a"], ["criteria", "b"], ["milestone", "a"]]) {
     vm.filter.value = filter;
     assert.deepEqual(vm.requirements.value.map(r => r.id), [id]);
@@ -59,7 +60,7 @@ test("旧来源单独提示，版本反查、任务缺口和验收筛选各自�
   assert.equal(vm.requirements.value[0].id, "b");
 });
 
-test("从历史版本登记需求保持原绑定，只选择最末级任务", async () => {
+test("编辑已有需求保持历史来源，只选择最末级任务", async () => {
   let saved;
   const { vm } = setup("ProjectSpecification", { projectId: "p", version: 0 }, {
     load: async () => ({ code: 0, data: {} }),
@@ -67,7 +68,7 @@ test("从历史版本登记需求保持原绑定，只选择最末级任务", as
     save: async body => { saved = body; return { code: 0, data: { requirement_no: "REQ-0001" } }; },
   });
   await new Promise(setImmediate);
-  await vm.edit(undefined, { id: "old" });
+  await vm.edit({ id: "r", source_version_id: "old", tasks: [], is_shared: false });
   assert.deepEqual(vm.options.value.map(t => t.id), ["child"]);
   Object.assign(vm.form.value, { title: "需求", source_location: "第 2 页", task_ids: ["child"] });
   await vm.save();
@@ -77,21 +78,24 @@ test("从历史版本登记需求保持原绑定，只选择最末级任务", as
   assert.equal(vm.form.value, undefined);
 });
 
-test("多文件上传失败时清理已上传的待绑定附件并保留表单", async () => {
-  const discarded = [];
-  const { vm, errors, events } = setup("MaterialUpload", { projectId: "p" }, {}, {
-    uploadFile: async (file, scene) => {
-      assert.equal(scene, "mini_project_material");
-      if (file.name === "2.pdf") throw new Error("上传失败");
-      return { id: "pending" };
-    },
-    discardFile: async id => discarded.push(id),
+test("登记需求限定当前项目库，引用正式版并在新版发布后提示复核", async () => {
+  let saved;
+  const data = { knowledge_base: { id: "base", can_read: true }, materials: [], requirements: [] };
+  const { vm } = setup("ProjectSpecification", { projectId: "p", version: 0, materialsView: true }, {
+    load: async () => ({ code: 0, data }),
+    getTaskOutline: async () => ({ code: 0, data: { items: [] } }),
+    save: async body => { saved = body; return { code: 0, data: { requirement_no: "REQ-0002" } }; },
   });
-  vm.files.value = ["1.pdf", "2.pdf"].map(name => ({ file: { name }, title: name, kind_code: "other" }));
+  await new Promise(setImmediate);
+  const doc = { id: "doc", published_version_id: "published", published_version_no: 1, latest_version_id: "draft" };
+  await vm.registerDocument({ ...doc, knowledge_base_id: "other" });
+  assert.equal(vm.form.value, undefined);
+  await vm.registerDocument({ ...doc, knowledge_base_id: "base" });
+  const source = vm.selectedSource.value;
+  vm.form.value.title = "导出";
   await vm.save();
-  assert.deepEqual(discarded, ["pending"]);
-  assert.deepEqual(errors, ["上传失败"]);
-  assert.equal(vm.files.value.length, 2);
-  assert.equal(events.length, 0);
-  assert.equal(vm.busy.value, false);
+  assert.equal(saved.knowledge_version_id, "published");
+  assert.equal(saved.source_version_id, null);
+  assert.equal(vm.changed({ knowledge_source: source }), false);
+  assert.equal(vm.changed({ knowledge_source: { ...source, current_version_id: "new" } }), true);
 });

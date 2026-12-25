@@ -27,6 +27,8 @@ MENU_KEYS = (
     "MiniCashClaims",
     "MiniProjectManagement",
     "MiniDailyReport",
+    "MiniProject",
+    "MiniProjectSpace",
     "MiniTask",
 )
 PRESET_LOGIN = "employee"

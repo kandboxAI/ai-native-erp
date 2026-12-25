@@ -177,3 +177,26 @@ async def mark_business_snapshot(session, user, *, owner_key, entity_id, org_id,
     version.business_generated_at = generated_at or version.business_generated_at or version.created_at
     await repo.save(session, KbDocumentVersion, {}, user, version)
     return {"document_id": document.id, "version_id": version.id, "version_no": version.version_no}
+
+
+async def owner_library(session, user, *, owner_key, entity_id, org_id, version_ids=(), lock=False):
+    """业务页已验证对象可见性，知识库再验证当前绑定、库访问权和版本可读性。"""
+    if is_model_request() or "knowledge" not in user.enabled_plugin_keys or not {
+        access.READ, access.CONTRIBUTE, access.AUTHORIZATION
+    }.intersection(user.permissions):
+        return None, {}
+    base = await repo.owner_base(session, owner_key, entity_id, for_update=lock)
+    if not base or not base.is_active or base.org_id != org_id:
+        return None, {}
+    if not await repo.library_includes(session, user, base.id):
+        return None, {}
+    library = {"id": str(base.id), "name": base.knowledge_base_name, "can_read": access.READ in user.permissions}
+    if not version_ids or not library["can_read"]:
+        return library, {}
+    rows = await business_repo.owner_reference_versions(session, user, base, version_ids)
+    return library, {
+        version_id: {"version_id": str(version_id), "version_no": number,
+                     "current_version_id": str(current_id), "current_version_no": current_number,
+                     "id": str(document_id), "document_name": name, "document_type": kind}
+        for version_id, number, current_id, current_number, document_id, name, kind in rows
+    }

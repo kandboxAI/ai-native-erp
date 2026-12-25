@@ -402,7 +402,7 @@ defineExpose({ open });
     </div>
     <el-alert
       v-if="isManagedByOwner"
-      title="此知识库已关联项目协作，权限由项目成员角色实时同步（负责人：读取 + 编辑 + 管理；成员：读取 + 编辑；只读：读取），请在「项目管理 -> 协作」中维护。"
+      title="此知识库已关联项目。请前往「项目中心 → 进入项目 → 项目设置」维护成员的管理、贡献和只读权限。"
       type="info"
       :closable="false"
       class="mb-3"
@@ -487,7 +487,7 @@ defineExpose({ open });
     </el-form>
     <template v-if="!isBatch">
       <template v-if="isManagedByOwner || displayedBusinessMembers.length">
-        <p>项目协作同步的{{ permissionLabel }}账号</p>
+        <p>项目团队同步的{{ permissionLabel }}账号</p>
         <ReListTable
           list-key="ReadAuthorization-business-members"
           :list-controls="false"
@@ -496,7 +496,7 @@ defineExpose({ open });
           :data="displayedBusinessMembers"
           row-key="user_id"
           max-height="320"
-          :empty-text="`暂无项目协作${permissionLabel}成员`"
+          :empty-text="`暂无项目${permissionLabel}成员`"
         >
           <el-table-column prop="display_name" label="账号" min-width="110" />
           <el-table-column prop="role_label" label="项目角色" width="100" />

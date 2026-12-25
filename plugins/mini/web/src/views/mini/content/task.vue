@@ -21,6 +21,9 @@ import ProjectMilestones from "../components/ProjectMilestones.vue";
 import ProjectTaskOutline from "../components/ProjectTaskOutline.vue";
 import ProjectGantt from "../components/ProjectGantt.vue";
 import ProjectCalendar from "../components/ProjectCalendar.vue";
+import ProjectEditor from "../components/ProjectEditor.vue";
+import ProjectCollaboration from "../components/ProjectCollaboration.vue";
+import ProjectProgress from "../components/ProjectProgress.vue";
 import ProjectSpecification from "../components/ProjectSpecification.vue";
 import TaskEditableCell from "../components/TaskEditableCell.vue";
 import { reportText as richTextText } from "../components/dailyReportContent";
@@ -36,9 +39,12 @@ import {
 
 const route = useRoute();
 const router = useRouter();
-const canManage = computed(() =>
-  useUserStoreHook().permissions.includes("mini:access"),
-);
+const user = useUserStoreHook();
+const isAdmin = computed(() => user.permissions.includes("mini:access"));
+function manages(projectId: string) {
+  return data.value.projects.find(p => p.id === projectId)?.can_manage === true;
+}
+const canManage = computed(() => currentProject.value ? !!currentProject.value.can_manage : isAdmin.value);
 const { listTasks, getProjectTask, deleteProjectTask, patchProjectTask } = useSampleApi();
 const workView = ref<ProjectTaskQuery["work_view"]>("all");
 const createVisible = ref(false);
@@ -78,6 +84,8 @@ const gantt = computed(() => !!workspaceId.value && route.query.view === "gantt"
 const calendar = computed(() => !!workspaceId.value && route.query.view === "calendar");
 const milestones = computed(() => !!workspaceId.value && route.query.view === "milestones");
 const specView = computed(() => !!workspaceId.value && ["materials", "requirements"].includes(String(route.query.view)));
+const projectEditor = ref<InstanceType<typeof ProjectEditor>>();
+const projectProgress = ref<InstanceType<typeof ProjectProgress>>();
 const specification = ref<InstanceType<typeof ProjectSpecification>>();
 function openView(view: string, status = "") {
   void router.push(projectLocation(router, workspaceId.value, view, {
@@ -355,6 +363,8 @@ async function saved() {
 async function canLeave() {
   if (editorBusy.value || savingRows.size) return false;
   if (detailDrawer.value) return detailDrawer.value.canClose();
+  if (projectEditor.value && !(await projectEditor.value.canLeave())) return false;
+  if (projectProgress.value && !(await projectProgress.value.canLeave())) return false;
   if (specification.value && !(await specification.value.canLeave())) return false;
   if (createVisible.value && createEditor.value)
     return createEditor.value.canClose();
@@ -389,7 +399,7 @@ function peopleOptions(row: ProjectTaskRow, multiple = false) {
     data.value.projects.find((item) => item.id === row.project_id)
       ?.member_employee_ids ?? [],
   );
-  const source = multiple
+  const source = multiple && isAdmin.value
     ? roster
     : roster.filter((item) => members.has(item.id));
   const result = source.map((item) => ({
@@ -548,6 +558,7 @@ const columns = computed<TableColumnList>(() => [
   }] : []),
   { prop: "task_name", label: "任务", minWidth: 220, slot: "name" },
   { label: "状态", width: 130, slot: "status" },
+  { label: "执行进度", width: 132, slot: "progress" },
   {
     label: "负责人",
     minWidth: 160,
@@ -573,7 +584,7 @@ const columns = computed<TableColumnList>(() => [
     minWidth: 185,
     formatter: (row) => time(row.completed_at),
   },
-  ...(canManage.value
+  ...(canManage.value || data.value.items.some(row => manages(row.project_id))
     ? [{ label: "操作", width: 125, slot: "actions" }]
     : []),
 ]);
@@ -602,13 +613,27 @@ const columns = computed<TableColumnList>(() => [
       @tab-change="openSection"
     >
       <el-tab-pane label="概览" name="overview" />
-      <el-tab-pane label="资料" name="materials" />
       <el-tab-pane label="需求" name="requirements" />
       <el-tab-pane label="任务" name="list" />
       <el-tab-pane label="计划" name="gantt" />
       <el-tab-pane label="里程碑" name="milestones" />
+      <el-tab-pane label="资料" name="materials" />
+      <el-tab-pane v-if="canManage" label="进展" name="progress" />
+      <el-tab-pane label="AI 协作" name="collaboration" />
+      <el-tab-pane v-if="canManage" label="项目设置" name="settings" />
     </el-tabs>
-    <div v-if="specView" v-loading="loading" class="workspace-panel list-query-panel">
+    <div v-if="workspaceId && ['settings', 'collaboration', 'progress'].includes(section)" v-loading="loading" class="workspace-panel list-query-panel">
+      <el-button v-if="failed" @click="load">重新加载</el-button>
+      <template v-else-if="currentProject?.id === workspaceId">
+        <ProjectCollaboration v-if="section === 'collaboration'" :key="workspaceId" :project="currentProject"
+          :can-manage="canManage" @settings="openView('settings')" />
+        <el-empty v-else-if="!canManage" description="当前没有项目管理权限" />
+        <ProjectProgress v-else-if="section === 'progress'" ref="projectProgress" :current="currentProject" :key="workspaceId" />
+        <ProjectEditor v-else ref="projectEditor" :key="workspaceId" :project-id="workspaceId" :team-only="!isAdmin"
+          @saved="ElMessage.success('项目设置已保存'); openView('overview')" @cancel="openView('overview')" />
+      </template>
+    </div>
+    <div v-else-if="specView" v-loading="loading" class="workspace-panel list-query-panel">
       <el-button v-if="failed" @click="load">重新加载</el-button>
       <ProjectSpecification v-if="currentProject?.id === workspaceId && !failed" ref="specification"
         :key="workspaceId + route.query.view" :project-id="workspaceId" :version="outlineVersion"
@@ -652,6 +677,7 @@ const columns = computed<TableColumnList>(() => [
         v-if="currentProject && !failed"
         :data="data"
         :project="currentProject"
+        @progress="openView('progress')"
         :statuses="statusOptions"
         @inspect="openView('list', $event)"
         @detail="detailTask = $event"
@@ -829,13 +855,16 @@ const columns = computed<TableColumnList>(() => [
           {{ richTextText(row.description) }}
         </p></template
       >
+      <template #progress="{ row }">
+        <el-progress :percentage="row.progress_rate ?? 0" :stroke-width="6" />
+      </template>
       <template #status="{ row }"
         ><TaskEditableCell
           :value="cellValue(row, 'status_code')"
           label="状态"
           kind="choice"
           :options="statusOptions"
-          :disabled="loading"
+          :disabled="loading || !row.can_update_status"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'status_code', $event as string)"
           ><span
@@ -854,7 +883,7 @@ const columns = computed<TableColumnList>(() => [
           kind="person"
           :options="peopleOptions(row)"
           clearable
-          :disabled="!canManage || loading"
+          :disabled="!manages(row.project_id) || loading"
           :busy="savingRows.has(row.id)"
           @change="
             saveField(row, 'assignee_employee_id', $event as string | null)
@@ -878,7 +907,7 @@ const columns = computed<TableColumnList>(() => [
           kind="people"
           :options="peopleOptions(row, true)"
           :limit="100"
-          :disabled="!canManage || loading"
+          :disabled="!manages(row.project_id) || loading"
           :busy="savingRows.has(row.id)"
           @change="
             saveField(row, 'participant_employee_ids', $event as string[])
@@ -909,7 +938,7 @@ const columns = computed<TableColumnList>(() => [
           label="优先级"
           kind="choice"
           :options="priorityOptions"
-          :disabled="!canManage || loading"
+          :disabled="!manages(row.project_id) || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'priority_code', $event as string)"
           ><span class="task-priority"
@@ -931,7 +960,7 @@ const columns = computed<TableColumnList>(() => [
           kind="tags"
           :options="data.tags.map((tag) => ({ value: tag, label: tag }))"
           :limit="20"
-          :disabled="!canManage || loading"
+          :disabled="!manages(row.project_id) || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'tags', $event as string[])"
           ><span
@@ -958,7 +987,7 @@ const columns = computed<TableColumnList>(() => [
           label="计划开始时间"
           kind="datetime"
           clearable
-          :disabled="!canManage || loading"
+          :disabled="!manages(row.project_id) || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'planned_start_at', $event as string | null)"
           ><span
@@ -973,7 +1002,7 @@ const columns = computed<TableColumnList>(() => [
           label="计划完成时间"
           kind="datetime"
           clearable
-          :disabled="!canManage || loading"
+          :disabled="!manages(row.project_id) || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'planned_end_at', $event as string | null)"
           ><span
@@ -987,7 +1016,7 @@ const columns = computed<TableColumnList>(() => [
           :value="cellValue(row, 'estimated_hours')"
           label="预计工时"
           kind="hours"
-          :disabled="!canManage || loading"
+          :disabled="!manages(row.project_id) || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'estimated_hours', $event as number)"
           ><span class="task-hours-value">{{
@@ -1002,7 +1031,7 @@ const columns = computed<TableColumnList>(() => [
           :value="cellValue(row, 'actual_hours')"
           label="实际工时"
           kind="hours"
-          :disabled="!canManage || loading"
+          :disabled="!manages(row.project_id) || loading"
           :busy="savingRows.has(row.id)"
           @change="saveField(row, 'actual_hours', $event as number)"
           ><span class="task-hours-value">{{
@@ -1012,8 +1041,8 @@ const columns = computed<TableColumnList>(() => [
           }}</span></TaskEditableCell
         ></template
       >
-      <template #actions="{ row }"
-        ><el-button
+      <template #actions="{ row }">
+        <template v-if="manages(row.project_id)"><el-button
           link
           type="primary"
           :disabled="loading || savingRows.has(row.id)"
@@ -1024,8 +1053,7 @@ const columns = computed<TableColumnList>(() => [
           type="danger"
           :disabled="deleting || savingRows.has(row.id)"
           @click="remove(row)"
-          >删除</el-button
-        ></template
+          >删除</el-button></template></template
       >
     </BusinessTable>
     <el-dialog
@@ -1058,7 +1086,7 @@ const columns = computed<TableColumnList>(() => [
       ref="detailDrawer"
       :task="detailTask"
       :statuses="data.statuses"
-      :can-manage="canManage"
+      :can-manage="manages(detailTask.project_id)"
       :status="optionLabel(data.statuses, detailTask.status_code)"
       :priority="optionLabel(data.priorities, detailTask.priority_code)"
       @edit="editDetail"

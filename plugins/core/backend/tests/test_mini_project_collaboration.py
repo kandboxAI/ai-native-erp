@@ -30,7 +30,8 @@ from app.modules.knowledge.models import (
     KbReadGrant,
 )
 from app.modules.mini import knowledge_bindings, project_collaboration as collaboration
-from app.modules.mini.models import ProjectMember, SampleProject
+from app.modules.mini.models import ProjectMember, SampleProject, SampleEmployee, ProjectEmployee
+from app.modules.mini.employee_mcp_models import EmployeeUser
 from app.modules.permission.models import SysPermission
 from app.modules.position.models import SysPosition
 from app.modules.role.models import SysRole
@@ -53,10 +54,15 @@ def test_project_roles_override_ordinary_grants(role, status, removed, expected)
         permissions=["knowledge:read", "knowledge:contribute"])
     with create_engine("sqlite://").begin() as db:
         db.exec_driver_sql("create table mini_project (id, org_id, status_code, deleted_at)")
-        db.exec_driver_sql("create table mini_project_member (id, org_id, project_id, user_id, role_key, deleted_at)")
+        db.exec_driver_sql("create table mini_project_member (id, org_id, project_id, user_id, role_key, deleted_at, created_at)")
+        db.exec_driver_sql("create table mini_project_employee (id, org_id, project_id, employee_id, knowledge_role_key, deleted_at, created_at)")
+        db.exec_driver_sql("create table mini_employee_user (org_id, employee_id, user_id, valid_to, valid_from, deleted_at)")
+        db.exec_driver_sql("create table mini_employee (id, org_id, employment_status_code, deleted_at)")
+        db.exec_driver_sql("create table sys_user (id, org_id, is_active, deleted_at)")
         db.exec_driver_sql("create table kb_knowledge_base (id, org_id, owner_key, owner_entity_id, is_active, deleted_at)")
+        db.exec_driver_sql("insert into sys_user values (?, ?, 1, null)", (account.hex, org.hex))
         db.exec_driver_sql("insert into mini_project values (?, ?, ?, null)", (project.hex, org.hex, status))
-        db.exec_driver_sql("insert into mini_project_member values (1, ?, ?, ?, ?, ?)",
+        db.exec_driver_sql("insert into mini_project_member values (1, ?, ?, ?, ?, ?, null)",
                            (org.hex, project.hex, account.hex, role, 1 if removed else None))
         db.exec_driver_sql("insert into kb_knowledge_base values (1, ?, 'mini.project', ?, 1, null)", (org.hex, project.hex))
         operations = ("BASE_READERS", "BASE_MEMBERS", "BASE_MANAGERS")
@@ -77,6 +83,9 @@ def test_project_membership_is_disabled_when_mini_plugin_not_enabled():
 class _AsyncSessionAdapter:
     def __init__(self, session: Session):
         self._session = session
+
+    async def flush(self):
+        self._session.flush()
 
     async def exec(self, statement):
         return self._session.exec(statement)
@@ -104,7 +113,7 @@ def _create_collaboration_tables(engine):
         KbReadGrant,
         KbBaseGrant,
         SampleProject,
-        ProjectMember,
+        ProjectMember, SampleEmployee, ProjectEmployee, EmployeeUser,
     )
     for model in models:
         Table(
@@ -262,14 +271,14 @@ def test_manual_knowledge_grants_rejected_for_project_bound_base(monkeypatch):
     monkeypatch.setattr(kb_service, "get_session_context", fake_session)
     monkeypatch.setattr(kb_service.repo, "require_access_schema", AsyncMock())
     monkeypatch.setattr(kb_service, "grant_target", AsyncMock(return_value=(None, project_base)))
-    with pytest.raises(AppException, match="项目协作"):
+    with pytest.raises(AppException, match="项目设置"):
         run(kb_service.write_grant(SimpleNamespace(knowledge_base_id=base_id, document_id=None, user_id=uuid4()), user))
-    with pytest.raises(AppException, match="项目协作"):
+    with pytest.raises(AppException, match="项目设置"):
         run(kb_service.batch_grants(SimpleNamespace(knowledge_base_id=base_id, document_ids=[], user_ids=[uuid4()], role_ids=[], department_ids=[], action="grant"), user))
 
     monkeypatch.setattr("app.framework.db.session.get_session_context", fake_session)
     monkeypatch.setattr(contribution.access, "get", AsyncMock(return_value=project_base))
-    with pytest.raises(AppException, match="项目协作"):
+    with pytest.raises(AppException, match="项目设置"):
         run(contribution.base_governance(base_id, user, grants=[SimpleNamespace(operation_key="contribute", user_id=uuid4())]))
 
 
@@ -384,5 +393,54 @@ def test_enable_binds_one_library_and_adds_owner(monkeypatch, existing):
     bind.assert_called_with(db, "mini.project", project.id, org, None, user, is_review_exempt=None)
     db.add.assert_called_once()
     owner.role_key = "member"
-    with pytest.raises(AppException, match="仅项目负责人"):
+    with pytest.raises(AppException, match="仅项目知识管理员"):
         run(collaboration.enable(db, project, user, create=False))
+
+
+def test_employee_team_controls_knowledge_through_handover_removal_and_rebinding():
+    from app.framework.db.models import utc_now
+    from app.modules.mini import project_team_service as team
+    from app.modules.mini.project_team_repository import members
+    engine = create_engine("sqlite://")
+    _create_collaboration_tables(engine)
+    org, project_id = uuid4(), uuid4()
+    first, second = uuid4(), uuid4()
+    account, other, replacement = uuid4(), uuid4(), uuid4()
+    user = SimpleNamespace(user_id=account, org_id=org, enabled_plugin_keys=["mini", "knowledge"],
+                           permissions=[kb_service.AUTHORIZATION])
+    with Session(engine) as db:
+        adapter = _AsyncSessionAdapter(db)
+        _put(db, SampleProject, id=project_id, org_id=org, project_name="交接项目",
+             manager_employee_id=first, status_code="active")
+        _put(db, ProjectMember, id=uuid4(), project_id=project_id, org_id=org, user_id=account, role_key="owner")
+        _put(db, SysUser, id=replacement, org_id=org, display_name="换绑账号", is_active=True)
+        for employee, uid in [(first, account), (second, other)]:
+            _put(db, SysUser, id=uid, org_id=org, display_name="项目用户", is_active=True)
+            _put(db, SampleEmployee, id=employee, org_id=org, employment_status_code="active")
+            _put(db, EmployeeUser, id=uuid4(), org_id=org, employee_id=employee, user_id=uid, valid_from=utc_now())
+            _put(db, ProjectEmployee, id=uuid4(), org_id=org, project_id=project_id, employee_id=employee)
+        project = db.get(SampleProject, project_id)
+        def roles():
+            return {uid: grant.role_key for uid, grant in run(members(adapter, project)).items()}
+        assert roles() == {account: "owner"}
+        run(team.sync(adapter, project, user, initializing=True))
+        assert roles() == {account: "owner", other: "member"}
+        before = run(team.snapshot(adapter, project))
+        run(team.sync(adapter, project, user, team.Permissions(roles={second: "reader"}), before=before))
+        assert roles()[other] == "reader"
+        before = run(team.snapshot(adapter, project))
+        project.manager_employee_id = second
+        run(team.sync(adapter, project, user, before=before))
+        assert roles() == {account: "member", other: "owner"}
+        before = run(team.snapshot(adapter, project))
+        with pytest.raises(AppException):
+            run(team.sync(adapter, project, user, team.Permissions(roles={first: "owner"}), before=before))
+        before[0][first].deleted_at = utc_now()
+        run(team.sync(adapter, project, user, before=before))
+        assert roles() == {other: "owner"}
+        db.exec(select(EmployeeUser).where(EmployeeUser.employee_id == second)).scalar_one().valid_to = utc_now()
+        db.flush()
+        assert roles() == {}
+        _put(db, EmployeeUser, id=uuid4(), org_id=org, employee_id=second, user_id=replacement, valid_from=utc_now())
+        assert roles() == {replacement: "owner"}
+    engine.dispose()

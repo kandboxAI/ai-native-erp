@@ -606,7 +606,11 @@ async def save_project_in_session(session, org_id, user_id, project_id, payload,
     current = await repository.get_project(session, org_id, project_id, lock=True) if project_id is not None else None
     if project_id is not None and current is None:
         raise AppException(message="项目不存在", status_code=404)
+    from . import project_team_service as team
     previous_name = current.project_name if current else None
+    before = await team.snapshot(session, current) if current and actor else None
+    permissions = payload.get("knowledge_permissions")
+    changes = team.Permissions.model_validate(permissions) if permissions is not None else None
     plan = project_plan(current, payload)
     template = None
     if payload.get("template_id"):
@@ -634,13 +638,15 @@ async def save_project_in_session(session, org_id, user_id, project_id, payload,
         "pipeline_amount": Decimal(str(payload.get("pipeline_amount", current.pipeline_amount if current else 0) or 0)),
         "flex_form": flex_form,
     }, user_id)
+    binding = payload.get("create_knowledge_base") or payload.get("knowledge_base_id")
+    initializing = bool(binding and (not before or not before[1]))
     if payload.get("create_knowledge_base") or "knowledge_base_id" in payload:
         from .project_collaboration import enable
         if payload.get("create_knowledge_base") and payload.get("knowledge_base_id"):
             raise AppException("新建和关联已有知识库只能选择一项", status_code=422)
         await enable(session, row, actor, payload.get("knowledge_base_id"),
                      create=payload.get("create_knowledge_base", False),
-                     review=payload.get("is_knowledge_review_exempt"))
+                     review=payload.get("is_knowledge_review_exempt"), reuse_by_name=False)
     elif current and previous_name != row.project_name:
         from .project_collaboration import project_base
         base = await project_base(session, row)
@@ -650,6 +656,8 @@ async def save_project_in_session(session, org_id, user_id, project_id, payload,
             session.add(base)
     if member_ids is not None and not await repository.replace_project_members(session, row, member_ids, user_id):
         raise AppException(message="项目成员必须是本组织的人员名册成员", status_code=422)
+    if actor and (initializing or changes or (before and before[1])):
+        await team.sync(session, row, actor, changes, before=before, initializing=initializing)
     if template:
         await project_template_service.generate(session, row, template, user_id)
     return row

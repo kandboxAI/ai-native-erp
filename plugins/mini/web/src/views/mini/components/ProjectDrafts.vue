@@ -16,6 +16,27 @@ const context = useBusinessContext();
 const { projectDrafts: api } = useSampleApi();
 const rows = shallowRef<DraftSummary[]>([]);
 const detail = shallowRef<DraftPreview>();
+const createLibrary = ref(false);
+const exempt = ref(false);
+const selected = ref<string[]>([]);
+const kinds: Record<string, string> = {
+  contract: "合同", requirement: "需求文档", features: "功能清单",
+  proposal: "实施方案", meeting: "会议纪要", other: "其他"
+};
+async function retry(sourceId: string) {
+  if (!detail.value?.project_id || saving.value) return;
+  saving.value = true;
+  try {
+    const res = await api.retry(detail.value.id, sourceId);
+    if (res.code !== 0) throw new Error(res.message);
+    ElMessage.success("已提交知识库，请在库中查看审核和发布状态");
+  } catch (error) {
+    ElMessage.error(getHttpErrorMessage(error, "归档结果未确认，请刷新核对"));
+  } finally {
+    saving.value = false;
+    await load();
+  }
+}
 const plan = computed(() => detail.value?.plan);
 const report = computed(() => detail.value?.validation);
 const tree = computed(() => draftTree(plan.value?.tasks ?? []));
@@ -60,6 +81,18 @@ async function load() {
         revisionNotice.value = `V${previous.revision} → V${res.data.revision} · ${changes.join("，")}，待确认 ${res.data.plan.questions.length} 项。请核对新版本。`;
       }
       syncFailed.value = false;
+      const files = res.data.sources ?? [];
+      if (!previous || previous.id !== res.data.id) {
+        createLibrary.value = !!res.data.can_create_library && !res.data.project_id;
+        exempt.value = false;
+      }
+      if (!previous || previous.id !== res.data.id || !previous.sources?.length) {
+        selected.value = files.filter(f => ["requirement", "features", "proposal", "meeting"].includes(f.kind_code)
+          && !/合同|协议|保密|contract|agreement|nda/i.test(f.name)).map(f => f.id);
+      } else {
+        selected.value = selected.value.filter(id => files.some(f => f.id === id));
+      }
+      if (!res.data.can_create_library) createLibrary.value = false;
       detail.value = res.data;
     } else {
       const res = await api.list(page.value, size.value);
@@ -130,18 +163,27 @@ async function decide(apply: boolean) {
   try {
     const info = row.validation;
     const label = "「" + row.plan.project.project_name + "」第 " + row.revision + " 版";
+    const archive = createLibrary.value ? (row.sources ?? []).filter(f => selected.value.includes(f.id)) : [];
+    const libraryNotice = createLibrary.value
+      ? (exempt.value ? "将新建免审项目库，提交后自动进入发布队列。" : "将新建需审核的项目库。") + (archive.length ? "确认归档 " + archive.map(f => f.name).join("、") + "。" : "") : "";
+    const removal = (row.sources?.length ?? 0) > archive.length ? "未选原件将从草案移除。" : "";
     const ok = await ElMessageBox.confirm(apply
       ? `在${org(row.org_id)}创建${label}，包含 ${info.requirement_count} 项需求、${info.task_count} 项可执行任务和 ${info.milestone_count} 个里程碑。尚有 ${info.warnings.length} 条提醒。` +
-        (row.plan.questions.length ? `${row.plan.questions.length} 项待确认事项将保留在草案中，不会自动创建任务。` : "")
-      : `放弃${label}后将无法继续使用该草案。`, title, {
+        libraryNotice + removal + (row.plan.questions.length ? `${row.plan.questions.length} 项待确认事项将保留在草案中，不会自动创建任务。` : "")
+      : `放弃${label}后将删除暂存原件，无法继续使用该草案。`, title, {
       type: "warning", confirmButtonText: title, cancelButtonText: "返回检查",
     }).then(() => true, () => false);
     if (!ok) return;
     if (apply) {
-      const res = await api.apply(row.id, row.revision);
+      const res = await api.apply(row.id, row.revision, createLibrary.value, archive.map(f => f.id), createLibrary.value && exempt.value);
       if (res.code !== 0) throw new Error(res.message);
       saving.value = false;
-      ElMessage.success("项目已创建");
+      if (res.data.archive_failed) {
+        ElMessage.warning("项目已创建，" + res.data.archive_failed + " 份原件归档未确认，请在本页重试");
+        await load();
+        return;
+      }
+      ElMessage.success(archive.length ? "项目已创建，原件已提交知识库" : "项目已创建");
       await openProject(res.data.project_id);
     } else {
       const res = await api.discard(row.id, row.revision);
@@ -198,6 +240,37 @@ async function decide(apply: boolean) {
       <p v-if="plan.project.goal">{{ plan.project.goal }}</p>
       <p v-for="(value, key) in plan.project.flex_form" :key="key">{{ key }}　{{ value }}</p>
       <el-alert v-if="syncFailed && !detail.project_id" type="warning" title="暂时无法检查新版本，请手动刷新" :closable="false" />
+      <section v-if="detail.sources?.length || (detail.can_create_library && !detail.project_id)" class="archive">
+        <b>项目知识库</b>
+        <el-checkbox v-if="!detail.project_id && detail.can_create_library" v-model="createLibrary" :disabled="saving">
+          创建项目专属知识库
+        </el-checkbox>
+        <el-checkbox v-if="createLibrary && !detail.project_id" v-model="exempt" :disabled="saving">
+          该库免审核，提交后自动排队发布
+        </el-checkbox>
+        <p v-if="createLibrary && !detail.project_id && detail.sources?.length">归档文档发布后，拥有项目知识阅读权限的成员均可查看。请核对所选原件。</p>
+        <p v-if="createLibrary && !exempt && !detail.project_id">请确保已配置知识文档审核流程。</p>
+        <p v-if="detail.project_id">已提交的原件请在项目资料中查看审核和发布状态。未完成的归档可单独重试。</p>
+        <p v-else-if="detail.sources?.length">
+          {{ !detail.can_create_library ? "当前无建库权限。" : "选中的原件将按知识库授权共享，合同及敏感资料请谨慎勾选。" }}
+          确认创建后未选原件将移除。
+        </p>
+        <el-table v-if="detail.sources?.length" :data="detail.sources" row-key="id" size="small">
+          <el-table-column label="编号" prop="source_no" width="80" />
+          <el-table-column label="原件名称" prop="name" min-width="230" />
+          <el-table-column label="分类" width="120"><template #default="{ row }">{{ kinds[row.kind_code] }}</template></el-table-column>
+          <el-table-column label="知识归档" width="150">
+            <template #default="{ row }">
+              <el-checkbox-group v-if="!detail.project_id" v-model="selected">
+                <el-checkbox v-if="createLibrary" :disabled="saving" :value="row.id">归档</el-checkbox>
+                <span v-else>不归档</span>
+              </el-checkbox-group>
+              <el-tag v-else-if="row.submitted" type="success">已提交</el-tag>
+              <el-button v-else link type="primary" :disabled="saving" @click="retry(row.id)">重试归档</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
       <details v-if="plan.questions.length" open>
         <summary>待确认事项 · {{ plan.questions.length }} 项{{ detail.project_id ? "（创建时保留）" : "，不影响创建" }}</summary>
         <ol><li v-for="(question, index) in plan.questions" :key="index">{{ question }}</li></ol>
@@ -231,6 +304,7 @@ async function decide(apply: boolean) {
             <el-table-column label="编号" prop="ref" width="100" />
             <el-table-column label="需求" min-width="200"><template #default="{ row }"><b>{{ row.title }}</b><p v-if="row.description">{{ row.description }}</p></template></el-table-column>
             <el-table-column label="验收标准" min-width="240" prop="acceptance_criteria" />
+            <el-table-column v-if="plan.requirements.some(r => r.source_no)" label="原件编号" prop="source_no" width="110" />
             <el-table-column label="验收节点" prop="milestone_ref" width="120" />
           </el-table>
         </el-tab-pane>
@@ -258,6 +332,9 @@ async function decide(apply: boolean) {
 <style scoped>
 .draft-page { padding: 20px; background: var(--el-bg-color); border-radius: 8px; overflow-wrap: anywhere; }
 header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+.archive { padding: 14px 16px; margin: 16px 0; border: 1px solid var(--el-border-color); border-radius: 6px; }
+.archive b { margin-right: 20px; }
+.archive p { font-size: 13px; color: var(--el-text-color-secondary); }
 .refresh { margin-left: auto; }
 h2 { margin: 0 0 12px; font-size: 21px; }
 p { white-space: pre-line; margin: 8px 0; line-height: 1.65; }

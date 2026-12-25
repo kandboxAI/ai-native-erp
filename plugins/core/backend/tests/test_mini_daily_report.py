@@ -1,6 +1,7 @@
 """日报身份、范围、并发唯一性与关联校验；不连接真实数据库。"""
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -16,7 +17,7 @@ from app.core.exceptions import AppException
 from app.modules.mini import daily_report_repository as repo, daily_report_service as service
 from app.modules.mini.catalog import MENUS
 from app.modules.mini.models import DailyReport, DailyReportReview, ProjectTask
-from app.modules.mini.daily_report_schemas import DailyReportBody, LinkedTaskStatusBody
+from app.modules.mini.daily_report_schemas import DailyReportBody, LinkedTaskStatusBody, ReportConfirmation, TaskFeedback
 from app.modules.mini.progress_ai import content_hash, match_tasks, parse_review, parse_review_result
 
 
@@ -55,6 +56,7 @@ def env(monkeypatch):
     monkeypatch.setattr(repo, "links_for_reports", AsyncMock(return_value={}))
     monkeypatch.setattr(repo, "replace_task_links", AsyncMock())
     monkeypatch.setattr(repo, "clear_task_links", AsyncMock())
+    monkeypatch.setattr(repo, "applied_tasks", AsyncMock(return_value=set()))
     return NS(user=user, employee=employee, session=session, body=DailyReportBody(report_date=date(2026, 1, 1), work_content="完成需求分析"))
 
 
@@ -323,9 +325,9 @@ def test_link_flags_persist_once_and_restore_multiple_sections():
 def test_analysis_matches_written_tasks_and_leaves_open_tasks_unreported(env, monkeypatch):
     task_id, quiet_id, done_id = uuid4(), uuid4(), uuid4()
     rows = [
-        (task_id, "甲项目", "登录接口", "in_progress", "normal", None, 0, 3, 0),
-        (quiet_id, "甲项目", "支付对账", "in_progress", "normal", None, 0, 5, 1),
-        (done_id, "甲项目", "已完成需求", "done", "normal", None, 0, 2, 0),
+        (task_id, "甲项目", "登录接口", "in_progress", "normal", None, 0, 3, 0, 0, None),
+        (quiet_id, "甲项目", "支付对账", "in_progress", "normal", None, 0, 5, 1, 0, None),
+        (done_id, "甲项目", "已完成需求", "done", "normal", None, 0, 2, 0, 0, None),
     ]
     monkeypatch.setattr(repo, "review_context", AsyncMock(return_value=([], rows)))
 
@@ -442,6 +444,7 @@ def test_content_hash_changes_with_report_text():
 
 def test_analyze_keeps_draft_when_model_fails(env, monkeypatch):
     monkeypatch.setattr(service, "complete_review", AsyncMock(side_effect=AppException("AI 分析暂不可用，请稍后重试", 502)))
+    repo.own_report.side_effect = lambda *_: env.session.add.call_args_list[0].args[0]
     result = run(service.analyze_report(env.user, None, env.body))
     assert result["status_code"] == "draft" and result["can_confirm"] is False
     assert result["linked_tasks"] == [] and result["unreported_tasks"] == []
@@ -454,6 +457,7 @@ def test_analyze_stores_review_without_submitting(env, monkeypatch):
     task_id = uuid4()
     outcome = service.ReportAnalysis("请核对任务状态", [{"id": task_id, "task_name": "登录接口", "project_name": "甲", "status_code": "in_progress"}], [])
     monkeypatch.setattr(service, "complete_review", AsyncMock(return_value=outcome))
+    repo.own_report.side_effect = lambda *_: env.session.add.call_args_list[0].args[0]
     result = run(service.analyze_report(env.user, None, env.body))
     review = next(call.args[0] for call in env.session.add.call_args_list if isinstance(call.args[0], DailyReportReview))
     assert result["can_confirm"] is True and result["status_code"] == "draft"
@@ -474,3 +478,99 @@ def test_confirm_requires_matching_review_then_submits(env):
     result = run(service.confirm_report(env.user, row.id))
     assert row.status_code == "submitted" and result["can_confirm"] is False
     assert result["review_text"] == "可以提交"
+
+
+def test_feedback_suggestions_require_actual_sections_and_valid_amounts():
+    ids = [str(uuid4()) for _ in range(4)]
+    now = datetime.now(UTC)
+    tasks = [{"id": key, "status_code": "todo", "updated_at": now, "sections": [section]}
+             for key, section in zip(ids, ("work_content", "next_plan", "blockers", "work_content"))]
+    updates = [{"task_id": key, "progress_rate": 50, "added_hours": 3} for key in ids]
+    updates[2]["blocker"] = "缺少测试账号"
+    updates[3]["progress_rate"] = 120
+    service.attach_suggestions(tasks, {"updates": updates}, set(ids))
+    assert tasks[0]["suggestion"]["status_code"] == "in_progress"
+    assert "suggestion" not in tasks[1] and "suggestion" not in tasks[3]
+    assert tasks[2]["suggestion"]["status_code"] == "blocked"
+    assert tasks[2]["suggestion"]["added_hours"] == "0" and tasks[2]["suggestion"]["progress_rate"] is None
+    entry = TaskFeedback(task_id=ids[0], updated_at=now, added_hours=13)
+    for other in [entry, entry.model_copy(update={"task_id": uuid4()})]:
+        with pytest.raises(ValidationError):
+            ReportConfirmation(review_id=uuid4(), updates=[entry, other])
+
+
+def test_confirm_applies_selected_work_once_with_history(env, monkeypatch):
+    from app.modules.mini.models import ProjectTaskActivity
+    row = DailyReport(employee_id=env.employee.id, org_id=env.employee.org_id, user_id=env.user.user_id,
+                      report_date=env.body.report_date, work_content="完成一半", status_code="draft")
+    task = ProjectTask(project_id=uuid4(), org_id=row.org_id, task_name="联调", status_code="in_progress",
+                       progress_rate=20, actual_hours=Decimal("1.50"), updated_at=datetime.now(UTC))
+    review = NS(id=uuid4(), content_hash=content_hash(row.model_dump()), review_text="核对")
+    repo.own_report.return_value = row
+    repo.latest_review.return_value = review
+    link = NS(task_id=task.id, is_work=True)
+    monkeypatch.setattr(repo, "feedback_links", AsyncMock(return_value=[link]))
+    monkeypatch.setattr(repo, "assigned_task", AsyncMock(return_value=task))
+    entry = TaskFeedback(task_id=task.id, updated_at=task.updated_at, progress_rate=50, added_hours="2.25")
+    body = ReportConfirmation(review_id=review.id, updates=[entry])
+    def confirm():
+        return run(service.confirm_report(env.user, row.id, body))
+    body.review_id = uuid4()
+    with pytest.raises(AppException):
+        confirm()
+    body.review_id = review.id
+    entry.updated_at -= timedelta(minutes=1)
+    with pytest.raises(AppException):
+        confirm()
+    entry.updated_at = task.updated_at
+    link.is_work = False
+    with pytest.raises(AppException):
+        confirm()
+    link.is_work = True
+    assert row.status_code == "draft" and task.actual_hours == Decimal("1.50")
+    confirm()
+    assert task.progress_rate == 50 and task.actual_hours == Decimal("3.75")
+    event, = [c.args[0] for c in env.session.add.call_args_list if isinstance(c.args[0], ProjectTaskActivity)]
+    assert event.report_id == row.id and event.reported_hours == Decimal("2.25")
+    assert "20% → 50%" in event.content
+    with pytest.raises(AppException):
+        confirm()
+    row.status_code = "draft"
+    repo.applied_tasks.return_value = {task.id}
+    with pytest.raises(AppException):
+        confirm()
+    env.session.commit.assert_awaited_once()
+    assert task.actual_hours == Decimal("3.75")
+
+
+def test_feedback_query_requires_work_or_blocker_and_same_organization():
+    session = NS(exec=AsyncMock(return_value=NS(all=lambda: [])))
+    run(repo.feedback_links(session, NS(id=uuid4(), org_id=uuid4()), [uuid4()]))
+    query = sql_text(session.exec.call_args.args[0])
+    assert "is_work IS true" in query and "is_blocker IS true" in query
+    assert "mini_project_task.org_id" in query and "mini_daily_report_task.org_id" in query
+
+
+def test_feedback_storage_contract():
+    from app.modules.mini.models import ProjectTaskActivity
+    from sqlalchemy.schema import CreateIndex
+    activity = ProjectTaskActivity.__table__
+    assert activity.c.report_id.nullable and activity.c.reported_hours.nullable
+    assert next(iter(activity.c.report_id.foreign_keys)).target_fullname == "mini_daily_report.id"
+    unique, = [i for i in activity.indexes if i.unique and "report_id" in i.columns]
+    assert "WHERE report_id IS NOT NULL" in str(CreateIndex(unique).compile(dialect=postgresql.dialect()))
+    assert all(c.comment for c in (activity.c.report_id, activity.c.reported_hours, ProjectTask.__table__.c.progress_rate))
+    assert all(len(i.name.encode()) <= 63 for i in activity.indexes)
+    assert not ProjectTask.__table__.c.progress_rate.nullable
+
+
+def test_analyze_discards_late_response_after_edit(env, monkeypatch):
+    row = DailyReport(employee_id=env.employee.id, org_id=env.employee.org_id, user_id=env.user.user_id,
+                      report_date=env.body.report_date, work_content="另一个窗口已更新", status_code="draft")
+    repo.own_report.return_value = row
+    monkeypatch.setattr(service, "complete_review", AsyncMock(return_value=service.ReportAnalysis("评审", [], [])))
+    with pytest.raises(AppException) as stale:
+        run(service.analyze_report(env.user, None, env.body))
+    assert stale.value.status_code == 409
+    repo.replace_task_links.assert_not_awaited()
+    repo.clear_task_links.assert_not_awaited()

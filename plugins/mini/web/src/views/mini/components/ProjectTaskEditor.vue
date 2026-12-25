@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useUserStoreHook } from "@/store/modules/user";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox, type FormInstance } from "element-plus";
 import TaskDescriptionEditor from "./TaskDescriptionEditor.vue";
@@ -47,15 +48,18 @@ const defaults = (): ProjectTaskInput => ({
   planned_end_at: null,
   estimated_hours: 0,
   actual_hours: 0,
+  progress_rate: 0,
   tags: [],
 });
 const form = reactive<ProjectTaskInput>(defaults());
 const selectedProject = computed(() =>
   options.value.projects.find((item) => item.id === projectId.value),
 );
+const user = useUserStoreHook();
 const roster = computed(() =>
   options.value.assignees.filter(
-    (item) => item.org_id === selectedProject.value?.org_id,
+    (item) => item.org_id === selectedProject.value?.org_id &&
+      (user.permissions.includes("mini:access") || selectedProject.value?.member_employee_ids?.includes(item.id)),
   ),
 );
 const assignees = computed(() => {
@@ -93,7 +97,7 @@ async function load() {
     if (request !== requestId) return;
     if (choices.code !== 0) throw new Error(choices.message);
     if (detail && detail.code !== 0) throw new Error(detail.message);
-    options.value = choices.data;
+    options.value = { ...choices.data, projects: choices.data.projects.filter(item => item.can_manage) };
     summaryTask.value = !!detail?.data.has_children;
     Object.assign(form, defaults());
     projectId.value = parent;
@@ -110,6 +114,7 @@ async function load() {
         planned_end_at: row.planned_end_at,
         estimated_hours: row.estimated_hours,
         actual_hours: row.actual_hours,
+        progress_rate: row.progress_rate ?? 0,
         tags: [...row.tags],
       });
     }
@@ -190,6 +195,7 @@ async function save() {
         planned_end_at: form.planned_end_at || null,
         estimated_hours: form.estimated_hours ?? 0,
         actual_hours: form.actual_hours ?? 0,
+        progress_rate: form.status_code === "done" ? 100 : ["in_progress", "blocked"].includes(form.status_code) ? (form.progress_rate === 100 ? 0 : form.progress_rate || 0) : 0,
       },
       props.taskId,
       props.parentId,
@@ -365,6 +371,12 @@ async function save() {
               value-format="YYYY-MM-DDTHH:mm:ssZ"
               placeholder="选择计划完成时间"
           /></el-form-item>
+          <el-form-item v-if="!summaryTask" label="执行进度（%）">
+            <el-input-number :model-value="form.status_code === 'done' ? 100 : ['todo','cancelled'].includes(form.status_code) ? 0 : form.progress_rate === 100 ? 0 : form.progress_rate"
+              :disabled="!['in_progress','blocked'].includes(form.status_code)" :min="0"
+              :max="form.status_code === 'done' ? 100 : 99" :precision="0" controls-position="right"
+              @update:model-value="form.progress_rate = $event" />
+          </el-form-item>
           <el-form-item :label="summaryTask ? '原预计工时（不计入汇总）' : '预计工时'"
             ><el-input-number
               :disabled="summaryTask"

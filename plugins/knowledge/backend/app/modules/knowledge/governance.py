@@ -1145,3 +1145,27 @@ async def can_read_original(session, user, version_id):
 
 
 access.register_file_access(BUSINESS_TYPE, can_read_original)
+
+
+async def submit_owner_original(session, user, *, owner_key, entity_id, org_id, base_id, original, content):
+    """业务确认后在调用方事务中创建知识原件并送审，回执随业务记录原子提交。"""
+    if is_model_request() or "knowledge" not in user.enabled_plugin_keys or user.org_id != org_id:
+        raise AppException("请在所属组织人工确认知识归档", 403)
+    await repo.require_version_schema(session)
+    base = await access.get(session, KbKnowledgeBase, base_id, user,
+                            access.contribution_permission(user), for_update=True)
+    if (base.owner_key != owner_key or base.owner_entity_id != entity_id or base.org_id != org_id
+            or not base.is_active or original.org_id != org_id):
+        raise AppException("知识库归属或授权已变化，不能继续归档", 409)
+    _, connection = await business_repository.archive_target(session, org_id, base_id)
+    if connection is None:
+        raise AppException("知识库连接不可用", 409)
+    digest_value = hashlib.sha256(content).hexdigest()
+    await _reject_duplicate_file_in_base(session, base.id, digest_value, user)
+    uploaded = await access.file_service.upload_bytes(scene_code=access.UPLOAD_SCENE, user=user,
+        file_name=original.original_file_name, content_type=original.content_type, content=content)
+    document, version = await persist_new_document(session, base, user,
+        name=original.original_file_name, content=None, file_id=UUID(uploaded["id"]),
+        file_hash=digest_value, change_reason="业务原件归档")
+    await submit_draft(session, version, document, base, connection, user)
+    return version.id

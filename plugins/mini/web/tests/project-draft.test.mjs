@@ -21,7 +21,9 @@ test("预览页只在版本变化时重载，区分提醒和阻断项，确认�
     version: async () => ({ code: 0, data: { revision, is_applied: false } }),
     detail: async () => {
       reads++;
-      return { code: 0, data: { id, revision,
+      return { code: 0, data: { id, revision, can_create_library: true,
+        sources: [{ id: "f1", kind_code: "contract", name: "项目合同.pdf" },
+          { id: "f2", kind_code: "meeting", name: "纪要.docx" }],
         validation: { errors: revision === 1 ? ["循环依赖"] : [], warnings: [] },
         plan: { project: { project_name: "试点" }, tasks: [{ ref: "T1", estimated_hours: revision }],
           requirements: [], milestones: [], questions: ["核对测试订单"] } } };
@@ -64,7 +66,9 @@ test("预览页只在版本变化时重载，区分提醒和阻断项，确认�
   assert.match(vm.revisionNotice.value, /V1 → V2.*任务变化 1 项/);
   await vm.decide(true);
   assert.match(confirmation, /1 项待确认事项/);
-  assert.deepEqual(applied, [id, 2]);
+  assert.deepEqual(applied, [id, 2, true, ["f2"], false]);
+  assert.match(confirmation, /纪要.docx/);
+  assert.doesNotMatch(confirmation, /项目合同.pdf/);
   stop();
   revision = 3;
   await tick();

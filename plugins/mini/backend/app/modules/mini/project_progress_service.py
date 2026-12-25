@@ -1,5 +1,6 @@
 """按授权项目的任务和已提交日报归纳进展；不回写任务状态。"""
 from datetime import timedelta
+from decimal import Decimal
 
 from app.core.exceptions import AppException
 from app.framework.datetime_local import local_now, to_local_datetime
@@ -8,7 +9,8 @@ from app.framework.db.session import get_session_context
 from . import daily_report_repository as evidence
 from . import project_task_repository as tasks
 from .models import ProjectProgressBrief, ProjectProgressSource
-from .project_access_service import can_analyze_project
+from .project_access_service import can_manage_project
+from .task_outline import task_progress
 from .progress_ai import plain_text, summarize_project
 
 STATUS_LABELS = {"todo": "待开始", "in_progress": "进行中", "blocked": "已阻塞", "done": "已完成", "cancelled": "已取消"}
@@ -28,6 +30,8 @@ def _prepare(task_rows, report_rows, now, since, until):
         last_report[row.task_id] = max(last_report.get(row.task_id, row.report_date), row.report_date)
         item = grouped.setdefault(row.id, {"report_date": row.report_date.isoformat(),
             "work_tasks": [], "blocked_tasks": []})
+        if getattr(row, "reported_hours", None):
+            item["reported_hours"] = item.get("reported_hours", Decimal(0)) + row.reported_hours
         if row.is_work or row.is_work is None:
             item["work_tasks"].append(row.task_name)
             if getattr(row, "work_content", None):
@@ -43,6 +47,8 @@ def _prepare(task_rows, report_rows, now, since, until):
         completed = to_local_datetime(task.completed_at).date() if task.status_code == "done" and task.completed_at else None
         prepared.append({
             "task_name": task.task_name,
+            "progress_rate": task_progress(task),
+            "actual_hours": str(getattr(task, "actual_hours", 0)),
             "status": STATUS_LABELS.get(task.status_code, task.status_code),
             "planned_end_on": planned.date().isoformat() if planned else None,
             "overdue": bool(open_task and planned and planned < now),
@@ -55,12 +61,14 @@ def _prepare(task_rows, report_rows, now, since, until):
 def _facts(prepared, reports):
     return {
         "total": len(prepared),
+        "progress_rate": round(sum(t["progress_rate"] for t in prepared) / len(prepared), 1) if prepared else 0,
         "done": sum(t["status"] == STATUS_LABELS["done"] for t in prepared),
         "completed": sum(t["completed_in_period"] for t in prepared),
         "overdue": sum(t["overdue"] for t in prepared),
         "blocked": sum(t["status"] == STATUS_LABELS["blocked"] for t in prepared),
         "report_days": len({r["report_date"] for r in reports}),
         "reports": len(reports),
+        "reported_hours": str(sum((r.get("reported_hours", 0) for r in reports), Decimal(0))),
     }
 
 
@@ -76,7 +84,7 @@ async def brief(scope, project_id, question: str | None, period="recent"):
         project = await tasks.project(session, scope, project_id)
         if project is None:
             raise AppException("项目不存在或不在当前授权数据范围内", status_code=404)
-        if not await can_analyze_project(session, scope, project):
+        if not await can_manage_project(session, scope, project):
             raise AppException("仅项目负责人或授权管理人员可生成项目分析", status_code=403)
         viewer = scope.user if tasks.manages_projects(scope.user) else None
         task_rows, report_rows = await evidence.project_evidence(session, project, since=since, until=until, report_viewer=viewer)
@@ -85,7 +93,7 @@ async def brief(scope, project_id, question: str | None, period="recent"):
     facts = _facts(prepared, reports)
     title = f"{project_name} · {'项目周报' if weekly else '进度分析'}（{since} 至 {until}）"
     overview = (f"期间完成 {facts['completed']} 项，关联日报 {len(reports)} 份，覆盖 {facts['report_days']} 天。"
-                f"截至 {today} 已完成 {facts['done']}/{facts['total']} 项，逾期 {facts['overdue']} 项，阻塞 {facts['blocked']} 项。")
+                f"关联日报确认新增 {facts['reported_hours']} 小时。截至 {today} 执行进度 {facts['progress_rate']}%，已完成 {facts['done']}/{facts['total']} 项，逾期 {facts['overdue']} 项，阻塞 {facts['blocked']} 项。")
     if not reports:
         overview += "本期没有关联的已提交日报，无法据此判断实际投入。"
     risks = [dict(t, task_id=str(identity)) for t, identity in zip(prepared, task_ids)
