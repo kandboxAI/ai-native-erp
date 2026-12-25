@@ -59,7 +59,7 @@ class DrawingService:
             validate_product_files(desired)
             number = latest.revision_no if latest else 0
             if latest is None and current:
-                # Preserve all existing attachments before enforcing the two-slot contract.
+                # Preserve all original attachments before creating a new revision.
                 await append_revision(session, order, [row.id for row in current], 1, label,
                     "启用版本管理时归档原有附件；记录时间及人员为归档信息", user)
                 number = 1

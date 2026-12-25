@@ -297,7 +297,14 @@
                   label="取值名称（展示）"
                   min-width="120"
                   show-overflow-tooltip
-                />
+                >
+                  <template #default="{ row }">
+                    {{ row.item_name }}
+                    <div v-if="row.import_aliases?.length" class="dict-aliases">
+                      别名 · {{ row.import_aliases.join("、") }}
+                    </div>
+                  </template>
+                </el-table-column>
                 <el-table-column
                   prop="is_builtin"
                   label="内置"
@@ -516,6 +523,15 @@
             placeholder="界面展示文案"
           />
         </el-form-item>
+        <el-form-item v-if="supportsAliases" label="导入识别别名">
+          <el-input
+            v-model="itemForm.aliases"
+            type="textarea"
+            :rows="3"
+            placeholder="每行一个别名，也可用逗号、顿号或分号分隔"
+          />
+          <small>最多 50 个别名，完整匹配，英文不区分大小写。清空后只匹配取值名称。</small>
+        </el-form-item>
         <el-form-item label="排序" prop="sort_no">
           <el-input-number
             v-model="itemForm.sort_no"
@@ -640,6 +656,7 @@ const itemDialogVisible = ref(false);
 const editingItemId = ref<string | null>(null);
 const itemFormRef = ref<FormInstance>();
 const itemForm = reactive({
+  aliases: "",
   dict_id: "",
   item_code: "",
   item_name: "",
@@ -648,6 +665,9 @@ const itemForm = reactive({
   remark: ""
 });
 const editingItemBuiltin = ref(false);
+const supportsAliases = computed(() =>
+  dictOptions.value.find(d => d.id === itemForm.dict_id)?.supports_import_aliases
+);
 
 const itemRules: FormRules = {
   dict_id: [{ required: true, message: "请选择字典", trigger: "change" }],
@@ -810,6 +830,7 @@ function applyItemFilter() {
         desc,
         r.item_code,
         r.item_name,
+        ...(r.import_aliases ?? []),
         r.remark ?? ""
       ].some(s => s.toLowerCase().includes(kw));
     });
@@ -948,6 +969,7 @@ function openCreateItem() {
   editingItemId.value = null;
   editingItemBuiltin.value = false;
   Object.assign(itemForm, {
+    aliases: "",
     dict_id: selectedItemDictionaryId.value,
     item_code: "",
     item_name: "",
@@ -963,6 +985,7 @@ function openEditItem(row: SystemDictionaryRow) {
   editingItemId.value = row.id;
   editingItemBuiltin.value = row.is_builtin;
   Object.assign(itemForm, {
+    aliases: row.import_aliases?.join("\n") ?? "",
     dict_id: row.dict_id,
     item_code: row.item_code,
     item_name: row.item_name,
@@ -985,6 +1008,9 @@ async function submitItem() {
     return;
   }
   const base = {
+    ...(supportsAliases.value ? {
+      import_aliases: itemForm.aliases.split(/[,，、;；\r\n]+/).map(s => s.trim()).filter(Boolean)
+    } : {}),
     dict_id: itemForm.dict_id.trim(),
     item_code: itemForm.item_code.trim(),
     item_name: itemForm.item_name.trim(),
@@ -997,6 +1023,7 @@ async function submitItem() {
       await updateDictionaryItem(editingItemId.value, {
         ...(editingItemBuiltin.value ? {} : { item_code: base.item_code }),
         item_name: base.item_name,
+        ...(base.import_aliases ? { import_aliases: base.import_aliases } : {}),
         sort_no: base.sort_no,
         is_active: base.is_active,
         remark: base.remark
@@ -1156,6 +1183,11 @@ onMounted(async () => {
 </script>
 
 <style scoped lang="scss">
+.dict-aliases {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
 .dict-tabs {
   :deep(.el-tabs__header) {
     margin-bottom: 16px;

@@ -4,6 +4,9 @@ import { actionMessage } from "@/utils/message";
 import QuotationImports from "./QuotationImports.vue";
 import CncAdoptionPanel from "./CncAdoptionPanel.vue";
 import QuantityTiers from "./QuantityTiers.vue";
+import BatchManualCost from "./BatchManualCost.vue";
+import EngineeringFees from "./EngineeringFees.vue";
+import ManualCostDialog from "./ManualCostDialog.vue";
 import HistoricalPrices from "./HistoricalPrices.vue";
 import QuotationAdjustments from "./QuotationAdjustments.vue";
 import {
@@ -30,6 +33,8 @@ import {
   onBeforeUnmount,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import QuotationFiles from "./QuotationFiles.vue";
+import { mergeGoods, mergeRows, setRowMode, type MergeRow } from "./imports";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import { hasPerms } from "@/utils/auth";
 import { useUserStoreHook } from "@/store/modules/user";
@@ -50,9 +55,9 @@ import {
   requirements,
   engineering,
   newLine,
+  type AdditionalItemOption,
   type Quote,
   type QuoteLine,
-  type QuoteFile,
   type CncProgress,
   type QuotationExportContact,
 } from "./api";
@@ -267,12 +272,50 @@ const salesAdjustment = computed(
     draft.value?.status_code === "sales_adjustment" &&
     draft.value?.can_submit_final_review && hasPerms("mes:quotation:manage"),
 );
-const additionalItemOptions = computed(() => draft.value?.additional_item_options || []);
+const feeChoices = ref<AdditionalItemOption[]>([]);
+const additionalItemOptions = computed(() => draft.value?.additional_item_options || feeChoices.value);
+const mergeOpen = ref(false);
+const mergePlan = ref<MergeRow[]>([]);
+function openMerge() {
+  mergePlan.value = mergeRows(selected.value, additionalItemOptions.value);
+  mergeOpen.value = true;
+}
+function setMergeMode(row: MergeRow, mode: MergeRow["mode"]) {
+  setRowMode(mergePlan.value, row, mode, additionalItemOptions.value);
+}
+const mergePreview = computed(() => {
+  if (!draft.value || !mergeOpen.value) return {};
+  try {
+    return { result: mergeGoods(draft.value.lines, mergePlan.value, additionalItemOptions.value) };
+  } catch (error) {
+    return { error: (error as Error).message };
+  }
+});
+function confirmMerge() {
+  const result = mergePreview.value.result;
+  if (!draft.value || !result) return;
+  detailTable.value?.clearSelection();
+  draft.value.lines = result.lines;
+  lineKeyword.value = "";
+  linePage.value = Math.floor(result.lines.indexOf(result.merged) / linePageSize.value) + 1;
+  mergeOpen.value = false;
+  ElMessage.success("已合并到当前草稿，请核对后保存");
+}
+function addFee(line: QuoteLine, code: string) {
+  const fees = line.additional_items ??= [];
+  if (fees.some(i => i.item_code === code)) return;
+  fees.push({ item_code: code, amount: null, is_requested: business.value,
+    item_name_snapshot: additionalItemOptions.value.find(o => o.item_code === code)?.item_name });
+}
+function feeName(code: string) {
+  return additionalItemOptions.value.find(o => o.item_code === code)?.item_name || code;
+}
 const legacyAdditionalItems = computed(() =>
   (draft.value?.adjustments?.additional_items || []).filter((item) => !item.line_id),
 );
 const batchAdditionalItemLines = computed(() =>
-  batchAdditionalItem.value.scope === "filtered" ? filteredLines.value : draft.value?.lines || [],
+  (batchAdditionalItem.value.scope === "filtered" ? filteredLines.value : draft.value?.lines || [])
+    .filter(line => line.status_code === "sales_adjustment"),
 );
 const canApplyBatchAdditionalItem = computed(() => {
   const { itemCode, amount } = batchAdditionalItem.value;
@@ -293,7 +336,10 @@ function applyBatchAdditionalItem() {
   const { itemCode, amount } = batchAdditionalItem.value;
   const lines = batchAdditionalItemLines.value;
   for (const line of lines) {
-    line.additional_item = { item_code: itemCode, amount };
+    addFee(line, itemCode);
+    const item = line.additional_items!.find(i => i.item_code === itemCode)!;
+    item.amount = amount;
+    if (item.is_requested) item.is_fixed_price = true;
   }
   batchAdditionalItem.value.visible = false;
   ElMessage.success(`已为 ${lines.length} 项货品赋值`);
@@ -321,6 +367,18 @@ function applyRateToLines() {
     else line.final_review_rate = applyRate.value;
     refreshCustomerPrices(line, stage === "final_review");
   }
+}
+const workstation = ref<InstanceType<typeof BatchManualCost>>();
+const manualLines = computed(() => {
+  const ids = new Set(selected.value.map(line => line.id));
+  return (draft.value?.lines || []).filter(line => ids.has(line.id) && canPriceLine(line));
+});
+const workstationLines = computed(() =>
+  selected.value.length ? manualLines.value : filteredLines.value.filter(canPriceLine),
+);
+function openManualLine(line: QuoteLine) {
+  const lines = manualLines.value.includes(line) ? manualLines.value : filteredLines.value.filter(canPriceLine);
+  workstation.value?.open(lines, line.id);
 }
 const canCnc = computed(
   () =>
@@ -356,9 +414,13 @@ async function loadCustomers(orgId?: string) {
   const token = generation;
   const data = await request<{
     org_id: string;
+    additional_item_options: AdditionalItemOption[];
     customers: typeof customers.value;
   }>(`/customers${orgId ? `?org_id=${orgId}` : ""}`);
-  if (active && token === generation) customers.value = data.customers;
+  if (active && token === generation) {
+    customers.value = data.customers;
+    feeChoices.value = data.additional_item_options;
+  }
   return data.org_id;
 }
 async function search() {
@@ -607,16 +669,32 @@ async function save() {
     });
   ElMessage.success("保存成功");
 }
-async function savePrice(notify = true) {
+async function savePrice(notify = true, changes: QuoteLine[] = [], rate?: number) {
   const token = generation,
     old = draft.value!;
+  const updates = new Map(changes.map(line => [line.id, line]));
+  const lines = old.lines.map(line => updates.get(line.id) ?? line);
   const result = normalize(
-    await request<Quote>(`/${old.id}/engineering`, "put", engineering(old)),
+    await request<Quote>(`/${old.id}/engineering`, "put", {
+      ...engineering({ ...old, lines }),
+      ...(rate != null ? { manual_exchange_rate: rate } : {}),
+    }),
   );
   if (!active || generation !== token || draft.value?.id !== old.id)
     throw Error("页面已变化，请返回询价后核对保存结果");
   draft.value = result;
   if (notify) ElMessage.success("保存成功");
+}
+async function saveWorkstation(changes: QuoteLine[], rate?: number) {
+  if (busy.value || adoptionBusy.value || importBusy.value)
+    throw Error("正在处理报价，请稍后重试");
+  busy.value = true;
+  try {
+    await savePrice(false, changes, rate);
+    return draft.value!.lines;
+  } finally {
+    busy.value = false;
+  }
 }
 async function persistForAdoption(): Promise<Quote> {
   await savePrice(false);
@@ -737,15 +815,6 @@ async function revise() {
     version_no: draft.value!.version_no,
   });
   await show(result, "sales");
-}
-async function viewFile(file: QuoteFile) {
-  // L1 checks the owning quotation on every download URL request; no token in URL.
-  const { http } = await import("@/utils/http");
-  const result = await http.request<{ data: { url: string } }>(
-    "get",
-    `/api/files/${file.attachment_id}/url`,
-  );
-  window.open(result.data.url, "_blank", "noopener,noreferrer");
 }
 async function analyze() {
   await ElMessageBox.confirm(
@@ -1099,24 +1168,75 @@ async function exportQuote() {
                   : "货品与客户要求"
             }}
           </h3>
+          <el-dialog v-model="mergeOpen" title="合并货品" width="min(900px, 94vw)" append-to-body destroy-on-close>
+            <p>请选择每行的用途。所有附件都会保留，只有主货品和数量档参与数量报价。</p>
+            <el-table :data="mergePlan" border max-height="360">
+              <el-table-column label="图号 / 附件" min-width="185">
+                <template #default="{ row }">
+                  <strong>{{ row.line.drawing_no }}</strong>
+                  <div v-for="file in row.line.files" :key="file.attachment_id" class="merge-file">{{ file.name }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="数量" width="106">
+                <template #default="{ row }">{{ row.line.quantity }} {{ row.line.unit_name }}</template>
+              </el-table-column>
+              <el-table-column label="客户备注" min-width="128" prop="line.note" />
+              <el-table-column label="合并方式" width="156">
+                <template #default="{ row }">
+                  <el-select :model-value="row.mode" @change="setMergeMode(row as MergeRow, $event)">
+                    <el-option label="主货品" value="primary" />
+                    <el-option label="数量档" value="tier" />
+                    <el-option label="附加项目" value="fee" />
+                    <el-option label="仅合并附件" value="files" />
+                  </el-select>
+                </template>
+              </el-table-column>
+              <el-table-column label="附加项目" min-width="155">
+                <template #default="{ row }">
+                  <el-select v-if="row.mode === 'fee'" v-model="row.code" placeholder="请选择项目">
+                    <el-option v-for="opt in additionalItemOptions" :key="opt.item_code" :value="opt.item_code" :label="opt.item_name" />
+                  </el-select>
+                  <span v-else>—</span>
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-alert v-if="mergePreview.error" :title="mergePreview.error" type="warning" :closable="false" />
+            <div v-if="mergePreview.result" class="merge-preview">
+              <strong>合并预览 · {{ mergePreview.result.merged.drawing_no }}</strong>
+              <div>数量档　{{ mergePreview.result.quantities.join(" / ") }} {{ mergePreview.result.merged.unit_name }}</div>
+              <div>附加项目　{{ mergePreview.result.merged.additional_items.map(i => i.item_name_snapshot || feeName(i.item_code)).join("、") || "无" }}</div>
+              <div>客户备注　{{ mergePreview.result.merged.note || "无" }}　·　附件 {{ mergePreview.result.merged.files.length }} 份</div>
+            </div>
+            <template #footer><div class="erp-form-actions">
+              <el-button @click="mergeOpen = false">取消</el-button>
+              <el-button type="primary" :disabled="!mergePreview.result" @click="confirmMerge">确认合并</el-button>
+            </div></template>
+          </el-dialog>
           <QuotationImports
             v-if="business"
             ref="importer"
             :lines="draft.lines"
-            @apply="(value) => draft && (draft.lines = value)"
+            @apply="(value) => { detailTable?.clearSelection(); if (draft) draft.lines = value; }"
             @busy="(value) => (importBusy = value)"
           >
+            <el-button :disabled="busy || importBusy || selected.length < 2"
+              @click="openMerge">合并货品（{{ selected.length }}）</el-button>
             <ActionButton intent="create" @click="addGoods"
               >添加货品</ActionButton
             >
           </QuotationImports>
-          <el-button
-            v-if="canCnc"
-            type="primary"
-            :disabled="!selected.length"
-            @click="run(analyze)"
-            >AI 报价（{{ selected.length }}）</el-button
-          >
+          <div v-if="price" class="quotation-page-actions">
+            <BatchManualCost v-if="draft.id" ref="workstation" :key="draft.id" :quote-id="draft.id" :currency="draft.currency"
+              :lines="workstationLines" :disabled="busy" :persist="saveWorkstation"
+              :saved-rate="draft.manual_exchange_rate" />
+            <el-button
+              v-if="canCnc"
+              type="primary"
+              :disabled="!selected.length"
+              @click="run(analyze)"
+              >AI 报价（{{ selected.length }}）</el-button
+            >
+          </div>
           <el-button
             v-if="salesAdjustment"
             type="primary"
@@ -1125,17 +1245,17 @@ async function exportQuote() {
           >批量增加项目</el-button>
         </div>
         <p v-if="business" class="quotation-muted">
-          按同名图号配对，每项最多一份 PDF 和一份其他原件。自动报价支持 PDF、图片、DXF、单实体 STEP / IGES 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。需同时保留原件和配套 STEP 时，请使用「加工询价」。
+          同一图号可点击「增加 / 编辑数量档」填写最多五档，模具费等在「附加项目」选择。已有重复行可勾选后合并。按同名图号配对，每项最多 20 份附件，AI 报价只使用主图纸和主模型。自动报价支持 PDF、图片、DXF、单实体 STEP / IGES 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。
         </p>
         <p v-if="price" class="quotation-muted">
-          请确认报价材料、工程原价和单件净重（必须大于 0 kg），并填写各数量档单价。已完成的货品可先提交初审，其余货品可继续报价。
+          请确认报价材料、工程原价和单件净重（必须大于 0 kg），并填写各数量档单价及附加项目的工程金额。已完成的货品可先提交初审，其余货品可继续报价。
         </p>
         <p v-if="review" class="quotation-muted">
-          初审可调整价格系数和交期。改价须填写说明，初审通过后由业务发起人补充报价。
+          初审可调整价格系数和交期。系数同时适用于各数量档和工程核价的附加项目。改价须填写说明，初审通过后由业务发起人补充报价。
         </p>
         <p v-if="finalReview" class="quotation-muted">
           复审可填写价格系数。留空则沿用初审系数；填写后按工程原价重新计算对客单价，不必退回初审。
-          增加项目或折扣需要调整时退回业务补充。
+          固定金额不随系数变化。增加项目或折扣需要调整时退回业务补充。
         </p>
         <div class="quotation-line-toolbar">
           <el-form
@@ -1187,14 +1307,14 @@ async function exportQuote() {
               ><span class="quotation-muted"
                 >共 {{ draft.lines.length }} 项，匹配
                 {{ filteredLines.length }} 项<span
-                  v-if="canCnc && selected.length"
+                  v-if="price && selected.length"
                   >；已选 {{ selected.length }} 项（跨页保留）</span
                 ></span
               ></el-form-item
             >
           </el-form>
         </div>
-        <div v-if="canCnc" class="quotation-detail-selection erp-query-form">
+        <div v-if="price" class="quotation-detail-selection erp-query-form">
           <el-button link type="primary" @click="selectAllDetail"
             >选择全部匹配项（{{ filteredLines.length }}）</el-button
           >
@@ -1204,6 +1324,7 @@ async function exportQuote() {
             @click="detailTable?.clearSelection()"
             >清空选择</el-button
           >
+          <EngineeringFees :lines="manualLines" :currency="draft.currency" :busy="busy" />
         </div>
         <el-table
           ref="detailTable"
@@ -1214,7 +1335,7 @@ async function exportQuote() {
           @selection-change="(value) => (selected = value)"
         >
           <el-table-column
-            v-if="canCnc"
+            v-if="price || business"
             type="selection"
             width="48"
             reserve-selection
@@ -1248,52 +1369,34 @@ async function exportQuote() {
               ></template
             ></el-table-column
           >
-          <template v-if="draft.adjustments">
-            <el-table-column label="项目类型" min-width="180">
-              <template #default="{ row }">
-                <el-select
-                  v-if="salesAdjustment && row.additional_item"
-                  v-model="row.additional_item.item_code"
-                  aria-label="项目类型"
-                  placeholder="选择项目类型"
-                  :disabled="busy"
-                  :value-on-clear="''"
-                  clearable
-                  filterable
-                  @clear="row.additional_item.amount = null"
-                >
-                  <el-option
-                    v-if="row.additional_item.item_code && !additionalItemOptions.some((option) => option.item_code === row.additional_item.item_code)"
-                    :label="`${row.additional_item.item_name_snapshot || row.additional_item.item_code}（已停用）`"
-                    :value="row.additional_item.item_code"
-                    disabled
-                  />
-                  <el-option
-                    v-for="option in additionalItemOptions"
-                    :key="option.item_code"
-                    :label="option.item_name"
-                    :value="option.item_code"
-                  />
-                </el-select>
-                <span v-else>{{ row.additional_item?.item_name_snapshot || "—" }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column :label="`项目金额（${draft.currency}）`" min-width="175" align="right">
-              <template #default="{ row }">
-                <el-input-number
-                  v-if="salesAdjustment && row.additional_item"
-                  v-model="row.additional_item.amount"
-                  aria-label="项目金额"
-                  :disabled="busy || !row.additional_item.item_code"
-                  :min="0"
-                  :max="100000000"
-                  :precision="2"
-                  :controls="false"
-                />
-                <span v-else>{{ row.additional_item?.amount?.toFixed(2) ?? "—" }}</span>
-              </template>
-            </el-table-column>
-          </template>
+          <el-table-column :label="'附加项目（' + draft.currency + '，每项一次）'" min-width="260">
+            <template #default="{ row }">
+              <div v-for="(item, index) in row.additional_items" :key="item.item_code" class="quotation-fee-row">
+                <span>{{ item.item_name_snapshot || feeName(item.item_code) }}</span>
+                <el-button v-if="business || (salesAdjustment && row.status_code === 'sales_adjustment' && !item.is_requested)" link type="danger"
+                  :disabled="busy" @click="row.additional_items.splice(index, 1)">移除</el-button>
+                <el-input-number v-if="canPriceLine(row as QuoteLine) && item.is_requested"
+                  v-model="item.engineering_amount" :precision="2" :min="0" :max="100000000" :disabled="busy" placeholder="工程金额" />
+                <template v-else-if="salesAdjustment && row.status_code === 'sales_adjustment'">
+                  <el-checkbox v-if="item.is_requested" v-model="item.is_fixed_price"
+                    @change="applyCustomerPrices(row as QuoteLine, {useFinal:false})">固定金额</el-checkbox>
+                  <el-input-number v-model="item.amount" :min="0" :precision="2"
+                    :disabled="busy || (item.is_requested && !item.is_fixed_price)" placeholder="项目金额" />
+                </template>
+                <span v-else-if="!business"> · {{ item.amount?.toFixed(2) ?? "待核价" }}{{ item.is_fixed_price ? "（固定）" : "" }}</span>
+              </div>
+              <el-dropdown v-if="business || (salesAdjustment && row.status_code === 'sales_adjustment')" trigger="click" @command="addFee(row as QuoteLine, $event)">
+                <el-button type="primary" link :disabled="busy">+ 添加附加项目</el-button>
+                <template #dropdown><el-dropdown-menu>
+                  <el-dropdown-item v-for="opt in additionalItemOptions" :key="opt.item_code" :command="opt.item_code"
+                    :disabled="row.additional_items?.some((i: {item_code:string}) => i.item_code === opt.item_code)">
+                    {{ opt.item_name }}
+                  </el-dropdown-item>
+                </el-dropdown-menu></template>
+              </el-dropdown>
+              <span v-else-if="!row.additional_items?.length">—</span>
+            </template>
+          </el-table-column>
           <el-table-column
             v-if="!business && hasPerms('mes:quotation:price')"
             label="历史报价参考"
@@ -1336,6 +1439,7 @@ async function exportQuote() {
                 :review="canReviewLine(row as QuoteLine) || canFinalReviewLine(row as QuoteLine)"
                 :original="originalLine(reviewOriginal, row as QuoteLine)"
                 :currency="draft.currency"
+                @primary="(value) => Object.assign(row, value)"
                 @update="(value) => (row.quantity_tiers = value)" /></template
           ></el-table-column>
           <el-table-column label="客户要求材料" min-width="160"
@@ -1343,19 +1447,29 @@ async function exportQuote() {
               ><el-input
                 v-model="row.customer_material"
                 :disabled="!business"
-                maxlength="128" /></template
+                maxlength="128" />
+              <!-- Reserve the manual pricing action height to align both material inputs. -->
+              <el-button v-if="!business && (canPriceLine(row as QuoteLine) || row.manual_cost)" link type="primary" aria-hidden="true" tabindex="-1" style="visibility: hidden">人工核价</el-button>
+            </template
           ></el-table-column>
-          <el-table-column v-if="!business" label="报价采用材料" min-width="160"
+          <el-table-column v-if="!business" label="报价采用材料" min-width="175"
             ><template #default="{ row }"
               ><el-input
                 v-model="row.quoted_material"
-                :disabled="!canPriceLine(row as QuoteLine)"
+                :disabled="!canPriceLine(row as QuoteLine) || !!row.manual_cost"
                 @change="!canReuseHistoricalRoute(row as QuoteLine) && selectHistoricalRoute(row as QuoteLine, false)"
-                maxlength="128" /></template
+                maxlength="128" />
+              <el-button v-if="canPriceLine(row as QuoteLine)" link type="primary" :disabled="busy"
+                @click="openManualLine(row as QuoteLine)">{{ row.manual_cost ? "编辑人工核价" : "人工核价" }}</el-button>
+              <ManualCostDialog v-else-if="row.manual_cost"
+                :key="row.id" :line="row as QuoteLine" :currency="draft.currency" :quote-id="draft.id || ''"
+                :editable="canPriceLine(row as QuoteLine)" :disabled="busy"
+                @apply="changes => Object.assign(row, changes)" /></template
           ></el-table-column>
           <el-table-column v-if="!business" label="工艺路线" min-width="205">
             <template #default="{ row }">
-              <el-tag v-if="row.adopted_cnc_quote_id" size="small" type="success">已采用工艺路线</el-tag>
+              <span v-if="row.manual_cost">生产工单中配置</span>
+              <el-tag v-else-if="row.adopted_cnc_quote_id" size="small" type="success">已采用工艺路线</el-tag>
               <template v-else-if="canPriceLine(row as QuoteLine) && row.historical_route">
                 <el-checkbox
                   :model-value="!!row.historical_route_line_id"
@@ -1381,6 +1495,8 @@ async function exportQuote() {
               ><el-input-number
                 v-if="canPriceLine(row as QuoteLine)"
                 v-model="row.unit_price"
+                :disabled="!!row.manual_cost"
+                @update:model-value="(value) => (row.engineering_unit_price = value)"
                 :min="0"
                 :max="100000000"
                 :precision="2"
@@ -1475,24 +1591,12 @@ async function exportQuote() {
               }}</span></template
             ></el-table-column
           >
-          <el-table-column label="图纸 / 模型" min-width="210"
-            ><template #default="{ row }"
-              ><div v-for="file in row.files" :key="file.attachment_id">
-                <el-button
-                  link
-                  type="primary"
-                  @click="run(() => viewFile(file))"
-                  >{{ file.name }}</el-button
-                >
-              </div>
-              <el-button
-                v-if="business"
-                link
-                @click="importer?.pick(row as QuoteLine)"
-                >上传 / 替换</el-button
-              ></template
-            ></el-table-column
-          >
+          <el-table-column label="图纸 / 模型" min-width="300">
+            <template #default="{ row }">
+              <QuotationFiles :line="row as QuoteLine" :quote-id="draft.id" :editable="business"
+                :busy="busy || importBusy" @pick="importer?.pick(row as QuoteLine)" />
+            </template>
+          </el-table-column>
           <el-table-column label="描述" min-width="180"
             ><template #default="{ row }"
               ><el-input
@@ -1576,7 +1680,7 @@ async function exportQuote() {
                 <el-radio value="all">全部货品（{{ draft.lines.length }} 项）</el-radio>
               </el-radio-group>
             </el-form-item>
-            <p class="quotation-muted">将覆盖范围内各货品已有的项目类型和金额，包含所有分页。</p>
+            <p class="quotation-muted">跨页添加或更新同名项目，保留其他费用。已核价的同名项目将改为固定金额。</p>
             <el-form-item label="项目类型" required>
               <el-select v-model="batchAdditionalItem.itemCode" placeholder="选择项目类型" filterable>
                 <el-option
@@ -1824,6 +1928,18 @@ async function exportQuote() {
   width: 100%;
 }
 
+.quotation-fee-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.quotation-fee-row + .quotation-fee-row {
+  margin-top: 8px;
+}
+.quotation-fee-row :deep(.el-input-number) {
+  width: 156px;
+}
 .quotation-detail-selection {
   display: flex;
   flex-wrap: wrap;
@@ -1861,4 +1977,9 @@ small {
     flex-wrap: wrap;
   }
 }
+</style>
+
+<style scoped>
+.merge-file { overflow-wrap: anywhere; color: var(--el-text-color-secondary); font-size: 12px; }
+.merge-preview { margin-top: 16px; padding: 12px 16px; background: var(--el-fill-color-light); line-height: 1.8; }
 </style>

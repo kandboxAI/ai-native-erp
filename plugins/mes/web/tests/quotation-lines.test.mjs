@@ -23,6 +23,55 @@ runInNewContext(
 const { matchesDrawing, pageItems, canSelectAdoption, reviewAdoptions } =
   exports;
 
+const manual = {};
+runInNewContext(ts.transpileModule(
+  readFileSync(new URL("../src/views/mes/quotations/manualCost.ts", import.meta.url), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+).outputText, { exports: manual });
+
+test("材料库按币种和计价单位带出可编辑的参考单价", () => {
+  const option = { density: "2.7", price_per_kg: "20", price_unit: "kg",
+    currency: "EUR", converted_price: "2.5" };
+  const local = manual.materialDefaults(option, "CNY");
+  assert.equal(local.density, 2.7);
+  assert.equal(local.price_per_kg, 20);
+  assert.equal(manual.convertedPrice(1,8),0.13);
+  assert.equal(manual.convertedPrice(28,7.15),3.92);
+  assert.equal(manual.convertedPrice(28,0),undefined);
+  assert.equal(manual.materialDefaults(option,"EUR",10).price_per_kg,2);
+  const row = {material:"AL",form:{}};
+  const item = {...option,name:"6061",aliases:["al"]};
+  assert.equal(manual.materialSource(row,[item]),20);
+  assert.equal(manual.materialSource(row,[item,item]),undefined);
+  local.price_per_kg = 27;
+  assert.equal(option.price_per_kg, "20");
+  assert.equal(manual.materialDefaults(option, "EUR").price_per_kg, 2.5);
+  assert.equal(manual.materialDefaults(option, "USD").price_per_kg, undefined);
+  assert.equal(manual.materialDefaults({...option, price_unit:"mm"}, "CNY").price_per_kg, undefined);
+});
+
+test("批量填充保留已有参数，不把密度和价格套给其他材料", () => {
+  const row = {material:"钢",form:{density:7.8,minutes:10}};
+  const common = {material:"铝",form:{density:2.7,price_per_kg:20,minutes:8,hourly_rate:120}};
+  manual.fillRow(row,common,false);
+  assert.deepEqual(row.form,{density:7.8,minutes:10,hourly_rate:120});
+  manual.fillRow(row,common,true);
+  assert.equal(row.material,"铝");
+  assert.deepEqual(row.form,common.form);
+  const line = {quantity_tiers:[{unit_price:null},{unit_price:12}]};
+  const changes = manual.manualChanges(line,row.form,row.material,22);
+  assert.equal(changes.quantity_tiers[0].unit_price,22);
+  assert.equal(changes.quantity_tiers[1].unit_price,12);
+  assert.equal(line.quantity_tiers[0].unit_price,null);
+});
+
+test("人工核价重开后不自动套用历史工艺", () => {
+  const line = { quoted_material: "AL6082", manual_cost: { minutes: 6 },
+    historical_route: { quotation_line_id: "old", quoted_material: "AL6082" } };
+  exports.fillHistoricalRoutes({ status_code: "pricing", lines: [line] });
+  assert.equal(line.historical_route_line_id, undefined);
+});
+
 test("engineering can keep or deselect a compatible route independently of the reference price", () => {
   const historical_route = { quotation_line_id: "approved-line", quoted_material: "AL6082" };
   const compatible = { quoted_material: "", unit_price: 18, historical_route };

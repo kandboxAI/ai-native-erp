@@ -19,7 +19,7 @@ from app.framework.db.models import utc_now
 from app.modules.mes import sales_order_service as module, service as production_module
 from app.modules.mes.sales_order_service import service
 from app.modules.mes.sales_order_schemas import SalesOrderBody, SalesReleaseBody, SalesOrderQuery, SalesOrderApproval, SalesOrderCommand, SalesOrderEdit
-from app.modules.mes.sales_order_models import MesSalesOrder, MesSalesOrderLine, MesSalesProduction, MesSalesAllocation, MesSalesOrderEvent
+from app.modules.mes.sales_order_models import MesSalesOrderLineFee, MesSalesOrder, MesSalesOrderLine, MesSalesProduction, MesSalesAllocation, MesSalesOrderEvent
 from app.modules.mes.sales_order_models import MesSalesOrderDiscount
 from app.modules.mes.quotation_models import MesQuotation, MesQuotationLine, MesQuotationPriceTier, MesQuotationCnc, MesQuotationAdditionalItem
 from app.modules.mes.cnc.models import CncQuote
@@ -37,7 +37,7 @@ from app.modules.mes.archive_repository import CUSTOMER_LIST_PERMISSION, archive
 
 @pytest.fixture
 def sales(store, monkeypatch):
-    models = (MesSalesOrder, MesSalesOrderLine, MesSalesOrderDiscount, MesSalesProduction, MesSalesAllocation, MesSalesOrderEvent,
+    models = (MesSalesOrderLineFee, MesSalesOrder, MesSalesOrderLine, MesSalesOrderDiscount, MesSalesProduction, MesSalesAllocation, MesSalesOrderEvent,
         MesProductionOrder, MesWorkOrder, MesWorkOrderOperation, MesWorkOrderEvent, MesExecutionEvent, CncQuote,
         MesProcess, MesProcessDependency, MesProjectStage, MesEquipmentProcess, MesExternalImportRow)
     metadata = MetaData()
@@ -1089,7 +1089,7 @@ def test_quantity_tiers_are_individually_priced_and_selected_for_customer_order(
     assert quote["lines"][0]["unit_price"] == "12.80"
     book = load_workbook(BytesIO(workbook(quote)))
     # 当前英文模板从第 13 行开始，明细之后还包含合计和签名。
-    assert [book.active.cell(row, 6).value for row in range(13, 16)] == [10, 50, 100]
+    assert [book.active.cell(13, col).value for col in (6, 8, 10)] == [10, 50, 100]
     assert book.active["F16"].value not in (10, 50, 100)
     assert "内部核算依据" not in str(list(book.active.values))
 
@@ -1329,6 +1329,33 @@ def test_defaults_keep_confirmed_previous_product_and_reject_ambiguous_item_numb
     assert ambiguous["match_status"] == "ambiguous" and ambiguous["is_create_product"] is False
 
 
+def test_manual_cost_to_unconfigured_production(sales):
+    quote = submit(sales)
+    inputs = dict(shape="block", length_mm=100, width_mm=50, height_mm=10,
+                  density="2.8", price_per_kg=20, minutes=6, hourly_rate=100)
+    payload = dict(id=quote["lines"][0]["id"], quoted_material="AL6082", weight_kg="0.1",
+                   manual_cost=inputs, unit_price="0.01")
+    saved = run(quote_service.engineering(quote["id"], EngineeringBody(
+        version_no=quote["version_no"], lines=[payload]), sales.user))
+    line = saved["lines"][0]
+    assert Decimal(line["unit_price"]) == Decimal("12.80")
+    assert line["manual_cost"]["minutes"] == "6"
+    assert not line["adopted_cnc_quote_id"]
+    quote = run(quote_service.command(saved["id"], "finish", QuotationCommand(
+        version_no=saved["version_no"]), sales.user))
+    first = run(quote_service.approve(quote["id"], approval(quote), sales.reviewer))
+    quote = final_approval(submit_final_review(first, sales.user), sales.final)
+    order = approve_order(run(service.create(body(quote), sales.actor)), sales)
+    run(service.release(order["id"], release_body(order, sales), sales.actor))
+    with Session(sales.engine) as session:
+        work = session.scalar(select(MesWorkOrder))
+        assert work.material_name_snapshot == "AL6082"
+        assert work.status_code == "draft"
+        assert "100 × 50 × 10 mm" in work.process_requirement_snapshot
+        assert "6 分钟/件" in work.process_requirement_snapshot
+        assert session.scalar(select(MesWorkOrderOperation)) is None
+
+
 def test_matching_units_do_not_require_legacy_checkbox_and_material_reaches_production(sales):
     order = run(service.create(body(approved(sales)), sales.actor))
     order = approve_order(order, sales)
@@ -1396,3 +1423,24 @@ def test_cancel_order_removes_todo_and_retains_history(sales, monkeypatch):
     run(service.cancel(order["id"], SalesOrderCommand(version_no=order["version_no"], note="取消"), sales.actor))
     assert run(todos.load_orders(sales.order_reviewer, 20)).total == 0
     sales.notifications.assert_awaited_once()
+
+
+def test_multiple_requested_fees_order_selection(sales):
+    sales.body.lines[0].requested_item_codes = ["tooling", "inspection"]
+    quote = submit(sales)
+    line = quote["lines"][0]
+    assert len(line["requested_items"]) == 2
+    fees = [dict(item_code="tooling", amount="200"), dict(item_code="inspection", amount="30")]
+    engineering = EngineeringBody(version_no=quote["version_no"], lines=[dict(id=line["id"],
+        quoted_material="AL6082", weight_kg="0.5", unit_price="12.80", fees=fees)])
+    quote = run(quote_service.engineering(quote["id"], engineering, sales.user, submit=True))
+    first = run(quote_service.approve(quote["id"], approval(quote), sales.reviewer))
+    quote = final_approval(submit_final_review(first, sales.user,
+        additional_items=[dict(line_id=line["id"], **fee) for fee in fees]), sales.final)
+    sheet = load_workbook(BytesIO(workbook(quote))).active
+    assert {sheet["F12"].value, sheet["G12"].value} == {"Tooling Cost", "Inspection Cost"}
+    assert sheet["F13"].value + sheet["G13"].value == 230
+    for codes, expected in [(["tooling", "inspection"], "230.00"), (["inspection"], "30.00"), ([], "0.00")]:
+        order = run(service.create(body(quote, additional_item_codes=codes), sales.actor))
+        assert order["additional_amount"] == expected
+        assert {i["item_code"] for i in order["lines"][0]["additional_items"]} == set(codes)

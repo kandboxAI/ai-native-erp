@@ -64,6 +64,7 @@ const customerOptions = computed(() => {
 const MAIN_QUANTITY_TIER = "main";
 type Choice = {
   source: OrderSource;
+  fee_codes: string[];
   tier_id: string;
   discount_rate: string;
   quantity: number;
@@ -99,7 +100,9 @@ const amountSummary = computed(() => {
   let discount = 0n;
   for (const row of selected.value) {
     goods += lineAmountCents(row.quantity, row.unit_price);
-    additional += amountCents(row.source.additional_item?.amount ?? "0") ?? 0n;
+    for (const fee of row.source.additional_items ?? []) {
+      if (row.fee_codes.includes(fee.item_code)) additional += amountCents(fee.amount) ?? 0n;
+    }
   }
   for (const row of quotationDiscounts.value) {
     if (row.isValid) discount += row.cents ?? 0n;
@@ -109,11 +112,11 @@ const amountSummary = computed(() => {
 });
 const orderAdditionalItems = computed(() => {
   const items = new Map<string, { name: string; cents: bigint }>();
-  for (const line of order.value?.lines ?? []) {
-    const name = line.additional_item_name_snapshot;
-    const cents = amountCents(line.additional_item_amount_snapshot ?? "");
+  for (const line of (order.value?.lines ?? []).flatMap(l => l.additional_items)) {
+    const name = line.item_name_snapshot;
+    const cents = amountCents(line.amount ?? "");
     if (!name || cents === null) continue;
-    const key = `${line.additional_item_code_snapshot}:${name}`;
+    const key = `${line.item_code}:${name}`;
     const item = items.get(key);
     if (item) item.cents += cents;
     else items.set(key, { name, cents });
@@ -403,6 +406,7 @@ function choose(source: OrderSource, value: boolean) {
   }
   choices.value[source.id] = {
     source,
+    fee_codes: source.additional_items?.map(i => i.item_code) ?? [],
     tier_id: MAIN_QUANTITY_TIER,
     discount_rate: "1",
     quantity: Number(source.quantity),
@@ -499,6 +503,7 @@ async function confirmOrder() {
       amount: formatAmount(row.cents ?? 0n),
     })),
     lines: selected.value.map((row) => ({
+      ...(row.source.additional_items?.length && { additional_item_codes: row.fee_codes }),
       quotation_line_id: row.source.id,
       quotation_version_no: row.source.quotation_version_no,
       quotation_tier_id:
@@ -827,10 +832,7 @@ async function back() {
             ></el-table-column
           ><el-table-column label="增加项目 / 金额" min-width="180">
             <template #default="{ row }">
-              <span v-if="row.additional_item">
-                {{ row.additional_item.item_name_snapshot }} · {{ row.additional_item.amount }} {{ row.currency }}
-              </span>
-              <span v-else>—</span>
+              <div v-for="fee in row.additional_items" :key="fee.item_code">{{ fee.item_name_snapshot }} · {{ fee.amount }} {{ row.currency }}</div>
             </template>
           </el-table-column
           ></el-table
@@ -846,6 +848,9 @@ async function back() {
       </section>
       <section class="sales-order-panel">
         <h3>本次成交 · 已选 {{ selected.length }} 项</h3>
+        <p v-if="selected.some(r => r.source.additional_items?.length)">
+          附加项目按货品计一次，默认全选。返单时请取消勾选已收取且无需重复收取的费用。
+        </p>
         <el-form label-position="top" class="sales-order-fields"
           ><el-form-item label="客户采购单号"
             ><el-input v-model="customerPo" maxlength="64" /></el-form-item
@@ -871,10 +876,11 @@ async function back() {
           </el-table-column>
           <el-table-column label="增加项目 / 金额" min-width="180">
             <template #default="{ row }">
-              <span v-if="row.source.additional_item">
-                {{ row.source.additional_item.item_name_snapshot }} · {{ row.source.additional_item.amount }} {{ row.source.currency }}
-              </span>
-              <span v-else>—</span>
+              <el-checkbox-group v-model="row.fee_codes">
+                <el-checkbox v-for="fee in row.source.additional_items" :key="fee.item_code" :value="fee.item_code">
+                  {{ fee.item_name_snapshot }} · {{ fee.amount }} {{ row.source.currency }}
+                </el-checkbox>
+              </el-checkbox-group>
             </template>
           </el-table-column>
           <el-table-column label="报价数量 / 单价" min-width="245"
@@ -1082,10 +1088,7 @@ async function back() {
             ></el-table-column
           ><el-table-column label="增加项目 / 金额" min-width="180">
             <template #default="{ row }">
-              <span v-if="row.additional_item_name_snapshot">
-                {{ row.additional_item_name_snapshot }} · {{ row.additional_item_amount_snapshot }} {{ order.currency }}
-              </span>
-              <span v-else>—</span>
+              <div v-for="fee in row.additional_items" :key="fee.item_code">{{ fee.item_name_snapshot }} · {{ fee.amount }} {{ order.currency }}</div>
             </template>
           </el-table-column
           >

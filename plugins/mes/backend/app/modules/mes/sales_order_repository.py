@@ -27,8 +27,8 @@ class SalesOrderRepository:
                 Line.deleted_at.is_(None), Order.deleted_at.is_(None)))
         return (await session.execute(select(reference.exists()))).scalar_one()
 
-    async def adopted_process(self, session, order, source, user):
-        """仅投影有权安排生产的订单所引用的已采用工艺；不暴露核价金额或人员信息。"""
+    async def production_basis(self, session, order, source, user):
+        """仅投影授权订单的工艺和生产参考参数，不向工单传递人工报价的成本或费率。"""
         original, original_line = aliased(Quote), aliased(QuoteLine)
         historical_source = (select(original_line.id).select_from(original_line)
             .join(original, original.id == original_line.quotation_id)
@@ -39,7 +39,9 @@ class SalesOrderRepository:
                 same_route_requirements(original_line, QuoteLine),
                 func.lower(func.trim(original_line.quoted_material)) == func.lower(func.trim(QuoteLine.quoted_material)))
             .correlate(Quote, QuoteLine, CncQuote).exists())
-        row = (await session.execute(select(QuoteLine.adopted_cnc_quote_id, CncQuote.inputs_snapshot)
+        fields = ("shape", "length_mm", "width_mm", "height_mm", "diameter_mm", "minutes")
+        row = (await session.execute(select(QuoteLine.adopted_cnc_quote_id, CncQuote.inputs_snapshot,
+            QuoteLine.weight_kg, *(QuoteLine.manual_cost[key].as_string() for key in fields))
             .select_from(Line).join(Order, Order.id == Line.order_id)
             .join(QuoteLine, QuoteLine.id == Line.quotation_line_id)
             .join(Quote, Quote.id == QuoteLine.quotation_id)
@@ -54,14 +56,16 @@ class SalesOrderRepository:
                 *scoped_conditions(Order, user, "mes:sales_order:release")))).one_or_none()
         if row is None:
             raise AppException("来源报价已失效或无权访问，请核对客户订单", 409)
-        identifier, snapshot = row
+        identifier, snapshot, weight, *params = row
+        if params[0]:
+            return None, dict(zip(fields, params), weight_kg=weight)
         if identifier is None:
-            return None
+            return None, None
         if not isinstance(snapshot, dict):
             raise AppException("已采用的核价工艺快照不可用，请核对来源报价", 409)
         if not isinstance(snapshot.get("operations"), list):
             raise AppException("已采用的核价缺少工艺快照，请核对来源报价", 409)
-        return snapshot["operations"]
+        return snapshot["operations"], None
 
     async def file_access(self, session, quotation_line_id, user):
         return (await session.execute(select(Line.id).join(Order, Order.id == Line.order_id).where(
@@ -128,6 +132,13 @@ class SalesOrderRepository:
 
     async def lines(self, session, order):
         return (await session.execute(select(Line).where(Line.order_id == order.id, Line.org_id == order.org_id, Line.deleted_at.is_(None)).order_by(Line.sequence_no))).scalars().all()
+
+    async def fees(self, session, order):
+        from .sales_order_models import MesSalesOrderLineFee as Fee
+        statement = select(Fee).join(Line, Fee.line_id == Line.id).where(
+            Line.order_id == order.id, Line.org_id == order.org_id, Fee.org_id == order.org_id,
+            Line.deleted_at.is_(None), Fee.deleted_at.is_(None)).order_by(Fee.id)
+        return (await session.execute(statement)).scalars().all()
 
     async def discounts(self, session, order):
         statement = (select(Discount, Quote.quote_no, Quote.revision).join(Quote, Quote.id == Discount.quotation_id)

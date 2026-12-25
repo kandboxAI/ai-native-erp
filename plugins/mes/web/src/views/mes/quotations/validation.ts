@@ -1,4 +1,4 @@
-import type { Quote } from "./api";
+import type { Quote, QuotationAdditionalItem } from "./api";
 import {
   applyCustomerPrices,
   engineeringPrice,
@@ -20,7 +20,7 @@ export function validateRequirements(quote: Quote, submitting = false) {
       throw Error(
         `${line.drawing_no || `第 ${index + 1} 项货品`}：请填写${missing.join("、")}`,
       );
-    if (submitting && !line.files.length)
+    if (submitting && !line.files.some(file => file.kind !== "other"))
       throw Error(`${line.drawing_no}：请上传图纸或模型`);
   });
 }
@@ -33,10 +33,46 @@ function validWeight(weight: number | null) {
   return weight != null && Number.isFinite(weight) && weight > 0;
 }
 
+export function requestedFeeGroups(lines: Quote["lines"]) {
+  const groups = new Map<string, QuotationAdditionalItem[]>();
+  for (const line of lines) {
+    if (!lineEditable(line)) continue;
+    for (const item of line.additional_items || []) {
+      if (!item.is_requested) continue;
+      const group = groups.get(item.item_code) || [];
+      group.push(item);
+      groups.set(item.item_code, group);
+    }
+  }
+  return Array.from(groups, ([code, items]) => ({
+    code,
+    name: items[0].item_name_snapshot || code,
+    items,
+    empty: items.filter(item => item.engineering_amount == null),
+  }));
+}
+
+export function engineeringFeeChanges(
+  groups: ReturnType<typeof requestedFeeGroups>,
+  amounts: Map<string, number | null>,
+  overwrite: boolean,
+) {
+  return groups.flatMap(group => {
+    const amount = amounts.get(group.code);
+    if (amount == null || !Number.isFinite(amount) || amount < 0 || amount > 100000000)
+      return [];
+    return (overwrite ? group.items : group.empty)
+      .filter(item => item.engineering_amount !== amount)
+      .map(item => ({ item, amount }));
+  });
+}
+
 export function lineReady(line: Quote["lines"][number]) {
   return (
     !!line.quoted_material.trim() &&
     validWeight(line.weight_kg) &&
+    (line.additional_items || []).every(i => !i.is_requested ||
+      (i.engineering_amount != null && Number.isFinite(i.engineering_amount) && i.engineering_amount >= 0)) &&
     line.unit_price != null &&
     Number.isFinite(line.unit_price) &&
     line.unit_price >= 0 &&
@@ -66,6 +102,11 @@ export function validateEngineering(quote: Quote) {
     );
     if (missing)
       throw Error(`${missing.drawing_no}：请填写大于 0 的单件净重（kg）`);
+    for (const line of quote.lines.filter(lineEditable)) {
+      const fee = line.additional_items?.find(item => item.is_requested && item.engineering_amount == null);
+      if (fee)
+        throw Error(`${line.drawing_no}：请填写${fee.item_name_snapshot || fee.item_code}的工程金额，不收费请填 0`);
+    }
     throw Error("请至少完成一项货品的材料、工程原价、单件净重和数量档后再提交初审");
   }
 }
@@ -95,6 +136,7 @@ export function validateApproval(quote: Quote) {
     const preview = applyCustomerPrices(
       {
         ...line,
+        additional_items: line.additional_items?.map(i => ({ ...i })),
         quantity_tiers: (line.quantity_tiers || []).map((tier) => ({ ...tier })),
       },
       { useFinal: false },
@@ -126,6 +168,7 @@ export function validateFinalApproval(quote: Quote) {
     const preview = applyCustomerPrices(
       {
         ...line,
+        additional_items: line.additional_items?.map(i => ({ ...i })),
         quantity_tiers: (line.quantity_tiers || []).map((tier) => ({ ...tier })),
       },
       { useFinal: true },

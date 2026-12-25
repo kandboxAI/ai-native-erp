@@ -19,7 +19,7 @@ import { actionMessage, message } from "@/utils/message";
 import { getHttpErrorMessage } from "@/utils/http";
 import { formatMesDate } from "../shared";
 import {
-  drawingKind,
+  drawingKind as originalKind,
   useProductionDrawingLimits,
   selectProductDrawings,
   uploadProductDrawings,
@@ -35,6 +35,9 @@ type Drawing = Omit<ProductDrawing, "kind"> & {
   url?: string;
 };
 type Kind = "pdf" | "model";
+const drawingKind = (name: string): Kind | undefined =>
+  /\.(docx|xlsx)$/i.test(name) ? "model" : originalKind(name);
+const replacingId = ref<string>();
 const kinds: Kind[] = ["pdf", "model"];
 const data = ref<MesDrawings>();
 const entries = ref<Drawing[]>([]);
@@ -192,7 +195,8 @@ async function openPreview(file: { id?: string; name?: string; file_name?: strin
     if (current === previewRequest) previewLoading.value = false;
   }
 }
-function pick(kind: Kind) {
+function pick(kind: Kind, id?: string) {
+  replacingId.value = id;
   if (!canEdit.value || saving.value) return;
   selectedKind.value = kind;
   fileInput.value?.click();
@@ -207,15 +211,17 @@ async function selectFiles(event: Event) {
     const selected = selectProductDrawings(
       files,
       kind,
-      entries.value.filter((row) => row.kind && row.kind !== kind).length,
+      0,
       limits.value,
     );
-    // Each upload replaces only its own slot. Do not implicitly retry another failed update.
+    const originals = (data.value?.items || []).map(row => ({
+      id: row.id, name: row.file_name, size: row.file_size, url: row.url, kind: drawingKind(row.file_name),
+    }));
+    const index = originals.findIndex(row => row.id === replacingId.value);
+    if (index < 0 && originals.length >= 20) throw Error("每项货品最多 20 份附件");
     cleanup();
-    entries.value = [
-      ...originalGroup(kind === "pdf" ? "model" : "pdf"),
-      ...selected,
-    ];
+    entries.value = index < 0 ? [...originals, ...selected]
+      : originals.map((row, i) => i === index ? selected[0] : row);
     changeNote.value = `上传更新${kind === "pdf" ? "二维图纸" : "模型或其他原件"}：${selected[0].name}`;
     saveFailed.value = false;
     await save();
@@ -235,10 +241,6 @@ function undo(kind: Kind) {
 }
 async function save() {
   if (saving.value || !canEdit.value || !data.value) return;
-  if (kinds.some((kind) => group(kind).length > 1)) {
-    actionMessage("请为当前货品选定一份 PDF 和一份其他原件。原有多余文件会保留到历史版本。", "warning");
-    return;
-  }
   if (!dirty.value) {
     message("文件和图纸版次没有变化，无需保存新版本", { type: "warning" });
     return;
@@ -368,7 +370,7 @@ onBeforeUnmount(() => {
               size="default"
               :disabled="saving || !limits"
               @click="pick(kind)"
-              >{{ group(kind).length ? "上传更新" : "上传文件" }}</el-button
+              >{{ group(kind).length ? "追加文件" : "上传文件" }}</el-button
             >
           </div>
           <p v-if="!group(kind).length" class="muted">尚未上传</p>
@@ -399,6 +401,8 @@ onBeforeUnmount(() => {
               rel="noopener noreferrer"
               >下载</a
             >
+            <el-button v-if="canEdit && file.id && !file.raw && originalKind(file.name)"
+              link type="primary" :disabled="saving || !limits" @click="pick(kind, file.id)">替换</el-button>
             <el-tag size="small" :type="file.raw ? 'warning' : 'info'">{{
               state(file)
             }}</el-tag>
@@ -422,7 +426,7 @@ onBeforeUnmount(() => {
       />
       <template v-if="canEdit">
         <p class="muted">
-          每类最多一份，{{ limitLabel }}。<el-button v-if="limitFailed" link type="primary" @click.stop="reloadLimits">重新加载</el-button>选中文件即上传并更新，另一类文件保持不变；PDF 在本页预览，模型下载后查看。
+          合计最多 20 份，{{ limitLabel }}。<el-button v-if="limitFailed" link type="primary" @click.stop="reloadLimits">重新加载</el-button>选中文件即上传，替换仅更新指定文件；PDF 在本页预览，模型下载后查看。
         </p>
         <div v-if="saveFailed && dirty" class="retry-bar">
           <el-button

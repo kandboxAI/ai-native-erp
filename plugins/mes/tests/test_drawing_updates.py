@@ -62,13 +62,13 @@ def test_upload_update_replaces_one_kind_and_preserves_the_other_and_history(mon
     assert result["version_no"] == 3 and result["revision_no"] == 2 and commits == [True]
 
 
-def test_update_rejects_two_current_pdf_files_without_committing(monkeypatch):
+def test_update_preserves_two_current_pdf_files(monkeypatch):
     user, order, current, uploaded, commits, rollbacks, revisions = fixture(monkeypatch, "pdf")
     body = WorkOrderDrawingUpdate(version_no=2, attachment_ids=[current[0].id, uploaded.id],
         change_note="上传更新图纸")
-    with pytest.raises(AppException, match="最多一份"):
-        asyncio.run(drawing_service.save(order.id, body, user))
-    assert commits == [] and revisions == [] and rollbacks == [True] and order.version_no == 2
+    asyncio.run(drawing_service.save(order.id, body, user))
+    assert commits and not rollbacks
+    assert revisions[0]["ids"] == [current[0].id, uploaded.id]
 
 
 @pytest.mark.parametrize("revision,count,expected,is_legacy", [(None, 0, 0, False), (None, 2, 0, True), (4, 2, 4, False)])

@@ -17,7 +17,8 @@ class StrictBody(BaseModel):
 
 class QuotationFileBody(StrictBody):
     attachment_id: UUID
-    kind: Literal["pdf", "model"]
+    kind: Literal["pdf", "model", "other"]
+    role_key: Literal["drawing", "model", "extra"] | None = None
 
 
 class QuotationLineBody(StrictBody):
@@ -31,15 +32,19 @@ class QuotationLineBody(StrictBody):
     heat_treatment: str = Field(default="", max_length=256)
     surface_treatment: str = Field(default="", max_length=500)
     note: str = Field(default="", max_length=1000)
-    files: list[QuotationFileBody] = Field(default_factory=list, max_length=2)
+    requested_item_codes: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(default=None, max_length=30)
+    files: list[QuotationFileBody] = Field(default_factory=list, max_length=20)
     quantity_tiers: list[Quantity] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode="after")
     def unique_files(self):
         if len(set([self.quantity, *self.quantity_tiers])) != len(self.quantity_tiers) + 1:
             raise ValueError("数量档不能重复，最多五档（含主数量）")
-        if len({row.kind for row in self.files}) != len(self.files):
-            raise ValueError("每项货品最多一份 PDF 和一份模型")
+        if len({row.attachment_id for row in self.files}) != len(self.files):
+            raise ValueError("同一附件不能重复添加")
+        roles = [f.role_key for f in self.files if f.role_key in {"drawing", "model"}]
+        if len(set(roles)) != len(roles):
+            raise ValueError("主图纸和主模型各限一份")
         return self
 
 
@@ -68,7 +73,45 @@ class EngineeringTier(StrictBody):
     calculation_note: str = Field(default="", max_length=1000)
 
 
+class EngineeringFee(StrictBody):
+    item_code: str = Field(min_length=1, max_length=64)
+    amount: Money | None = None
+
+
+Dimension = Annotated[Decimal, Field(gt=0, le=1000000, decimal_places=3, allow_inf_nan=False)]
+
+
+class ManualMaterial(StrictBody):
+    name: str = Field(min_length=1, max_length=120)
+    density: Decimal = Field(gt=0, le=100, decimal_places=6, allow_inf_nan=False)
+    price_per_kg: Decimal = Field(gt=0, le=100000000, decimal_places=2, allow_inf_nan=False)
+
+
+class ManualCost(StrictBody):
+    cny_price_per_kg: Decimal | None = Field(default=None, gt=0, le=100000000, decimal_places=6, allow_inf_nan=False)
+    shape: Literal["block", "round"]
+    length_mm: Dimension
+    width_mm: Dimension | None = None
+    height_mm: Dimension | None = None
+    diameter_mm: Dimension | None = None
+    density: Decimal = Field(gt=0, le=100, decimal_places=6, allow_inf_nan=False)
+    price_per_kg: Money
+    minutes: Decimal = Field(ge=0, le=1000000, decimal_places=3, allow_inf_nan=False)
+    hourly_rate: Money
+
+    @model_validator(mode="after")
+    def dimensions(self):
+        if self.shape == "block":
+            if not self.width_mm or not self.height_mm or self.diameter_mm is not None:
+                raise ValueError("方料请填写长、宽、高")
+        elif not self.diameter_mm or self.width_mm is not None or self.height_mm is not None:
+            raise ValueError("圆棒请填写直径和长度")
+        return self
+
+
 class EngineeringLine(StrictBody):
+    manual_cost: ManualCost | None = None
+    fees: list[EngineeringFee] | None = Field(default=None, max_length=30)
     id: UUID
     historical_route_line_id: UUID | None = None
     quoted_material: str = Field(default="", max_length=128)
@@ -79,6 +122,7 @@ class EngineeringLine(StrictBody):
 
 
 class EngineeringBody(StrictBody):
+    manual_exchange_rate: ExchangeRate | None = None
     version_no: int = Field(ge=1)
     lines: list[EngineeringLine] = Field(min_length=1, max_length=500)
 
@@ -100,6 +144,7 @@ class QuotationApprovalBody(QuotationCommand):
 
 
 class QuotationAdditionalItemBody(StrictBody):
+    is_fixed_price: bool = False
     line_id: UUID
     item_code: str = Field(min_length=1, max_length=64)
     amount: Money
@@ -111,7 +156,7 @@ class QuotationDiscountBody(StrictBody):
 
 
 class QuotationFinalReviewSubmission(QuotationCommand):
-    additional_items: list[QuotationAdditionalItemBody] = Field(default_factory=list, max_length=500)
+    additional_items: list[QuotationAdditionalItemBody] = Field(default_factory=list, max_length=15000)
     discount: QuotationDiscountBody | None = None
 
 

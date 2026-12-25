@@ -29,6 +29,7 @@ class DictionaryListQuery(PageParams):
 
 class DictionaryItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+    supports_import_aliases: bool = False
 
     id: UUID
     dict_code: str
@@ -53,6 +54,7 @@ class DictionaryEntryListQuery(PageParams):
 
 
 class DictionaryEntryRow(BaseModel):
+    import_aliases: list[str] | None = None
     id: UUID
     dict_id: UUID
     dict_code: str

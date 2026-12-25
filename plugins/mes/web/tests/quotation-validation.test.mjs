@@ -54,6 +54,33 @@ const quote = () => ({
   lines: [goods()],
 });
 
+test("批量填写按项目区分，默认不覆盖零金额、已填金额或非工程项目", () => {
+  const fee = (amount) => ({item_code:"tool", item_name_snapshot:"模具费", is_requested:true, engineering_amount:amount});
+  const blank = fee(null), zero = fee(0), custom = fee(80), reviewed = fee(null);
+  const other = {...fee(null),item_code:"sample"};
+  const groups = exports.requestedFeeGroups([
+    {...goods(), additional_items:[blank,other]},
+    {...goods(), status_code:"returned", additional_items:[zero]},
+    {...goods(), additional_items:[custom,{...fee(null),is_requested:false}]},
+    {...goods(), status_code:"review", additional_items:[reviewed]},
+  ]);
+  assert.equal(groups.length,2);
+  assert.equal(groups[0].items.length,3);
+  const amounts = new Map([["tool",50],["sample",null]]);
+  const changes = exports.engineeringFeeChanges(groups,amounts,false);
+  assert.equal(changes.length,1);
+  assert.equal(changes[0].item,blank);
+  assert.equal(blank.engineering_amount,null);
+  assert.equal(exports.engineeringFeeChanges(groups,amounts,true).length,3);
+  amounts.set("sample",0);
+  assert.equal(exports.engineeringFeeChanges(groups,amounts,false)[1].amount,0);
+  const line = {...goods(), additional_items:[blank]};
+  assert.throws(()=>validateEngineering({lines:[line]}), /P1.*模具费.*工程金额/);
+  validateEngineering({lines:[line,goods()]});
+  blank.engineering_amount = 0;
+  validateEngineering({lines:[line]});
+});
+
 test("basic requirements must be complete for both save and submission", () => {
   for (const submitting of [false, true]) {
     const body = quote();

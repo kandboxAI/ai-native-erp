@@ -2,10 +2,26 @@ import { http } from "@/utils/http";
 import { getToken } from "@/utils/auth";
 export type QuoteFile = {
   attachment_id: string;
-  kind: "pdf" | "model";
+  kind: "pdf" | "model" | "other";
+  role_key?: "drawing" | "model" | "extra";
   name: string;
   size: number;
 };
+export function primaryRole(file: QuoteFile): NonNullable<QuoteFile["role_key"]> {
+  if (file.kind === "other" || /\.(ai|psd)$/i.test(file.name)) return "extra";
+  return file.kind === "pdf" || /\.(png|jpe?g|dxf|dwg)$/i.test(file.name) ? "drawing" : "model";
+}
+
+export function assignRoles(files: QuoteFile[]) {
+  const result = files.map(file => ({ ...file }));
+  for (const role of ["drawing", "model"] as const) {
+    const group = result.filter(f => primaryRole(f) === role);
+    const main = group.find(f => f.role_key === role) || group.find(f => f.kind === "pdf") || group[0];
+    for (const file of group) file.role_key = file === main ? role : "extra";
+  }
+  for (const file of result) file.role_key ||= "extra";
+  return result;
+}
 export type CncRecord = {
   id: string;
   part_id: string;
@@ -26,8 +42,23 @@ export type ExchangeRateReference = {
   fetched_at: string;
   reference: string;
 };
+export type ManualCost = {
+  cny_price_per_kg?: number;
+  shape: "block" | "round";
+  length_mm: number;
+  width_mm?: number;
+  height_mm?: number;
+  diameter_mm?: number;
+  density: number;
+  price_per_kg: number;
+  minutes: number;
+  hourly_rate: number;
+};
 export type QuoteLine = {
+  manual_cost?: ManualCost | null;
   additional_item?: QuotationAdditionalItem;
+  additional_items?: QuotationAdditionalItem[];
+  requested_items?: QuotationAdditionalItem[];
   historical_route_line_id?: string;
   historical_route?: {
     quotation_line_id: string;
@@ -81,6 +112,9 @@ export type QuoteLine = {
   }[];
 };
 export type QuotationAdditionalItem = {
+  is_requested?: boolean;
+  is_fixed_price?: boolean;
+  engineering_amount?: number | null;
   line_id?: string;
   item_code: string;
   item_name_snapshot?: string;
@@ -95,6 +129,7 @@ export type QuotationAdjustments = {
   } | null;
 };
 export type AdditionalItemOption = {
+  import_aliases?: string[];
   item_code: string;
   item_name: string;
 };
@@ -108,6 +143,7 @@ export type QuoteLineProgress = {
   total: number;
 };
 export type Quote = {
+  manual_exchange_rate?: number | string | null;
   can_export?: boolean;
   can_manage?: boolean;
   can_price?: boolean;
@@ -212,6 +248,16 @@ export function normalize(quote: Quote): Quote {
     }),
     lines: quote.lines.map((line) => ({
       ...line,
+      files: assignRoles(line.files || []),
+      additional_items: [
+        ...(line.requested_items || []).map(item => ({
+          ...item,
+          amount: item.amount == null ? null : Number(item.amount),
+          engineering_amount: item.engineering_amount == null ? null : Number(item.engineering_amount),
+        })),
+        ...items.filter(i => i.line_id && i.line_id === line.id &&
+          !line.requested_items?.some(r => r.item_code === i.item_code)),
+      ],
       ...(adjustments && {
         additional_item: { item_code: "", amount: null, ...itemsByLine.get(line.id) },
       }),
@@ -262,10 +308,12 @@ export function requirements(quote: Quote) {
       heat_treatment: line.heat_treatment ?? "",
       surface_treatment: line.surface_treatment,
       note: line.note,
+      requested_item_codes: line.additional_items?.filter(i => i.is_requested).map(i => i.item_code),
       quantity_tiers: (line.quantity_tiers || []).map((tier) => tier.quantity),
       files: line.files.map((file) => ({
         attachment_id: file.attachment_id,
         kind: file.kind,
+        role_key: file.role_key,
       })),
     })),
   };
@@ -275,8 +323,12 @@ export function engineering(quote: Quote) {
     version_no: quote.version_no,
     lines: quote.lines.map((line) => ({
       id: line.id,
+      fees: line.additional_items?.filter(i => i.is_requested).map(i => ({
+        item_code: i.item_code, amount: i.engineering_amount ?? null,
+      })),
       ...(line.historical_route_line_id ? { historical_route_line_id: line.historical_route_line_id } : {}),
       quoted_material: line.quoted_material,
+      manual_cost: line.manual_cost ?? null,
       weight_kg: line.weight_kg,
       unit_price: line.unit_price,
       engineering_note: line.engineering_note || "",

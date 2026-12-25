@@ -31,6 +31,7 @@ export type OrderSource = {
   revision: number;
   quotation_line_count: number;
   quotation_discount_amount: string;
+  additional_items: { item_code: string; item_name_snapshot: string; amount: string }[];
   additional_item: {
     item_code: string;
     item_name_snapshot: string;
@@ -58,6 +59,7 @@ export type OrderLine = {
   id: string;
   quotation_line_id: string;
   quotation_tier_id?: string;
+  additional_items: { item_code: string; item_name_snapshot: string; amount: string }[];
   additional_item_code_snapshot: string | null;
   additional_item_name_snapshot: string | null;
   additional_item_amount_snapshot: string | null;

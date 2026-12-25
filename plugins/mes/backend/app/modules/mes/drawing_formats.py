@@ -29,6 +29,23 @@ MODEL_EXTENSIONS = frozenset(
 ) | {"x t", "x b"}
 
 
+REFERENCE_TYPES = {
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+
+def quotation_kind(name):
+    return "other" if Path(name).suffix.lower() in REFERENCE_TYPES else drawing_kind(name)
+
+
+def quotation_role(name):
+    ext = Path(name).suffix.lower()
+    if ext in REFERENCE_TYPES or ext in {".ai", ".psd"}:
+        return "extra"
+    return "drawing" if ext in {".pdf", ".jpg", ".jpeg", ".png", ".dwg", ".dxf"} else "model"
+
+
 def drawing_kind(name: str) -> str | None:
     ext = Path(name).suffix.lower().lstrip(".")
     return "pdf" if ext == "pdf" else "model" if ext in MODEL_EXTENSIONS else None
@@ -49,18 +66,33 @@ def analysis_kind(name: str) -> str:
 
 
 def content_type(name: str) -> str:
+    if quotation_kind(name) == "other":
+        return REFERENCE_TYPES[Path(name).suffix.lower()]
     return {"pdf": "application/pdf", "step": "application/step"}.get(
         analysis_kind(name), "application/octet-stream"
     )
 
 
 def validate_content(name: str, content: bytes) -> None:
-    kind = analysis_kind(name)
+    kind = "other" if quotation_kind(name) == "other" else analysis_kind(name)
     limit = upload_limit(name)
     if not content:
         raise AppException("上传文件为空", 422)
     if len(content) > limit:
         raise AppException(f"单份文件不得超过 {limit // 1024**2} MB", 422)
+    if kind == "other":
+        from io import BytesIO
+        from zipfile import ZipFile, BadZipFile
+        required = "word/document.xml" if name.lower().endswith(".docx") else "xl/workbook.xml"
+        try:
+            with ZipFile(BytesIO(content)) as archive:
+                names = archive.namelist()
+                if required not in names or "[Content_Types].xml" not in names or any(
+                    path.lower().endswith("vbaproject.bin") for path in names
+                ):
+                    raise AppException("请上传有效的无宏 Word 或 Excel 参考文件", 422)
+        except BadZipFile as exc:
+            raise AppException("参考文件格式不正确", 422) from exc
     if (
         (kind == "pdf" and not content.startswith(b"%PDF-"))
         or (kind == "step" and b"ISO-10303-21" not in content[:256])

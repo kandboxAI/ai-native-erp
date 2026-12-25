@@ -144,6 +144,20 @@ class FileService:
     async def delete_storage_object(self, row: FileAttachment) -> None:
         await get_storage(row.storage_backend).delete(row.storage_key)
 
+    async def transfer_bound_reference(self, session, file_id, *, user, org_id, scene_code,
+                                       business_type_code, source_id, target_id):
+        """业务层已锁定并校验同一单据的两项明细，在原事务中转移附件归属。"""
+        row = await repository.upload_for_ingest(session, file_id)
+        if (row is None or row.status_code != STATUS_BOUND or row.org_id != org_id
+                or row.scene_code != scene_code or row.business_type_code != business_type_code
+                or not await self.can_read(session, row, user)):
+            raise AppException("无法转移该附件，请刷新后核对文件权限", status_code=409)
+        # 修订版可引用历史版本的原件，历史绑定须保留。
+        if row.business_id == source_id:
+            row.business_id = target_id
+            row.updated_by = user.user_id
+            row.updated_at = local_now()
+
     async def remove_bound_reference(self, session, file_id, *, org_id, scene_code, business_type_code, business_id):
         """先在业务事务中移除旧附件记录，调用方提交后再清理存储对象。"""
         row = await repository.upload_for_ingest(session, file_id)

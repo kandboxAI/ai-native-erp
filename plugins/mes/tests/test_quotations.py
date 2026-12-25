@@ -36,6 +36,7 @@ def run(value):
 
 @pytest.fixture
 def store(monkeypatch):
+    from app.modules.mes.cnc.models import CncRuleEntry, CncRuleSet
     perms = [f"mes:quotation:{key}" for key in ("list", "manage", "price", "approve", "export")]
     user = NS(user_id=uuid4(), auth_user_id=uuid4(), org_id=uuid4(), org_ids=[], department_id=None, enabled_plugin_keys=["mes"],
         org_access_mode_code="selected", permissions=perms, permission_scopes={key: "organization" for key in perms})
@@ -49,7 +50,8 @@ def store(monkeypatch):
         connection.execute("PRAGMA foreign_keys=ON")
     metadata = MetaData()
     models = (MesCustomer, MesCustomerAssignment, MesQuotation, MesQuotationLine, MesQuotationFile, MesQuotationCnc,
-              MesQuotationEvent, MesQuotationPriceTier, MesQuotationAdditionalItem, SysDict, SysDictItem)
+              MesQuotationEvent, MesQuotationPriceTier, MesQuotationAdditionalItem, SysDict, SysDictItem,
+              CncRuleSet, CncRuleEntry)
     names = {model.__tablename__ for model in models}
     external = {fk.target_fullname.rsplit(".", 1)[0] for model in models for fk in model.__table__.foreign_keys} - names
     for name in external:
@@ -97,6 +99,7 @@ def store(monkeypatch):
         customer_id, outside_id = customer.id, outside.id
     class Adapter:
         def __init__(self, session): self.session = session
+        async def get(self, model, identifier): return self.session.get(model, identifier)
         async def execute(self, statement): return self.session.execute(statement)
         async def exec(self, statement): return self.session.execute(statement)
         async def flush(self): self.session.flush()
@@ -461,7 +464,7 @@ def test_only_sales_submitter_can_save_adjustments_before_final_review(store):
     quote = run(service.approve(quote["id"], approval(quote), store.reviewer))
     detail = run(service.detail(quote["id"], store.user))
     assert detail["can_submit_final_review"]
-    assert detail["additional_item_options"][0]["item_name"] == "运费"
+    assert "运费" in {o["item_name"] for o in detail["additional_item_options"]}
     assert not quote["can_submit_final_review"] and "additional_item_options" not in quote
     with pytest.raises(AppException, match="原业务发起人"):
         submit_final_review(quote, store.reviewer, **values)
@@ -497,16 +500,16 @@ def test_only_sales_submitter_can_save_adjustments_before_final_review(store):
     book = load_workbook(BytesIO(workbook(completed)))
     assert book.sheetnames == ["Quotation"]
     sheet = book.active
-    assert [cell.value for cell in sheet[12]][1:8] == [
-        "Part Number", "Description", "Requested Material ", "Quoted Material", "Qty", "Unit Price", "Ext. Price",
+    assert [cell.value for cell in sheet[12]][1:9] == [
+        "Part Number", "Description", "Requested Material ", "Quoted Material", "Freight", "Qty 1", "Unit Price", "Amount (Qty 1)",
     ]
-    assert (sheet["B15"].value, sheet["F15"].value, sheet["G15"].value, sheet["H15"].value) == (
-        "Discount for first order", -1.5, 2.33, "=ROUND(-F15*G15,2)",
+    assert (sheet["B15"].value, sheet["G15"].value, sheet["H15"].value, sheet["I15"].value) == (
+        "Discount for first order", -1.5, 2.33, "=ROUND(-G15*H15,2)",
     )
-    assert (sheet["B16"].value, sheet["H16"].value) == ("DAP Freight by DHL", 36.5)
-    assert sheet["A17"].value == "Total Amount (EUROPEAN DOLLAR)"
-    assert sheet["H17"].value.endswith('ROUND(SUMIF(A13:A14,">0",H13:H14)+SUM(H16:H16)-H15,2))')
-    assert sheet.print_area == "'Quotation'!$A$1:$I$58"
+    assert sheet["F13"].value + sheet["F14"].value == 36.5
+    assert sheet["A16"].value == "Total Amount (EUROPEAN DOLLAR)"
+    assert sheet["I16"].value.endswith('ROUND(SUMIF(A13:A14,">0",I13:I14)-I15,2))')
+    assert sheet.print_area == "'Quotation'!$A$1:$J$57"
 
 
 def test_adjustments_are_hidden_on_return_to_initial_review_and_can_be_cleared(store):
@@ -802,6 +805,94 @@ def test_self_scope_cannot_use_global_list_to_gain_action_access(store):
         run(service.save(quote["id"], store.body.model_copy(update={"version_no": quote["version_no"]}), user))
 
 
+def test_import_aliases_defaults_override_conflict_and_clear(store):
+    from app.modules.dictionary_item.repository import normalize_dictionary_item_payload
+    from app.modules.dictionary.repository import repository as dictionary_repo
+
+    async def check():
+        async with store.sessions() as session:
+            dictionary = (await session.execute(select(SysDict))).scalar_one()
+            assert dictionary_repo._parse_entity(dictionary).supports_import_aliases
+            item = (await session.execute(select(SysDictItem).where(SysDictItem.item_code == "tooling"))).scalar_one()
+            item.flex_form = {"other": "kept"}
+            async def options():
+                return next(o for o in await service.fee_options(session) if o["item_code"] == "tooling")
+            assert "模具价格" in (await options())["import_aliases"]
+            with pytest.raises(AppException, match="检测费"):
+                await normalize_dictionary_item_payload(session, {"import_aliases": ["检测费"]}, store.user, item)
+            for values, expected in [(["开模费用", "Tool Fee", "tool fee"], ["开模费用", "Tool Fee"]), ([], [])]:
+                payload = await normalize_dictionary_item_payload(session, {"import_aliases": values}, store.user, item)
+                item.flex_form = payload["flex_form"]
+                await session.flush()
+                assert item.flex_form["other"] == "kept"
+                assert (await options())["import_aliases"] == expected
+    run(check())
+
+
+def test_manual_material_library(store, monkeypatch):
+    from app.modules.mes.quotation_schemas import ManualMaterial
+    async def reference(base, currency):
+        assert (base, currency) == ("EUR", "CNY")
+        return dict(rate="8", rate_date="2026-12-23")
+    monkeypatch.setattr(module.exchange_rates, "get", reference)
+    async def catalogue(*args, **kwargs):
+        return []
+    monkeypatch.setattr("app.modules.mes.process_matching.matching_catalog", catalogue)
+    identifier = submit(store)["id"]
+    assert run(service.manual_materials(identifier, store.user)) == []
+    item = ManualMaterial(name="AL6061", density="2.7", price_per_kg="20.50")
+    created = run(service.manual_materials(identifier, store.user, item))
+    assert created["price_per_kg"] == Decimal("20.50")
+    assert created["converted_price"] == Decimal("2.56")
+    assert run(service.exchange_rate(identifier, "CNY", store.user))["rate"] == "8"
+    raw = run(service.manual_materials(identifier, store.user, convert=False))
+    assert raw[0]["price_per_kg"] == Decimal("20.50")
+    assert raw[0].get("converted_price") is None
+    assert run(service.manual_materials(identifier, store.reviewer)) == [created]
+    with pytest.raises(AppException):
+        run(service.manual_materials(identifier, store.user, item.model_copy(update={"name": "al6061"})))
+    with pytest.raises(AppException):
+        run(service.manual_materials(identifier, store.final, item))
+
+
+def test_manual_cost_reopen_and_tier_prices(store):
+    store.body.lines[0].quantity_tiers = [Decimal(20), Decimal(50)]
+    quote = submit(store)
+    line = quote["lines"][0]
+    tiers = [dict(id=t["id"], unit_price=None if i == 0 else "9.99")
+             for i, t in enumerate(line["quantity_tiers"])]
+    inputs = dict(shape="block", length_mm=100, width_mm=50, height_mm=10,
+                  density="2.8", price_per_kg=20, minutes=6, hourly_rate=100)
+    inputs["cny_price_per_kg"] = "143"
+    payload = dict(id=line["id"], quoted_material="AL6082", manual_cost=inputs, quantity_tiers=tiers)
+    run(service.engineering(quote["id"], EngineeringBody(
+        version_no=quote["version_no"], manual_exchange_rate="7.15", lines=[payload]), store.user))
+    reopened = run(service.detail(quote["id"], store.user))
+    assert Decimal(reopened["manual_exchange_rate"]) == Decimal("7.15")
+    assert Decimal(reopened["lines"][0]["manual_cost"]["cny_price_per_kg"]) == 143
+    saved = reopened["lines"][0]
+    assert saved["manual_cost"]["minutes"] == "6"
+    assert [Decimal(t["unit_price"]) for t in saved["quantity_tiers"]] == [Decimal("12.80"), Decimal("9.99")]
+    payload.update(manual_cost=None, unit_price="15.00")
+    direct = run(service.engineering(quote["id"], EngineeringBody(
+        version_no=reopened["version_no"], lines=[payload]), store.user))["lines"][0]
+    assert not direct["manual_cost"] and Decimal(direct["unit_price"]) == 15
+    assert Decimal(run(service.detail(quote["id"], store.user))["manual_exchange_rate"]) == Decimal("7.15")
+
+
+def test_manual_cost_round_stock_and_validation():
+    from app.modules.mes.quotation_schemas import ManualCost
+    inputs = dict(shape="round", diameter_mm=20, length_mm=100, density=7.85,
+                  price_per_kg=10, minutes="1.5", hourly_rate="20.20")
+    assert module.calculate_manual_cost(ManualCost(**inputs)) == {
+        "blank_kg": "0.246615", "material": "2.47", "processing": "0.51", "unit_price": "2.98",
+    }
+    for invalid in (dict(diameter_mm=0), dict(shape="block"), dict(minutes=-1),
+                    dict(density=0), dict(width_mm=10), dict(price_per_kg="1.001")):
+        with pytest.raises(ValidationError):
+            ManualCost(**{**inputs, **invalid})
+
+
 def test_missing_files_and_incomplete_prices_cannot_advance(store):
     quote = create(store)
     with pytest.raises(AppException, match="图纸"):
@@ -960,7 +1051,7 @@ def test_engineering_requires_positive_net_weight_before_review(store, weight):
 def test_partial_engineering_submit_lets_review_start_while_remaining_lines_continue(store, monkeypatch):
     body = store.body.model_copy(update={"lines": [
         store.body.lines[0],
-        store.body.lines[0].model_copy(update={"drawing_no": "P2", "description": "垫片"}),
+        store.body.lines[0].model_copy(update={"drawing_no": "P2", "description": "垫片", "requested_item_codes": ["tooling"]}),
     ]})
     quote = run(service.save(None, body, store.user))
     with Session(store.engine) as session:
@@ -987,7 +1078,7 @@ def test_partial_engineering_submit_lets_review_start_while_remaining_lines_cont
     assert approved["lines"][0]["status_code"] == "final_review"
     continued = run(service.engineering(approved["id"], EngineeringBody(version_no=approved["version_no"], lines=[
         dict(id=first["id"], quoted_material="AL6082", weight_kg="0.5", unit_price="12.80"),
-        dict(id=second["id"], quoted_material="AL6082", weight_kg="0.2", unit_price="8.50"),
+        dict(id=second["id"], quoted_material="AL6082", weight_kg="0.2", unit_price="8.50", fees=[dict(item_code="tooling", amount="100")]),
     ]), store.user, submit=True))
     assert continued["lines"][1]["status_code"] == "review"
     assert continued["line_progress"]["review"] == 1 and continued["line_progress"]["final_review"] == 1
@@ -1001,8 +1092,11 @@ def test_partial_engineering_submit_lets_review_start_while_remaining_lines_cont
     partial = final_approval(continued, store.final)
     assert partial["status_code"] != "quoted" and not calls
     adjusted = run(service.approve(partial["id"], QuotationApprovalBody(version_no=partial["version_no"], lines=[
-        dict(id=second["id"], lead_days=10)]), store.reviewer))
-    completed = final_approval(submit_final_review(adjusted, store.user), store.final)
+        dict(id=second["id"], lead_days=10, first_review_rate="1.2")], price_adjustment_reason="按系数报价"), store.reviewer))
+    assert Decimal(adjusted["lines"][1]["requested_items"][0]["amount"]) == 120
+    completed = final_approval(submit_final_review(adjusted, store.user, additional_items=[
+        dict(line_id=second["id"], item_code="tooling", amount="110", is_fixed_price=True)]), store.final)
+    assert Decimal(completed["lines"][1]["requested_items"][0]["amount"]) == 110
     assert completed["status_code"] == "quoted"
     assert [item["scene"] for item in calls] == ["sales_adjustment", "final_review", "quoted"]
     assert calls[-1]["owner_user_id"] == store.user.user_id
@@ -1080,19 +1174,16 @@ def test_export_quantity_tiers_and_legacy_freight(store):
         dict(item_code="packing", item_name_snapshot="Packing", amount="3.00"),
     ], discount=None)
     sheet = load_workbook(BytesIO(workbook(quote))).active
-    assert [cell.value for cell in sheet[13]][:8] == [
-        1, "001-01", "Shaft", "C40", "45#", 1.5, 2.33, '=IF(COUNT(F13:G13)=2,ROUND(F13*G13,2),"")',
+    assert [cell.value for cell in sheet[13]][:10] == [
+        1, "001-01", "Shaft", "C40", "45#", 8, 1.5, 2.33, 10, 2,
     ]
-    assert sheet["A14"].value is None and sheet["I14"].value.startswith("Alternative quantity")
-    assert sheet["F19"].value == 60 and sheet["F19"].style_id == sheet["F18"].style_id
-    assert (sheet["B20"].value, sheet["H20"].value) == ("DAP Freight by DHL", 20)
-    assert (sheet["B21"].value, sheet["H21"].value) == ("Packing", 3)
-    assert sheet["A22"].value == "Total Amount (USD)"
-    assert sheet["H22"].value.endswith('ROUND(SUMIF(A13:A19,">0",H13:H19)+SUM(H20:H21),2))')
-    assert "€" not in sheet["H22"].number_format
-    assert {"B21:G21", "A22:G22", "E43:I43"} <= {str(merge) for merge in sheet.merged_cells.ranges}
-    assert sorted(image.anchor._from.row + 1 for image in sheet._images) == [1, 41]
-    assert sheet.print_area == "'Quotation'!$A$1:$I$63"
+    assert sheet["F12"].value == "Freight" and sheet["I12"].value == "Qty 2"
+    assert sheet["S13"].value == 60 and "+SUM(F13:F13)" in sheet["U13"].value
+    assert (sheet["B14"].value, sheet["U14"].value) == ("DAP Freight by DHL", 12)
+    assert (sheet["B15"].value, sheet["U15"].value) == ("Packing", 3)
+    assert sheet["A16"].value == "Total Amount (USD)"
+    assert sheet["U16"].value.endswith('ROUND(SUMIF(A13:A13,">0",U13:U13)+SUM(U14:U15),2))')
+    assert sheet.print_area == "'Quotation'!$A$1:$V$57"
 
 
 def test_export_contact_prefill_and_downloads(store, monkeypatch):
@@ -1685,9 +1776,11 @@ def test_exchange_rate_scopes_quotation_before_requesting_public_data(store, mon
             run(service.exchange_rate(quote["id"], "CNY", restricted))
         assert error.value.status_code == 404
     user.permissions = [key for key in user.permissions if key != "mes:quote:list"]
+    assert run(service.exchange_rate(quote["id"], "CNY", user))["rate"] == "8"
+    assert calls == [(quote["currency"], "CNY")] * 2
     with pytest.raises(AppException) as error:
-        run(service.exchange_rate(quote["id"], "CNY", user))
-    assert error.value.status_code == 403 and len(calls) == 1
+        run(service.exchange_rate(quote["id"], "USD", user))
+    assert error.value.status_code == 403 and len(calls) == 2
 
 
 def test_exchange_rate_route_has_typed_currency_and_actual_permission_dependency(store, monkeypatch):
@@ -1776,3 +1869,78 @@ def test_notice_detail_actions_respect_each_permission_scope(store):
     detail = run(service.detail(quote["id"], restricted))
     assert not detail["can_export"] and not detail["can_manage"] and not detail["can_price"]
     assert not run(service.detail(quote["id"], store.final))["can_export"]
+
+
+def test_merge_saved_lines_preserves_drawing_and_requested_items(store, monkeypatch):
+    store.body.lines.append(store.body.lines[0].model_copy(update={
+        "drawing_no": "同上1", "quantity": Decimal(250), "requested_item_codes": ["tooling"]}))
+    quote = create(store)
+    first, second = quote["lines"]
+    with Session(store.engine) as session:
+        session.add(MesQuotationFile(org_id=store.user.org_id, line_id=UUID(second["id"]),
+            attachment_id=store.attachment_id, kind="pdf", created_by=store.user.user_id))
+        session.commit()
+    transfers = []
+    async def transfer(session, file_id, **kwargs):
+        transfers.append((file_id, kwargs["source_id"], kwargs["target_id"]))
+    monkeypatch.setattr(module.files, "transfer_bound_reference", transfer)
+    store.body.lines = [store.body.lines[0].model_copy(update={
+        "id": UUID(first["id"]), "quantity_tiers": [Decimal(250)],
+        "files": [module_file(store.attachment_id)], "requested_item_codes": ["tooling"]})]
+    store.body.version_no = quote["version_no"]
+    saved = run(service.save(quote["id"], store.body, store.user))
+    assert transfers == [(store.attachment_id, UUID(second["id"]), UUID(first["id"]))]
+    assert len(saved["lines"]) == 1
+    assert len(saved["lines"][0]["requested_items"]) == 1
+    assert Decimal(saved["lines"][0]["quantity_tiers"][0]["quantity"]) == 250
+    assert saved["lines"][0]["files"][0]["attachment_id"] == str(store.attachment_id)
+
+
+def test_multiple_files_saved_and_scoped_archive(store, monkeypatch):
+    from zipfile import ZipFile
+    from app.modules.mes import quotation_api as api
+    from app.modules.mes.quotation_schemas import QuotationFileBody
+    from app.modules.mes.drawing_formats import content_type, quotation_kind
+    originals = {
+        store.attachment_id: ("P.pdf", b"%PDF-one", "drawing"),
+        uuid4(): ("P.pdf", b"%PDF-two", "extra"),
+        uuid4(): ("P.png", b"reference", "extra"),
+        uuid4(): ("P.stp", b"ISO-10303-21;", "model"),
+    }
+    with Session(store.engine) as session:
+        stub = Table("file_attachment", MetaData(), Column("id", Uuid, primary_key=True))
+        for identifier in list(originals)[1:]:
+            session.execute(stub.insert().values(id=identifier))
+        session.commit()
+
+    async def read(session, identifier, **kwargs):
+        name, raw, _ = originals[identifier]
+        return NS(original_file_name=name, content_type=content_type(name)), raw
+
+    async def info(identifier, user):
+        name, raw, _ = originals[identifier]
+        return dict(name=name, file_size=len(raw))
+
+    pending_uploads(store, monkeypatch)
+    monkeypatch.setattr(module.files, "read_pending_for_ingest", read)
+    monkeypatch.setattr(module.files, "read_content", read)
+    monkeypatch.setattr(module.files, "download_url", info)
+    monkeypatch.setattr(api, "get_session_context", store.sessions)
+    line = store.body.lines[0]
+    line.files = [QuotationFileBody(attachment_id=k, kind=quotation_kind(name), role_key=role)
+                  for k, (name, _, role) in originals.items()]
+    result = create(store)
+    saved = run(service.detail(result["id"], store.user))["lines"][0]
+    assert {f["attachment_id"]: f["role_key"] for f in saved["files"]} == {
+        str(k): role for k, (_, _, role) in originals.items()}
+    response = run(api.line_archive(UUID(result["id"]), UUID(saved["id"]), store.user))
+    with ZipFile(BytesIO(response.body)) as archive:
+        assert len(set(archive.namelist())) == 4
+        assert {archive.read(n) for n in archive.namelist()} == {raw for _, raw, _ in originals.values()}
+    with pytest.raises(AppException):
+        run(api.line_archive(UUID(result["id"]), uuid4(), store.user))
+    line.id = UUID(saved["id"])
+    store.body.version_no = result["version_no"]
+    line.files[0].role_key, line.files[1].role_key = "extra", "drawing"
+    changed = run(service.save(result["id"], store.body, store.user))["lines"][0]
+    assert next(f["attachment_id"] for f in changed["files"] if f["role_key"] == "drawing") == str(line.files[1].attachment_id)

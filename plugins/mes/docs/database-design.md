@@ -30,15 +30,17 @@ python scripts/erp.py dev sync --plugin mes --schema t_actual
 
 ## 询价报价
 
+`mes_quotation.manual_exchange_rate` 为可空 numeric(18,8)，记录本版询价人工核价共用的人民币兑价（1 单位询价币种对应的人民币金额）。旧记录保持空值，切换币种时清空。人工核价明细的 `manual_cost.cny_price_per_kg` 可选，保存选材时人民币公斤价，供重新换算使用。升级仅需为询价表增加上述汇率列。
+
 销售询价状态字典 `mes_quotation_status` 增加 `final_review`（待复审）和 `voided`（已作废）。`review` 为待初审，`quoted` 为审核完成。初审后复审通过、退回初审和作废分别记录为 `mes_quotation_event.action_key` 的 `final_approve`、`final_reject`、`void`，沿用事件的操作人、时间、版本和备注字段。
 
 初审通过后进入新增的 `sales_adjustment`（待业务补充报价）。`mes_quotation.submitted_by` 保存提交工程需求的业务发起人，`initial_approved_by` 保存本轮初审通过人。旧版进行中的询价在初审通过或复审退回业务时可从最近一次提交事件恢复业务发起人。业务补充提交复审记录为 `submit_final_review`，与附加费用、折扣及状态在同一事务保存。
 
 复审可通过 `final_return_to_sales` 退回待业务补充报价，理由保存在 `return_reason` 和操作记录中。原有初审结果和上次录入的附加费用、折扣保留，业务发起人修改后直接提交复审。
 
-询价增加项目存于 `mes_quotation_additional_item`，新的项目通过 `line_id` 关联所属修订中的有效货品，每个货品最多一条有效项目。不同货品可以选择相同项目类型。项目取自可扩展的同名字典，默认内置「运费」，项目名称保存提交复审时的快照。项目金额按货品行记录，币种同报价。历史整单项目的 `line_id` 为空，保留原金额，无需分摊。`mes_quotation` 的可空字段 `discount_quantity` 和 `discount_unit_price` 保存整单折扣数量和单价，折扣总额用两者相乘后按报价币种保留两位小数。升级后同步两个字典及已有 Harness 目录，开发环境按下列命令同步。
+询价增加项目存于 `mes_quotation_additional_item`，每个有效货品按项目编码唯一。`is_requested` 标识工程询价项目，`engineering_amount` 保存工程原价，`amount` 保存对客金额，未报价时可为空。`is_fixed_price` 标识固定金额。订单选择多项时逐条保存到 `mes_sales_order_line_fee`，单项沿用订单行原快照字段。历史整单项目的 `line_id` 为空，保留原金额，无需分摊。`mes_quotation` 的可空字段 `discount_quantity` 和 `discount_unit_price` 保存整单折扣数量和单价，折扣总额用两者相乘后按报价币种保留两位小数。升级后同步两个字典及已有 Harness 目录，开发环境按下列命令同步。
 
-已升级到按货品填写项目的租户，若提交复审提示 `uk_mes_quotation_additional_item_quotation_id_item_code` 重复，需补做索引迁移。旧索引仅按 `deleted_at IS NULL` 过滤。模型为历史整单项目使用 `uk_mes_quotation_additional_item_quotation_id_item_code_legacy`，让 Alembic 生成旧索引的删除和新索引的创建。新索引同时要求 `line_id IS NULL`，货品行仍由 `uk_mes_quotation_additional_item_line_id` 保证唯一。审核并应用迁移后可在原询价上重试提交，无需重录历史项目。
+已升级到按货品填写项目的租户，若提交复审提示 `uk_mes_quotation_additional_item_quotation_id_item_code` 重复，需补做索引迁移。旧索引仅按 `deleted_at IS NULL` 过滤。模型为历史整单项目使用 `uk_mes_quotation_additional_item_quotation_id_item_code_legacy`，让 Alembic 生成旧索引的删除和新索引的创建。新索引同时要求 `line_id IS NULL`，货品行改由 `uk_mes_quotation_additional_item_line_id_item_code` 保证同类费用唯一。审核并应用迁移后可在原询价上重试提交，无需重录历史项目。
 
 询价货品增加 `mes_quotation_line.status_code`（字典 `mes_quotation_line_status`：`pending` 待报价、`review` 待初审、`sales_adjustment` 待业务补充报价、`final_review` 待复审、`quoted` 已通过、`returned` 已退回）。工程可分批提交已完成货品；整单 `quoted` 仍表示全部货品复审通过。已有库生成迁移后，须先把存量货品回填为 `pending`，再按整单 `review` / `sales_adjustment` / `final_review` / `quoted` 覆盖对应进度，然后才能把该列改为非空。租户配置同步继续补齐字典，并在仍全部为 `pending` 的在途单据上重做同样映射。
 
@@ -221,3 +223,6 @@ MES 与库存组合部署时，仓库管理按已有授权展示安全库存设�
 
 ### 生产人员的登录账号
 `mes_production_person.has_login_override` 默认为 false，沿用 `md_person.user_id`。显式关联或解绑后该字段为 true，以 `login_user_id` 为准，空值表示解绑。字段指向租户 `sys_user.id`，有效记录按组织和显式账号建立部分唯一索引。组织锁内同时检查继承关联，扫码、派工和排程使用同一有效账号。迁移时保留旧档案和历史报工，不需要批量回填。账号搜索仅限资源维护权限，返回脱敏标识，不发布为 AI 检索接口。
+
+
+询价附件表 mes_quotation_file 按货品和附件 ID 唯一，替换原来按货品和文件类型的唯一索引。role_key 可取 drawing（主图纸）、model（主模型）、extra（补充或参考资料），有效主文件按货品和用途唯一。历史记录的空值兼容旧核价来源，编辑时按文件名识别并保存。kind 兼容原 pdf、model 分类，新增 other 表示 Office 参考资料。历史订单和附件原件无需重写。已保存多份同类原件后不能直接回退到旧索引。

@@ -326,7 +326,10 @@ class QuotationRepository:
         statement = (select(AdditionalItem).join(Line, Line.id == AdditionalItem.line_id)
             .where(Line.id.in_(line_ids), Line.deleted_at.is_(None), AdditionalItem.deleted_at.is_(None),
                 AdditionalItem.quotation_id == Line.quotation_id, AdditionalItem.org_id == Line.org_id))
-        return {item.line_id: item for item in (await session.execute(statement)).scalars()}
+        grouped = {}
+        for item in (await session.execute(statement.order_by(AdditionalItem.id))).scalars():
+            grouped.setdefault(item.line_id, []).append(item)
+        return grouped
 
     async def additional_items(self, session, quote):
         statement = select(AdditionalItem).where(
@@ -336,23 +339,32 @@ class QuotationRepository:
         ).order_by(AdditionalItem.id)
         return (await session.execute(statement)).scalars().all()
 
-    async def replace_additional_items(self, session, quote, items, names, user):
-        current = {row.line_id: row for row in await self.additional_items(session, quote) if row.line_id is not None}
+    async def replace_additional_items(self, session, quote, items, names, user, eligible):
+        current = {(row.line_id, row.item_code): row for row in await self.additional_items(session, quote) if row.line_id in eligible}
         now = utc_now()
         for item in items:
-            row = current.pop(item.line_id, None)
+            row = current.pop((item.line_id, item.item_code), None)
             if row is None:
                 row = AdditionalItem(quotation_id=quote.id, org_id=quote.org_id, line_id=item.line_id,
                     created_by=user.user_id)
                 session.add(row)
             row.item_code, row.item_name_snapshot, row.amount = item.item_code, names[item.item_code], item.amount
+            row.is_fixed_price = not row.is_requested or item.is_fixed_price
             row.updated_at, row.updated_by = now, user.user_id
         for row in current.values():
             row.deleted_at, row.deleted_by = now, user.user_id
             row.updated_at, row.updated_by = now, user.user_id
 
+    async def line_files(self, session, quote, line_id):
+        line = (await session.execute(select(Line).where(
+            Line.id == line_id, Line.quotation_id == quote.id, Line.org_id == quote.org_id,
+            Line.deleted_at.is_(None)))).scalar_one_or_none()
+        if not line:
+            raise AppException("询价货品不存在或无权查看", 404)
+        return await self.files(session, line.id)
+
     async def files(self, session, line_id):
-        return (await session.execute(select(File).where(File.line_id == line_id, File.deleted_at.is_(None)))).scalars().all()
+        return (await session.execute(select(File).where(File.line_id == line_id, File.deleted_at.is_(None)).order_by(File.role_key == "extra", File.id))).scalars().all()
 
     async def file_access(self, session, user, line_id):
         return (await session.execute(select(Line.id).join(Quote, Line.quotation_id == Quote.id).where(
@@ -362,7 +374,7 @@ class QuotationRepository:
     async def replace_files(self, session, line, values, user):
         await session.execute(delete(File).where(File.line_id == line.id))
         for value in values:
-            session.add(File(line_id=line.id, org_id=line.org_id, attachment_id=value.attachment_id, kind=value.kind, created_by=user.user_id, updated_by=user.user_id))
+            session.add(File(line_id=line.id, org_id=line.org_id, attachment_id=value.attachment_id, kind=value.kind, role_key=value.role_key, created_by=user.user_id, updated_by=user.user_id))
 
     async def cnc_links(self, session, line_id):
         return (await session.execute(select(Cnc).where(Cnc.line_id == line_id, Cnc.deleted_at.is_(None)).order_by(Cnc.created_at.desc(), Cnc.id.desc()))).scalars().all()

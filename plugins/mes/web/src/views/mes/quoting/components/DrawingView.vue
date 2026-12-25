@@ -12,8 +12,8 @@ type DrawingMark = {
 };
 type DrawingPage = {
   number: number;
-  width: number;
-  height: number;
+  width?: number;
+  height?: number;
   ocr_tokens?: DrawingMark[];
   tokens?: DrawingMark[];
   ocr_blocks?: DrawingMark[];
@@ -22,6 +22,7 @@ type DrawingPage = {
 
 const props = defineProps<{
   imageUrl: string;
+  directImage?: boolean;
   page: DrawingPage;
   selected?: DrawingMark | null;
   loadImage?: (url: string) => Promise<Blob>;
@@ -32,6 +33,99 @@ const error = ref("");
 const loading = ref(false);
 const showLabels = ref(true);
 const zoom = ref(100);
+const viewport = ref<HTMLElement>();
+const frame = ref({ width: 0, height: 0 });
+const aspect = ref(1);
+const offset = ref({ x: 0, y: 0 });
+const dragging = ref(false);
+let drag: { id: number; x: number; y: number } | undefined;
+let suppressClick = false;
+
+// 100% 表示整页适应预览区。图像与标注共用同一个定位容器。
+const paperWidth = computed(() => {
+  const { width, height } = frame.value;
+  return (
+    (Math.max(1, Math.min(width - 32, (height - 32) * aspect.value)) *
+      zoom.value) /
+    100
+  );
+});
+function moveTo(x: number, y: number) {
+  // 允许把边缘移到视野中间，同时始终留出可拖回的区域。
+  const limit = (distance: number, size: number, paper: number) => {
+    const bound = Math.max(0, (size + paper) / 2 - Math.min(40, paper / 2));
+    return Math.max(-bound, Math.min(bound, distance));
+  };
+  offset.value = {
+    x: limit(x, frame.value.width, paperWidth.value),
+    y: limit(y, frame.value.height, paperWidth.value / aspect.value),
+  };
+}
+watch(viewport, (el, _, cleanup) => {
+  if (!el) return;
+  const measure = () => {
+    if (!el.clientWidth || !el.clientHeight) return;
+    const previous = paperWidth.value;
+    frame.value = { width: el.clientWidth, height: el.clientHeight };
+    const ratio = paperWidth.value / previous;
+    moveTo(offset.value.x * ratio, offset.value.y * ratio);
+  };
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(el);
+  cleanup(() => observer.disconnect());
+});
+function fit() {
+  zoom.value = 100;
+  offset.value = { x: 0, y: 0 };
+  drag = undefined;
+  dragging.value = false;
+}
+function imageReady(event: Event) {
+  const img = event.target as HTMLImageElement;
+  aspect.value = img.naturalWidth / img.naturalHeight;
+  loading.value = false;
+}
+function changeZoom(step: number, x = 0, y = 0) {
+  const next = Math.min(800, Math.max(20, zoom.value + step));
+  if (next === zoom.value) return;
+  const ratio = next / zoom.value;
+  zoom.value = next;
+  moveTo(x + (offset.value.x - x) * ratio, y + (offset.value.y - y) * ratio);
+}
+function wheel(event: WheelEvent) {
+  if (!event.deltaY || !viewport.value || loading.value || error.value) return;
+  event.preventDefault();
+  const rect = viewport.value.getBoundingClientRect();
+  changeZoom(
+    event.deltaY < 0 ? 20 : -20,
+    event.clientX - rect.left - rect.width / 2,
+    event.clientY - rect.top - rect.height / 2,
+  );
+}
+function startDrag(event: PointerEvent) {
+  if (event.button !== 0 || !event.isPrimary || loading.value || error.value)
+    return;
+  suppressClick = false;
+  drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  // 捕获到实际命中的元素，单击标注仍能触发原有选择操作。
+  (event.target as Element).setPointerCapture(event.pointerId);
+}
+function pan(event: PointerEvent) {
+  if (!drag || drag.id !== event.pointerId) return;
+  const dx = event.clientX - drag.x;
+  const dy = event.clientY - drag.y;
+  if (!dragging.value && Math.hypot(dx, dy) < 4) return;
+  suppressClick = dragging.value = true;
+  moveTo(offset.value.x + dx, offset.value.y + dy);
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+}
+function stopDrag(event: PointerEvent) {
+  if (drag?.id !== event.pointerId) return;
+  dragging.value = false;
+  drag = undefined;
+}
 const tokens = computed(() =>
   (props.page.ocr_tokens ?? props.page.tokens ?? [])
     .filter(
@@ -71,9 +165,19 @@ watch(
       disposed = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     });
+    fit();
+    aspect.value =
+      props.page.width && props.page.height
+        ? props.page.width / props.page.height
+        : 1;
     loading.value = true;
     error.value = "";
     imageSource.value = "";
+    // 图片附件使用文件服务签发的地址，直接加载以兼容跨域存储。
+    if (props.directImage) {
+      imageSource.value = url;
+      return;
+    }
     try {
       // 直接复用服务端生成的当前页预览，避免浏览器重复下载和解析整份 PDF。
       const blob = await (props.loadImage ?? defaultLoadImage)(url);
@@ -92,7 +196,7 @@ watch(
 
 function imageFailed() {
   loading.value = false;
-  error.value = "当前页预览读取失败，请刷新后重试，也可下载 PDF 原件查看。";
+  error.value = "当前页预览读取失败，请刷新后重试，也可下载原件查看。";
 }
 </script>
 
@@ -118,24 +222,58 @@ function imageFailed() {
           active-text="标注候选"
         /><el-button
           size="small"
-          @click="zoom = Math.max(60, zoom - 20)"
+          aria-label="缩小图纸"
+          :disabled="zoom <= 20"
+          @click="changeZoom(-20)"
           >−</el-button
         ><span>{{ zoom }}%</span
-        ><el-button size="small" @click="zoom = Math.min(240, zoom + 20)"
+        ><el-button
+          size="small"
+          aria-label="放大图纸"
+          :disabled="zoom >= 800"
+          @click="changeZoom(20)"
           >＋</el-button
         >
+        <el-button size="small" @click="fit">适应窗口</el-button>
       </div>
     </div>
-    <div class="drawing-scroll" v-loading="loading">
+    <div
+      ref="viewport"
+      class="drawing-scroll"
+      v-loading="loading"
+      :class="{ dragging }"
+      aria-label="滚轮缩放，左键拖动平移，双击适应窗口"
+      @wheel="wheel"
+      @pointerdown="startDrag"
+      @pointermove="pan"
+      @pointerup="stopDrag"
+      @pointercancel="stopDrag"
+      @lostpointercapture="stopDrag"
+      @click.capture="suppressClick && $event.stopPropagation()"
+      @dblclick.prevent="!suppressClick && fit()"
+    >
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
-      <div class="drawing-paper" :style="{ width: zoom + '%' }">
+      <div
+        v-if="!error"
+        class="drawing-paper"
+        :style="{
+          width: paperWidth + 'px',
+          transform:
+            'translate(-50%, -50%) translate(' +
+            offset.x +
+            'px,' +
+            offset.y +
+            'px)',
+        }"
+      >
         <img
           v-if="imageSource"
           :src="imageSource"
           :width="page.width"
           :height="page.height"
           :alt="`第 ${page.number} 页图纸预览`"
-          @load="loading = false"
+          draggable="false"
+          @load="imageReady"
           @error="imageFailed"
         />
         <svg
@@ -189,6 +327,7 @@ function imageFailed() {
 <style scoped>
 .viewer-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -200,6 +339,7 @@ function imageFailed() {
 }
 .inline-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -207,15 +347,23 @@ function imageFailed() {
   font-size: 11px;
 }
 .drawing-scroll {
-  overflow: auto;
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+  cursor: grab;
   border: 1px solid #dce2e7;
   background: #e8edf1;
   height: clamp(400px, 62vh, 850px);
-  padding: 16px;
+}
+.drawing-scroll.dragging,
+.drawing-scroll.dragging * {
+  cursor: grabbing;
 }
 .drawing-paper {
-  position: relative;
-  min-width: 320px;
+  position: absolute;
+  top: 50%;
+  left: 50%;
   background: #fff;
   line-height: 0;
   box-shadow: 0 1px 4px #0002;
