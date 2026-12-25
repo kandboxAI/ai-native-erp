@@ -3,7 +3,7 @@ from app.auth.scope_filters import resolve_write_org_id
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
-from app.modules.user_profile.public import business_assignee_options, business_assignee_reference, user_display_names
+from app.modules.user_profile.public import assigned_business_contact, business_assignee_options, business_assignee_reference, user_display_names
 from .customer_contact import decrypt_contact, encrypt_contact
 from .archive_models import MesCustomer, MesCustomerContact, MesProjectStage, MesProcess, MesEquipment, MesProcessRequirement
 from .archive_schemas import ArchiveBody, CustomerBody, EquipmentBody, ProcessBody, RequirementBody, ArchiveQuery
@@ -106,6 +106,13 @@ class ArchiveService:
         async with get_session_context() as session:
             return await business_assignee_options(session, user, org_id, CUSTOMER_ASSIGN_PERMISSION,
                 required_permissions=[CUSTOMER_LIST_PERMISSION], keyword=keyword)
+
+    async def shipment_contacts(self, session, shipment, user):
+        row, salesperson = await repo.shipment_customer(session, shipment.org_id, shipment.customer_no_snapshot, user)
+        seller = {}
+        if salesperson:
+            seller = await assigned_business_contact(session, user, shipment.org_id, CUSTOMER_CONTACT_PERMISSION, salesperson)
+        return (decrypt_contact(user, row) if row else None), seller
 
     async def save_contact(self, session, customer, contact, user):
         require(user, CUSTOMER_CONTACT_PERMISSION)

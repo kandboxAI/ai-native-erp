@@ -91,6 +91,24 @@ class ArchiveRepository:
                 break
             cursor = rows[-1].id
 
+    async def shipment_customer(self, session, org_id, customer_no, user):
+        # 复用过的编号不能唯一确定档案；先排除歧义，再按权限过滤当前归属和密文。
+        if CUSTOMER_CONTACT_PERMISSION not in user.permissions:
+            return None, None
+        other = aliased(MesCustomer)
+        reused = select(other.id).where(
+            other.org_id == MesCustomer.org_id, other.customer_no == MesCustomer.customer_no,
+            other.id != MesCustomer.id).exists()
+        assignment = aliased(MesCustomerAssignment)
+        contact = MesCustomerContact
+        query = (select(contact, assignment.sales_user_id).select_from(MesCustomer)
+            .outerjoin(contact, (contact.customer_id == MesCustomer.id) & (contact.org_id == MesCustomer.org_id))
+            .outerjoin(assignment, (assignment.customer_id == MesCustomer.id)
+                & (assignment.org_id == MesCustomer.org_id) & assignment.valid_to.is_(None))
+            .where(MesCustomer.org_id == org_id, MesCustomer.customer_no == customer_no, ~reused,
+                   *customer_scope_conditions(user, CUSTOMER_CONTACT_PERMISSION)))
+        return (await session.execute(query)).one_or_none() or (None, None)
+
     async def customer_contacts(self, session, customer_ids, user):
         """仅返回有联系资料权限且在客户数据范围内的客户，区分未录入和无权限。"""
         if not customer_ids or CUSTOMER_CONTACT_PERMISSION not in user.permissions:

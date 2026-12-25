@@ -28,6 +28,8 @@ import type { MesOption } from "@plugins/mes/web/src/api/mes";
 import {
   getDeliveries,
   getDelivery,
+  shipmentExportPath,
+  type ShipmentExportKind,
   getDeliverySources,
   getShipmentCustomerOptions,
   getShipmentSalesOrderOptions,
@@ -39,6 +41,7 @@ import {
   type DeliverySource,
   type ShipmentCustomer,
 } from "@plugins/mes/web/src/api/mesDelivery";
+import { download } from "../quotations/api";
 import {
   deliveryAmount,
   deliveryCurrency,
@@ -254,6 +257,20 @@ async function view(row: DeliveryDocument) {
   }
 }
 let detailRequest = 0;
+async function exportShipment(kind: ShipmentExportKind) {
+  const shipment = active.value;
+  if (!shipment || documentBusy.value) return;
+  const label = kind === "commercial_invoice" ? "商业发票" : "装箱单";
+  documentBusy.value = true;
+  try {
+    await download(shipmentExportPath(shipment.id, kind), `${shipment.shipment_no}-${label}.xls`);
+  } catch (cause) {
+    message(getHttpErrorMessage(cause, `${label}导出失败`), { type: "error" });
+  } finally {
+    documentBusy.value = false;
+  }
+}
+
 async function loadShipment(id?: string) {
   if (!id) return;
   const current = ++detailRequest;
@@ -863,6 +880,20 @@ onMounted(load);
                     @click="exportDelivery(active, kind)"
                     >导出明细</ActionButton
                   >
+                  <template v-if="canViewDocuments && active.status_code !== 'cancelled'">
+                    <ActionButton
+                      intent="download"
+                      :disabled="busy || detailLoading || documentBusy"
+                      @click="exportShipment('commercial_invoice')"
+                      >导出商业发票</ActionButton
+                    >
+                    <ActionButton
+                      intent="download"
+                      :disabled="busy || detailLoading || documentBusy"
+                      @click="exportShipment('packing_list')"
+                      >导出装箱单</ActionButton
+                    >
+                  </template>
                 </div>
                 <div
                   v-if="canManage && active.status_code !== 'cancelled'"

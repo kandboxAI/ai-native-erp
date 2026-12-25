@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, Query, Response
@@ -10,6 +11,7 @@ from app.core.response import paginated_response, success_response
 from .delivery_schemas import DeliveryCommand, DeliveryQuery, ReconciliationBody, ShipmentBody, ShipmentUpdate
 from .delivery_service import delivery_service as service
 from . import shipment_document_service as documents
+from .shipment_customer_forms import customer_workbook
 from .shipment_document_exports import RENDERERS, TITLES
 from .shipment_document_schemas import DocumentKind, ShipmentDocumentBody, ShipmentInvoiceBody
 
@@ -64,6 +66,16 @@ async def update_shipment(document_id: UUID, body: ShipmentUpdate, user: Authent
 async def shipment_documents(document_id: UUID,
         user: AuthenticatedUser = Depends(require_permissions([documents.LIST, documents.DOCUMENTS]))):
     return success_response(await documents.document_set(document_id, user))
+
+
+@router.get("/shipments/{document_id}/export/{kind}")
+async def export_shipment_form(document_id: UUID, kind: Literal["commercial_invoice", "packing_list"],
+        user: AuthenticatedUser = Depends(require_permissions([documents.LIST, documents.DOCUMENTS]))):
+    snapshot = await documents.export_snapshot(document_id, kind, user)
+    filename = f"{snapshot['shipment_no']}-{TITLES[kind]}.xls"
+    return Response(customer_workbook(snapshot, kind),
+        media_type="application/vnd.ms-excel",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}", "Cache-Control": "no-store"})
 
 
 @router.post("/shipments/{document_id}/documents/preview")

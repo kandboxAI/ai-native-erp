@@ -1,4 +1,4 @@
-"""业务单据的人员显示契约；联系方式只允许读取当前登录人本人。"""
+"""业务单据的人员显示契约；本人及已授权业务单据归属人的联系资料。"""
 from app.auth.scope_filters import ensure_org_access
 
 from .repository import repository, same_department_condition as same_department_condition
@@ -68,6 +68,19 @@ async def business_assignee_reference(session, current_user, org_id, permission,
     if item is None:
         raise AppException("所选账号已停用、部门无效或无权办理该组织业务，请重新选择", 409)
     return item
+
+
+async def assigned_business_contact(session, user, org_id, permission, assignee_id):
+    """仅供业务服务填单：调用方先按业务数据范围取当前归属人，禁止传入客户端选人参数。"""
+    if not assignee_id or permission not in user.permissions:
+        return {}
+    ensure_org_access(user, org_id, permission)
+    rows = await repository.business_assignees(session, tenant_id=user.tenant_id, user_ids=[assignee_id], limit=1)
+    if not rows:
+        return {}
+    account, _ = rows[0]
+    contact = await repository.current_contact(session, account.id, account.auth_user_id)
+    return dict(contact) if contact else {}
 
 
 async def current_contact(session, current_user):

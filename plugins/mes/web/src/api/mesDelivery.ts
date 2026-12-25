@@ -320,6 +320,9 @@ export const getShipmentDocuments = (id: string) =>
   http.request<ApiResponse<ShipmentDocumentSet>>("get", documentsPath(id));
 export const previewShipmentDocuments = (id: string, data: ShipmentDocumentInput) =>
   http.request<ApiResponse<ShipmentDocumentSnapshot>>("post", documentsPath(id) + "/preview", { data });
+export type ShipmentExportKind = "commercial_invoice" | "packing_list";
+export const shipmentExportPath = (id: string, kind: ShipmentExportKind) =>
+  `/api/mes/shipments/${id}/export/${kind}`;
 export const generateShipmentDocuments = (id: string, data: ShipmentDocumentInput) =>
   http.request<ApiResponse<ShipmentDocumentVersion>>("post", documentsPath(id), { data });
 export const shipmentDocumentDownloadPath = (id: string, revision: string, kind: ShipmentDocumentKind) =>
