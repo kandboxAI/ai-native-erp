@@ -33,3 +33,16 @@ test("打开零件时按图号进入对应页，旧解析结果可从页内文�
   assert.equal(matchedPageIndex("jim-mhh-001", pages), 0);
   assert.equal(matchedPageIndex("JIM-MHH-003", pages), 0);
 });
+
+test("整串图号优先于末尾三位编号，001 不对上 0012", () => {
+  const pages = [
+    { title: "OTHER-002" },
+    { title: "JIM-MHH-002" },
+    { title: "JIM-MHH-0012" },
+  ];
+  assert.equal(matchedPageIndex("JIM-MHH-002", pages), 1);
+  assert.equal(matchedPageIndex("锤柄-002", pages), 0);
+  assert.equal(matchedPageIndex("002", pages), 0);
+  assert.equal(matchedPageIndex("JIM-MHH-001", pages), 0);
+  assert.equal(matchedPageIndex("01", pages), 0);
+});

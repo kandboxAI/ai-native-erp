@@ -41,14 +41,26 @@ export function pageDrawingTitle(page: { title?: string; text?: string }) {
   return (page.title || drawingTitle(page.text || "")).trim();
 }
 
+function trailingSerial(text: string) {
+  return /(?:^|[^\d])(\d{3})$/.exec(text.trim())?.[1] || "";
+}
+
 export function matchedPageIndex(
   partName: string,
   pages: Array<{ title?: string; text?: string }>,
 ) {
-  const name = key(partName);
+  const name = partName.trim();
   if (!name || !pages.length) return 0;
-  const index = pages.findIndex((page) => key(pageDrawingTitle(page)) === name);
-  return index >= 0 ? index : 0;
+  const exact = pages.findIndex(
+    (page) => key(pageDrawingTitle(page)) === key(name),
+  );
+  if (exact >= 0) return exact;
+  const serial = trailingSerial(name);
+  if (!serial) return 0;
+  const fallback = pages.findIndex(
+    (page) => trailingSerial(pageDrawingTitle(page)) === serial,
+  );
+  return fallback >= 0 ? fallback : 0;
 }
 export function companionStep(file: File, models: File[]) {
   if (!isNativePart(file.name)) return undefined;
