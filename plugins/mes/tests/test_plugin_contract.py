@@ -35,7 +35,7 @@ def user(scope="all", permission="mes:production_report:create"):
 def test_catalog_dictionary_and_model_contracts():
     import_all_models()
     definitions = {item["dict_code"]: item for item in builtin_dict_specs()}
-    assert sum(code.startswith("mes_") and not code.startswith("mes_cnc_") for code in definitions) == 36
+    assert sum(code.startswith("mes_") and not code.startswith("mes_cnc_") for code in definitions) == 38
     assert sum(code.startswith("mes_cnc_") for code in definitions) == 10
     assert ("mes", "制造执行") in definitions["sys_module"]["items"]
     assert not any(menu.key == "Mes" for menu in catalog.MENUS)
@@ -44,9 +44,10 @@ def test_catalog_dictionary_and_model_contracts():
     assert sum(menu.parent_key == "MesWarehouse" and menu.is_visible for menu in catalog.MENUS) == 6
     assert {menu.portal_code for menu in catalog.MINIAPP_MENUS} == {"standard"}
     tables = [table for table in models.SQLModel.metadata.tables.values() if table.name.startswith("mes_")]
-    assert sum(not table.name.startswith("mes_cnc_") for table in tables) == 58
+    assert sum(not table.name.startswith("mes_cnc_") for table in tables) == 64
     assert sum(table.name.startswith("mes_cnc_") for table in tables) == 7
     assert models.MesOutsourceOrder.__table__ in tables
+    assert models.MesOutsourceCancellation.__table__ in tables
     for table in tables:
         str(CreateTable(table).compile(dialect=postgresql.dialect()))
         assert table.schema is None

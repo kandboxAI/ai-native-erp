@@ -1,5 +1,6 @@
 from sqlalchemy import and_, exists, or_, select
-from .models import MesOperationExecution as Execution
+from .models import MesOperationExecution as Execution, MesOutsourceCancellation as Cancellation
+from .inventory_models import MesInventoryPosting as Posting
 from app.auth.scope_filters import scoped_conditions
 from .archive_models import MesProcess
 from .models import MesWorkOrder as Order, MesWorkOrderOperation as Task, MesOutsourceOrder as Ticket
@@ -28,6 +29,23 @@ async def rows(session, user, identifier=None):
     if identifier:
         stmt = stmt.where(Task.id == identifier)
     return (await session.execute(stmt.order_by(Task.updated_at.desc(), Task.id))).all()
+
+
+async def history(session, user):
+    # 历史按来源工序授权，不能通过当前委外单关联，否则重下后会串单。
+    stmt = select(Task, Order, Ticket, Cancellation).select_from(Cancellation).join(
+        Task, Task.id == Cancellation.operation_id).join(Order, Order.id == Task.work_order_id).join(
+        Ticket, Ticket.id == Cancellation.outsource_order_id).where(
+        *scoped_conditions(Task, user, "pur:order:list"), Order.deleted_at.is_(None),
+        Task.org_id == Order.org_id, Ticket.org_id == Task.org_id, Cancellation.org_id == Task.org_id,
+        Ticket.work_order_id == Order.id).order_by(Cancellation.created_at.desc())
+    return (await session.execute(stmt)).all()
+
+
+async def has_activity(session, task):
+    execution = exists(select(Execution.id).where(Execution.operation_id == task.id))
+    posting = exists(select(Posting.id).where(Posting.operation_id == task.id))
+    return (await session.execute(select(or_(execution, posting)))).scalar_one()
 
 
 async def returned_tasks(session, ids):

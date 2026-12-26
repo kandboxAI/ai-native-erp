@@ -7,7 +7,7 @@ import {
   reactive,
   ref,
 } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { useRouter } from "vue-router";
 import { http, getHttpErrorMessage } from "@/utils/http";
 import { hasPerms } from "@/utils/auth";
@@ -62,6 +62,9 @@ type Row = {
   inspect: boolean;
   paused: boolean;
   has_returned?: boolean;
+  cancelled_at?: string;
+  cancelled_by_name?: string;
+  cancellation_reason?: string;
   sent_at?: string;
   returned_at?: string;
   reported_at?: string;
@@ -88,6 +91,7 @@ const query = reactive(filters()),
   applied = ref(filters());
 const stages: Record<string, string> = {
   new: "待下单",
+  cancelled: "已撤销",
   pending: "待发出",
   dispatched: "待发出",
   in_progress: "待回厂",
@@ -107,6 +111,7 @@ const sourceNames = {
   cutting: "使用前序采购下料，齐套后按原批次领料",
   wip: "交接前序在制品，不再扣减原料",
 };
+const rowKey = (r: Row) => r.ticket ? r.org_id + "/" + r.ticket.order_no : r.id;
 const kind = (r: Row) => (r.is_whole ? "全工序" : "单工序");
 const stage = (r: Row) =>
   r.paused
@@ -148,6 +153,7 @@ function actionLabel(r: Row) {
 function late(r: Row) {
   return (
     !!r.ticket &&
+    r.status !== "cancelled" &&
     !r.has_returned &&
     !(r.returned_at && r.status === "paused") &&
     !["completed", "waiting_quality"].includes(r.status) &&
@@ -167,6 +173,10 @@ function momentText(value?: string) {
     : "";
 }
 function milestones(r: Row) {
+  if (r.status === "cancelled") return [
+    { label: "已下单", time: r.ticket?.created_at, done: true },
+    { label: "已撤销", time: r.cancelled_at, done: true },
+  ];
   const retry = ["pending", "dispatched"].includes(r.status) && !!r.sent_at;
   const finished = ["waiting_quality", "completed"].includes(r.status);
   const returned = !!r.returned_at || !!r.has_returned || finished;
@@ -217,7 +227,7 @@ const filtered = computed(() =>
     const f = applied.value,
       t = r.ticket;
     return (
-      (!props.orders || t) &&
+      (props.orders ? !!t : r.status !== "cancelled") &&
       (!f.word ||
         [r.number, r.product, r.operation, r.drawing, t?.order_no]
           .join(" ")
@@ -250,7 +260,7 @@ async function load() {
     suppliers.value = data.suppliers;
     if (dialog.value && active.value?.ticket) {
       active.value = data.items.find(
-        (r) => r.id === active.value?.id && r.ticket,
+        (r) => r.id === active.value?.id && r.ticket?.order_no === active.value?.ticket?.order_no,
       );
       if (!active.value) dialog.value = false;
     }
@@ -278,7 +288,7 @@ async function activate() {
   const id = props.orders && router.options.history.state.outsourceTaskId;
   const items = await load();
   if (items && typeof id === "string") {
-    const row = items.find((r) => r.id === id && r.ticket);
+    const row = items.find((r) => r.id === id && r.ticket && r.status !== "cancelled");
     if (row) await open(row);
     else ElMessage.warning("未找到委外加工单，请核对查看权限");
   }
@@ -370,6 +380,41 @@ async function selectSupply() {
     await materials();
   } catch (e) {
     error(e);
+  }
+}
+function canCancel(r: Row) {
+  return props.orders && !!r.ticket && stage(r) === "pending" &&
+    !r.sent_at && hasPerms("pur:order:manage");
+}
+async function cancelOrder(r: Row) {
+  if (!canCancel(r) || !r.ticket || saving.value) return;
+  const orderNo = r.ticket.order_no;
+  const answer = await ElMessageBox.prompt(
+    "确认撤销 " + orderNo + "（" + r.ticket.supplier_name_snapshot + "）？原单将保留，工序退回待下单，可在「委外加工」重新下单。",
+    "撤销委外加工单",
+    {
+      inputType: "textarea",
+      inputPlaceholder: "请填写撤销原因（必填，最多 500 字）",
+      inputValidator: value => !!value?.trim() && value.trim().length <= 500 || "请填写 1 至 500 字的撤销原因",
+      confirmButtonText: "确认撤销",
+      confirmButtonClass: "el-button--danger",
+      cancelButtonText: "取消",
+      closeOnClickModal: false,
+    },
+  ).catch(() => null);
+  if (!answer) return;
+  saving.value = true;
+  try {
+    await http.request("post", endpoint + "/" + r.id + "/cancel", {
+      data: { version_no: r.version_no, order_no: orderNo, reason: answer.value.trim() },
+    });
+    dialog.value = false;
+    ElMessage.success("委外单已撤销，可在「委外加工」重新下单");
+  } catch (e) {
+    error(e);
+  } finally {
+    await load();
+    saving.value = false;
   }
 }
 async function open(r: Row) {
@@ -518,7 +563,7 @@ function report(r: Row) {
             style="width: 160px"
             ><template v-for="(v, k) in stages" :key="k"
               ><el-option
-                v-if="k !== 'dispatched' && (!orders || k !== 'new')"
+                v-if="k !== 'dispatched' && (orders ? k !== 'new' : k !== 'cancelled')"
                 :value="k"
                 :label="v" /></template></el-select
         ></el-form-item>
@@ -539,7 +584,7 @@ function report(r: Row) {
       <el-table
         v-loading="loading"
         :data="visibleRows"
-        row-key="id"
+        :row-key="rowKey"
         empty-text="暂无匹配的委外任务"
       >
         <el-table-column
@@ -654,7 +699,7 @@ function report(r: Row) {
             >
           </template>
         </el-table-column>
-        <el-table-column label="操作" fixed="right" width="170">
+        <el-table-column label="操作" fixed="right" :width="orders ? 205 : 170">
           <template #default="{ row: r }">
             <template v-if="orders">
               <el-button link type="primary" @click="open(r as Row)"
@@ -667,6 +712,8 @@ function report(r: Row) {
                 @click="report(r as Row)"
                 >{{ actionLabel(r as Row) }}</el-button
               >
+              <el-button v-if="canCancel(r as Row)" link type="danger"
+                :disabled="saving" @click="cancelOrder(r as Row)">撤销</el-button>
             </template>
             <template v-else>
               <el-button
@@ -756,6 +803,11 @@ function report(r: Row) {
             active.inspect ? "需检验" : "按工序配置"
           }}</el-descriptions-item>
           <template v-if="active.ticket">
+            <template v-if="active.status === 'cancelled'">
+              <el-descriptions-item label="撤销人">{{ active.cancelled_by_name || "—" }}</el-descriptions-item>
+              <el-descriptions-item label="撤销时间">{{ new Date(active.cancelled_at!).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) }}</el-descriptions-item>
+              <el-descriptions-item label="撤销原因" :span="2">{{ active.cancellation_reason }}</el-descriptions-item>
+            </template>
             <el-descriptions-item label="委外单号" :span="2">{{
               active.ticket.order_no
             }}</el-descriptions-item>
@@ -959,7 +1011,10 @@ function report(r: Row) {
           /></el-form-item>
         </el-form>
         <div class="erp-form-actions">
+          <el-button v-if="canCancel(active)" type="danger" plain
+            :loading="saving" @click="cancelOrder(active)">撤销委外单</el-button>
           <DrawingDownload
+            v-if="active.status !== 'cancelled'"
             :order="false"
             :id="active.id"
             :number="active.ticket?.order_no || active.number"

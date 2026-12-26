@@ -19,6 +19,11 @@ async def place(identifier: UUID, body: service.OrderInput, user=manage):
     return success_response(await service.place(identifier, body, user))
 
 
+@router.post("/{identifier}/cancel")
+async def cancel(identifier: UUID, body: service.CancelInput, user=manage):
+    return success_response(await service.cancel(identifier, body, user))
+
+
 @router.get("/{identifier}/drawings", response_class=Response)
 async def drawings(identifier: UUID, user=view):
     return Response(await service.drawings(identifier, user), media_type="application/zip")

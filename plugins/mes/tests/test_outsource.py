@@ -66,6 +66,26 @@ def test_outsource_order(store, monkeypatch, whole, supply):
             store.post.assert_not_called()
         else:
             assert saved["ticket"]["total_amount"] == "102.50"
+        cancel = service.CancelInput(version_no=saved["version_no"],
+            order_no=saved["ticket"]["order_no"], reason="供应商改期")
+        with pytest.raises(AppException):
+            await service.cancel(store.task.id, cancel.model_copy(update={"order_no": "WW-OLD"}), user)
+        await service.cancel(store.task.id, cancel, user)
+        with pytest.raises(AppException):
+            await service.cancel(store.task.id, cancel, user)
+        demand, history = (await service.listing(user))["items"]
+        assert not demand["ticket"] and history["status"] == "cancelled"
+        assert history["ticket"] == saved["ticket"] and history["cancellation_reason"] == "供应商改期"
+        assert history["cancelled_at"] and history["quantity"] == saved["quantity"]
+        async with store.sessions() as session:
+            assert not await service.repo.tracking(session, user, org_id=user.org_id)
+        new = await service.place(store.task.id, body.model_copy(update={
+            "version_no": demand["version_no"], "supplier_id": uuid4(), "unit_price": Decimal("21")}), user)
+        assert new["ticket"]["order_no"] != cancel.order_no
+        with pytest.raises(AppException):
+            await service.cancel(store.task.id, cancel.model_copy(update={"version_no": new["version_no"]}), user)
+        current, old = (await service.listing(user))["items"]
+        assert old["ticket"] == saved["ticket"] and current["ticket"]["processing_amount"] == "210.00"
         async with store.sessions() as session:
             task, order, ticket = (await service.repo.rows(session, user))[0]
             posting = AsyncMock()
@@ -220,3 +240,46 @@ def test_agency_input(changes):
                   agency_unit="kg", material_quantity="2.5", agency_unit_price="5.22")
     with pytest.raises(ValidationError):
         service.OrderInput(**(values | changes))
+
+
+@pytest.mark.parametrize("block", ["sent", "retry", "inventory", "reported", "paused", "scope"])
+def test_cancel_refuses_active_or_inaccessible_ticket(store, monkeypatch, block):
+    from app.framework.db.models import utc_now
+    from app.modules.mes.models import MesOperationExecution, MesOutsourceOrder
+    from app.modules.mes.inventory_models import MesInventoryPosting
+
+    user = store.user
+    monkeypatch.setattr(service, "get_session_context", store.sessions)
+    with Session(store.engine) as session:
+        task = session.get(MesWorkOrderOperation, store.task.id)
+        ticket = MesOutsourceOrder(org_id=user.org_id, order_no="WW1", work_order_id=task.work_order_id,
+            supplier_id=uuid4(), supplier_name_snapshot="厂", supply_key="supplier", unit_price=5,
+            is_whole=False, expected_on=utc_now().date())
+        session.add(ticket)
+        task.outsource_order_id = ticket.id
+        task.purchase_kind_key = None
+        task.status_code = "pending"
+        if block == "sent":
+            task.status_code = "in_progress"
+        elif block == "retry":
+            session.add(MesOperationExecution(org_id=task.org_id, operation_id=task.id, worker_user_id=user.user_id,
+                status_code="completed", tracked_in_at=utc_now(), tracked_out_at=utc_now()))
+        elif block == "inventory":
+            session.add(MesInventoryPosting(org_id=user.org_id, work_order_id=task.work_order_id,
+                operation_id=task.id, posting_type_code="issue", stock_order_id=uuid4(),
+                item_id=uuid4(), item_no_snapshot="P", item_name_snapshot="料", warehouse_id=store.warehouse,
+                quantity=1, unit_code="piece", idempotency_key="test", request_hash="test"))
+        elif block == "reported":
+            task.good_quantity = 1
+        elif block == "paused":
+            session.get(MesWorkOrder, task.work_order_id).status_code = "paused"
+        else:
+            user.permission_scopes["pur:order:manage"] = "self"
+        body = service.CancelInput(version_no=task.version_no, order_no="WW1", reason="改价")
+        original = ticket.id
+        session.commit()
+    with pytest.raises(AppException):
+        asyncio.run(service.cancel(store.task.id, body, user))
+    with Session(store.engine) as session:
+        assert session.get(MesWorkOrderOperation, store.task.id).outsource_order_id == original
+        assert session.query(service.MesOutsourceCancellation).count() == 0

@@ -149,6 +149,30 @@ class MesOutsourceOrder(SQLModel, table=True):
     flex_form: dict[str, Any] = flex_form_field()
 
 
+class MesOutsourceCancellation(SQLModel, table=True):
+    __tablename__ = "mes_outsource_cancellation"
+    __table_args__ = (
+        Index("uk_mes_outsource_cancellation_outsource_order_id", "outsource_order_id", unique=True),
+        Index("idx_mes_outsource_cancellation_operation_id", "operation_id"),
+        {"comment": "一行代表一张未发出委外加工单的撤销记录，创建时间和创建人为撤销时间和撤销人"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete="RESTRICT")
+    outsource_order_id: UUID = Field(foreign_key="mes_outsource_order.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "原委外加工单，保留下单时的供应商和费用"})
+    operation_id: UUID = Field(foreign_key="mes_work_order_operation.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "撤销时的来源工序"})
+    operation_name_snapshot: str = Field(max_length=128, sa_column_kwargs={"comment": "撤销时的工序名称"})
+    quantity_snapshot: Decimal = Field(sa_type=Numeric(18, 3), sa_column_kwargs={"comment": "撤销时委外数量，按工单单位"})
+    source_key: str = Field(max_length=16, sa_column_kwargs={"comment": "撤销时供料来源 stock 库存 / cutting 下料 / wip 在制品"})
+    is_inspection_required: bool = Field(sa_column_kwargs={"comment": "撤销时是否要求回厂检验"})
+    reason: str = Field(max_length=500, sa_column_kwargs={"comment": "撤销原因，内部信息不进入 AI"})
+    operator_name_snapshot: str | None = Field(default=None, max_length=256, sa_column_kwargs={"comment": "撤销人当时的显示名，内部个人信息"})
+    created_at: datetime = created_at_field()
+    updated_at: datetime = updated_at_field()
+    created_by: UUID | None = audit_user_field("撤销人", ondelete="RESTRICT")
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
 class MesWorkOrderOperation(SQLModel, table=True):
     """工序任务：一行代表一张工单的一道可执行工序。"""
 
