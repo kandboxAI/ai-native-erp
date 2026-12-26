@@ -11,6 +11,7 @@ PROVIDER = AiProvider(
     deny_routes=frozenset({
         ("GET", "/api/mes/outsourcing"),
         ("POST", "/api/mes/outsourcing/{identifier}"),
+        ("POST", "/api/mes/outsourcing/{identifier}/cancel"),
         ("GET", "/api/mes/outsourcing/{identifier}/drawings"),
         ("POST", "/api/mes/cnc/parts/{part_id}/create-process-and-bind"),
         ("GET", "/api/mes/quality/tasks"),

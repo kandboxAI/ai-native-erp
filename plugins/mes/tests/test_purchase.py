@@ -42,9 +42,9 @@ def store(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     metadata = MetaData()
     from app.modules.pur.models import SupplierCycle, StatementProfile, Statement, StatementLine
-    from app.modules.mes.models import MesProductionReport, MesProductionReportChange
+    from app.modules.mes.models import MesProductionReport, MesProductionReportChange, MesOutsourceCancellation
     for model in (SupplierCycle, StatementProfile, Statement, StatementLine, MesProductionReport, MesProductionReportChange,
-                  MesWorkOrder, MesOutsourceOrder, MesProcess, MesWorkOrderEvent, MesQualityInspection, MesWorkOrderOperation, MesOperationExecution, MesExecutionEvent,
+                  MesWorkOrder, MesOutsourceOrder, MesOutsourceCancellation, MesProcess, MesWorkOrderEvent, MesQualityInspection, MesWorkOrderOperation, MesOperationExecution, MesExecutionEvent,
                   MesOperationMaterialRequirement, MesInventoryPosting, PurchaseLine, PurchaseOrder, Receipt, MdItem):
         table = model.__table__.to_metadata(metadata)
         for col in table.columns:

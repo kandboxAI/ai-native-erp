@@ -7,6 +7,8 @@
       :label-position="form === 'inbound' ? 'top' : 'right'"
       class="order-form-header"
     >
+      <el-alert v-if="currentType?.type_no === 'MES_TOOL_IN'" title="刀具由采购下单，生产核对供应商和数量后收货入库；请在备注中记录采购单号及交接双方。" type="info" :closable="false" show-icon style="margin-bottom: 12px" />
+      <el-alert v-else-if="currentType?.type_no === 'MES_TOOL_OUT'" title="刀具由生产负责领用；请记录领用人和用途，并定期盘点。" type="info" :closable="false" show-icon style="margin-bottom: 12px" />
       <div v-if="form === 'inbound'" class="section-title">基本信息</div>
       <el-row :gutter="16">
         <el-col :xs="24" :sm="12" :md="form === 'inbound' ? 6 : 8">

@@ -16,7 +16,7 @@ from . import outsource_repository as repo
 from .inventory_repository import inventory_repository
 from .inventory_schemas import InventoryPostingBody
 from .inventory_service import active, inventory_service
-from .models import MesOutsourceOrder
+from .models import MesOutsourceOrder, MesOutsourceCancellation
 from .repository import repository
 from .service import service
 from .warehouse_policy import allows
@@ -90,6 +90,44 @@ def summary(task, order, ticket, operations):
         ticket=ticket_detail(ticket, task.planned_quantity) if ticket else None)
 
 
+class CancelInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    version_no: int
+    order_no: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+async def cancel(identifier, body: CancelInput, user):
+    async with get_session_context() as session:
+        pair = await repository.get_task(session, identifier, user, for_update=True, permission="pur:order:manage")
+        if not pair or not await repo.rows(session, user, identifier):
+            raise AppException("委外任务不存在或无权操作", 404)
+        task, order = pair
+        service._check_version(task, body.version_no)
+        service._ensure_order_executable(order)
+        await service._ensure_no_pending_change(session, order.id)
+        if (not task.outsource_order_id or order.is_process_change_pending or
+                task.status_code not in {"pending", "dispatched"}):
+            raise AppException("仅可撤销待发出的委外加工单，工艺变更期间不能撤销", 409)
+        ticket = await repo.linked(session, task)
+        if ticket.order_no != body.order_no:
+            raise AppException("委外加工单已变化，请刷新后重试", 409)
+        if task.good_quantity or task.scrap_quantity or task.rework_quantity or await repo.has_activity(session, task):
+            raise AppException("该工序已有执行、报工或库存记录，不能直接撤销委外单", 409)
+        operations = await repository.work_order_operations(session, order.id)
+        _, source = classify(task, order, operations)
+        repository.add(session, MesOutsourceCancellation(
+            org_id=order.org_id, outsource_order_id=ticket.id, operation_id=task.id,
+            operation_name_snapshot=task.operation_name_snapshot, quantity_snapshot=task.planned_quantity,
+            is_inspection_required=task.is_quality_required or ticket.is_whole, source_key=source,
+            reason=body.reason, operator_name_snapshot=user.display_name,
+            created_by=user.user_id, updated_by=user.user_id))
+        task.outsource_order_id = None
+        service._touch(task, order, user)
+        await session.commit()
+        return {"order_no": body.order_no}
+
+
 async def listing(user):
     async with get_session_context() as session:
         rows = await repo.rows(session, user)
@@ -97,10 +135,18 @@ async def listing(user):
         for op in await repository.operations_for_orders(session, {task.work_order_id for task, _, _ in rows}):
             grouped[op.work_order_id].append(op)
         times = await repo.milestones(session, [task.id for task, _, ticket in rows if ticket])
-        return dict(items=[dict(summary(task, order, ticket, grouped[order.id]),
-                                **times.get(task.id, {"has_returned": False}))
-                           for task, order, ticket in rows],
-                    suppliers=await supplier_options(session))
+        items = [dict(summary(task, order, ticket, grouped[order.id]),
+                      **times.get(task.id, {"has_returned": False})) for task, order, ticket in rows]
+        for task, order, ticket, record in await repo.history(session, user):
+            items.append(dict(id=task.id, version_no=task.version_no, org_id=task.org_id,
+                number=order.work_order_no, product=order.product_item_name_snapshot,
+                drawing=order.product_item_no_snapshot, revision=order.drawing_revision_label,
+                operation=record.operation_name_snapshot, quantity=record.quantity_snapshot,
+                unit=order.unit_code, good=0, is_whole=ticket.is_whole, source=record.source_key,
+                inspect=record.is_inspection_required, status="cancelled", paused=False,
+                cancelled_at=record.created_at, cancelled_by_name=record.operator_name_snapshot,
+                cancellation_reason=record.reason, ticket=ticket_detail(ticket, record.quantity_snapshot)))
+        return dict(items=items, suppliers=await supplier_options(session))
 
 
 async def drawings(identifier, user, *, preview=False):
