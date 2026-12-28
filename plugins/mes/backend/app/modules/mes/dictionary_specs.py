@@ -87,7 +87,6 @@ for _code, _name, _items in [
     ("external_price_unit", "询价外协计价单位", [("kg", "元/公斤"), ("m2", "元/平方米")]),
     ("weight_basis", "询价计费重量口径", [("stock", "毛坯重量"), ("net", "模型净重量")]),
     ("origin", "询价工序来源", [("manual", "人工"), ("ai", "模型初稿")]),
-    ("rule_category", "询价规则类别", [("materials", "材料"), ("processes", "工序"), ("external_processes", "外协")]),
     ("stock_form", "询价毛坯形式", [("any", "不限"), ("plate", "板材"), ("round", "圆料"), ("profile", "型材")]),
 ]:
     DICTIONARIES.append({"dict_code": f"mes_cnc_{_code}", "dict_name": _name, "scope": "global", "items": _items})
