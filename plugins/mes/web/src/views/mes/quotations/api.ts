@@ -68,6 +68,7 @@ export type LeadEstimate = {
   quantity: string;
   fixed: string[];
   fixed_days: number;
+  suggested_days?: number;
   hours: number | null;
   machining_days: number | null;
   missing: string[];

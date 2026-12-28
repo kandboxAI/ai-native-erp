@@ -355,6 +355,9 @@ function applyBatchAdditionalItem() {
 function canPriceLine(line: QuoteLine) {
   return price.value && lineEditable(line);
 }
+function mainLead(line: QuoteLine) {
+  return line.lead_estimates?.find(e => Number(e.quantity) === Number(line.quantity));
+}
 function canReviewLine(line: QuoteLine) {
   return review.value && line.status_code === "review";
 }
@@ -378,6 +381,10 @@ function applyRateToLines() {
 }
 const ruleEditor = ref<InstanceType<typeof QuoteRules>>();
 const workstation = ref<InstanceType<typeof BatchManualCost>>();
+const costViewer = ref<InstanceType<typeof ManualCostDialog>>();
+const savedCostLines = computed(() => (draft.value?.lines ?? []).filter(line =>
+  line.manual_cost && !canPriceLine(line)
+));
 const manualLines = computed(() => {
   const ids = new Set(selected.value.map(line => line.id));
   return (draft.value?.lines || []).filter(line => ids.has(line.id) && canPriceLine(line));
@@ -509,7 +516,9 @@ async function loadPage() {
       const requested = String(route.query.mode || "view");
       mode.value = route.query.notice_open ? noticeMode(result, requested) : requested;
       for (const line of result.lines) {
-        const days = line.lead_estimates?.find(e => Number(e.quantity) === Number(line.quantity))?.days;
+        // 兼容升级前已提交初审、尚未保存交期的历史货品。
+        const estimate = mainLead(line);
+        const days = estimate?.suggested_days ?? estimate?.days;
         if (canReviewLine(line) && line.lead_days == null && days && days <= 3650) line.lead_days = days;
       }
       if (mode.value === "engineering" && hasPerms("mes:quotation:price")) {
@@ -796,7 +805,9 @@ async function action(key: string) {
       finish: remainCount
         ? `提交 ${readyCount} 项已完成货品进入初审？其余 ${remainCount} 项可继续报价。`
         : "提交本版报价，进入初审？",
-      approve: "确认本次待初审货品的材料、价格及交期无误，交回业务补充报价？",
+      approve: draft.value!.lines.some(line => canReviewLine(line) && mainLead(line)?.missing?.length)
+        ? "部分货品的预计交期未包含全部加工时间。请确认最终交期已考虑缺失工时，再交回业务补充报价。"
+        : "确认本次待初审货品的材料、价格及交期无误，交回业务补充报价？",
       final_approve: "确认本次待复审货品通过？全部货品通过后，本版报价可用于生成客户订单。",
     }[key];
     if (confirmation)
@@ -1270,6 +1281,8 @@ async function exportQuote() {
               >添加货品</ActionButton
             >
           </QuotationImports>
+          <ManualCostDialog v-if="draft.id && !business && savedCostLines.length" ref="costViewer"
+            :key="draft.id" :quote-id="draft.id" :lines="savedCostLines" :currency="draft.currency" :disabled="busy" />
           <div v-if="price" class="quotation-page-actions">
             <template v-if="hasPerms('mes:quote:list') && hasPerms('mes:quote:rules')">
               <el-button :disabled="busy" @click="ruleEditor?.show('manual')">核价字段配置</el-button>
@@ -1299,10 +1312,10 @@ async function exportQuote() {
           同一图号可点击「增加 / 编辑数量档」填写最多五档，模具费等在「附加项目」选择。已有重复行可勾选后合并。按同名图号配对，每项最多 20 份附件，AI 报价只使用主图纸和主模型。自动报价支持 PDF、图片、DXF、单实体 STEP / IGES 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。
         </p>
         <p v-if="price" class="quotation-muted">
-          有三维模型的货品须填写单件净重，无模型可暂留空。已完成报价的货品可先提交初审。
+          有三维模型的货品须填写单件净重，无模型可暂留空。完成报价并保存后自动生成最终交期，已完成的货品可先提交初审。
         </p>
         <p v-if="review" class="quotation-muted">
-          最终交期默认采用主数量档的预计天数，可手动调整。缺少费率或汇率时请人工确认。系数同时适用于各数量档和工程核价的附加项目。改价须填写说明，初审通过后由业务发起人补充报价。
+          最终交期已按主数量档带入，可直接调整。标记“暂估”的交期未计入全部加工时间，请核对。系数同时适用于各数量档和工程核价的附加项目。改价须填写说明，初审通过后由业务发起人补充报价。
         </p>
         <p v-if="finalReview" class="quotation-muted">
           复审可填写价格系数。留空则沿用初审系数；填写后按工程原价重新计算对客单价，不必退回初审。
@@ -1513,10 +1526,8 @@ async function exportQuote() {
                 maxlength="128" />
               <el-button v-if="canPriceLine(row as QuoteLine)" link type="primary" :disabled="busy"
                 @click="openManualLine(row as QuoteLine)">{{ row.manual_cost ? "编辑人工核价" : "人工核价" }}</el-button>
-              <ManualCostDialog v-else-if="row.manual_cost"
-                :key="row.id" :line="row as QuoteLine" :currency="draft.currency" :quote-id="draft.id || ''"
-                :editable="canPriceLine(row as QuoteLine)" :disabled="busy"
-                @apply="changes => Object.assign(row, changes)" /></template
+              <el-button v-else-if="row.manual_cost" link type="primary" :disabled="busy"
+                @click="costViewer?.open(row.id)">查看人工核价</el-button></template
           ></el-table-column>
           <el-table-column v-if="!business" label="工艺路线" min-width="205">
             <template #default="{ row }">
@@ -1630,7 +1641,10 @@ async function exportQuote() {
             label="预计交期（自然日）" min-width="185">
             <template #default="{ row }">
               <div v-for="e in row.lead_estimates" :key="e.quantity">
-                {{ Number(e.quantity) }} {{ row.unit_name }} · {{ e.days == null ? '待补：' + e.missing.join('、') : e.days + ' 天' }}
+                {{ Number(e.quantity) }} {{ row.unit_name }} · {{ e.suggested_days ?? e.days ?? '—' }} 天
+                <div v-if="e.missing?.length" class="lead-warning">
+                  暂估 · {{ e.missing.includes('加工工时') ? '仅含固定工期' : '未计入部分工时，缺少费率或汇率（' + e.missing.join('、') + '）' }}
+                </div>
               </div>
               <span v-if="!row.lead_estimates?.length">—</span>
             </template>
@@ -1648,7 +1662,7 @@ async function exportQuote() {
                 controls-position="right"
               />
               <span v-else>{{
-                row.lead_days == null ? "待审批确认" : `${row.lead_days} 天`
+                row.lead_days == null ? "待确认" : `${row.lead_days} 天`
               }}</span></template
             ></el-table-column
           >
@@ -2039,9 +2053,11 @@ small {
     flex-wrap: wrap;
   }
 }
+.lead-warning { color: var(--el-color-warning-dark-2); font-size: 12px; }
 </style>
 
 <style scoped>
 .merge-file { overflow-wrap: anywhere; color: var(--el-text-color-secondary); font-size: 12px; }
 .merge-preview { margin-top: 16px; padding: 12px 16px; background: var(--el-fill-color-light); line-height: 1.8; }
+.lead-warning { color: var(--el-color-warning-dark-2); font-size: 12px; }
 </style>

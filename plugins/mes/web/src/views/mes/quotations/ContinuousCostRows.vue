@@ -4,7 +4,7 @@ import { ElMessage } from "element-plus";
 import { requiresWeight } from "./validation";
 import { displayedMaterial, tierAmount, commonCosts, storedUnitPrice, unitCost } from "./manualCost";
 import {
-  cellKey, keepOriginal, operationCost, parseNumber, pricingError,
+  cellKey, savedLabor, keepOriginal, operationCost, parseNumber, pricingError,
   readCell, toolingAmount, writeCell, type CostDraft, type Header, type SheetLine
 } from "./costSheet";
 
@@ -12,12 +12,13 @@ const props = defineProps<{
   draft: CostDraft;
   headers: Header[];
   active: boolean;
+  readonly?: boolean;
   disabled?: boolean;
   status?: string;
 }>();
 const emit = defineEmits<{ activate: []; preview: [] }>();
 const common = computed(() => commonCosts(props.draft.form, props.draft.materials));
-const issue = computed(() => pricingError(props.draft, common.value));
+const issue = computed(() => props.readonly ? "" : pricingError(props.draft, common.value));
 const original = computed(() => keepOriginal(props.draft));
 const tooling = computed(() => toolingAmount(props.draft));
 const required = computed(() => props.draft.line.additional_items?.some(f => f.item_code === "tooling" && f.is_requested));
@@ -33,14 +34,16 @@ const directPrice = computed(() => !props.draft.line.manual_cost && props.draft.
   !props.draft.materials?.length && common.value.material == null);
 function total(tier: number, extended = false) {
   if (issue.value) return "待核对";
-  const amount = original.value || directPrice.value ? storedUnitPrice(props.draft.line, tier)
+  const amount = props.readonly || original.value || directPrice.value ? storedUnitPrice(props.draft.line, tier)
     : unitCost(props.draft.breakdown[tier], tooling.value, common.value, props.draft.fields);
   if (extended) return tierAmount(amount, props.draft.breakdown[tier].quantity);
   return amount?.toFixed(2) ?? "待填写";
 }
 type Edit = { line: SheetLine; spec: NonNullable<ReturnType<typeof cellKey>> };
 function display(edit: Edit) {
-  const n = readCell(edit.line, edit.spec.field);
+  const n = props.readonly && edit.spec.field === "tooling"
+    ? props.draft.breakdown[edit.line.tier].tooling_amount ?? props.draft.tooling
+    : readCell(edit.line, edit.spec.field);
   return n == null ? "" : n.toFixed(edit.spec.digits);
 }
 // 输入期间保留小数点和末尾零，切换单元格后再按列精度显示。
@@ -88,16 +91,19 @@ async function editMaterial(event: Event) {
         </button>
         <span v-else-if="key === 'description'" :title="draft.line.description">{{ tier ? "" : draft.line.description }}</span>
         <template v-else-if="key === 'name' && !tier">
-          <slot v-if="active" name="material" />
+          <span v-if="readonly" class="saved-material">{{ draft.material || "—" }}</span>
+          <slot v-else-if="active" name="material" />
           <button v-else type="button" class="pick" :disabled="disabled" @click.stop="editMaterial"
             :title="draft.material || draft.line.customer_material">{{ draft.material || "选择材料" }}</button>
         </template>
         <template v-else-if="key === 'quantity'">{{ row.quantity }}</template>
         <template v-else-if="key === 'weight'">{{ tier ? "" : (common.weight ?? "—") }}</template>
-        <template v-else-if="key === 'material'">{{ displayedMaterial(draft.line, row.quantity, common, original) }}</template>
-        <template v-else-if="key === 'processing'">{{ operationCost(row, draft.fields, common.surface) }}</template>
+        <template v-else-if="key === 'material'">{{ displayedMaterial(draft.line, row.quantity, common, readonly || original) }}</template>
+        <template v-else-if="key === 'processing'">{{ readonly && draft.line.manual_cost && !("mode" in draft.line.manual_cost)
+          ? savedLabor(draft, tier)?.toFixed(2) ?? "—" : operationCost(row, draft.fields, common.surface) }}</template>
         <template v-else-if="key === 'amount'">{{ total(tier, true) }}</template>
-        <button type="button" class="price-link" v-else-if="key === 'price'" :data-stored="original || directPrice" :title="issue || (original ? '保留历史单价' : directPrice ? '已存工程价，填写费用后重新计算' : '')">{{ total(tier) }}</button>
+        <button type="button" class="price-link" v-else-if="key === 'price'" :data-stored="original || directPrice" :title="readonly ? '查看单件价格明细' : issue || (original ? '保留历史单价' : directPrice ? '已存工程价，填写费用后重新计算' : '')">{{ total(tier) }}</button>
+        <span v-else-if="readonly && edit">{{ display(edit) || (key === "surface" ? common.surface?.toFixed(2) : "") || "—" }}</span>
         <input v-else-if="edit" v-amount="display(edit)" class="cell" type="text" inputmode="decimal"
           autocomplete="off" :disabled="disabled"
           :aria-label="[draft.line.drawing_no, row.quantity + draft.line.unit_name, edit.spec.field === 'diameter_mm' ? '直径' : label].join(' ')"
@@ -114,6 +120,7 @@ async function editMaterial(event: Event) {
 </template>
 
 <style scoped>
+.saved-material { white-space: normal; overflow-wrap: anywhere; }
 td {
   height: 34px;
   padding: 0 5px;

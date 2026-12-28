@@ -18,7 +18,7 @@ const directory = fileURLToPath(
 );
 const output = await build({
   stdin: {
-    contents: `export {tierAmount} from "./manualCost";export * as costSheet from "./costSheet";export {default as PartRows} from ${JSON.stringify(path.join(directory, "MaterialRows.vue"))};export {default as CostGrid} from ${JSON.stringify(path.join(directory, "ProcessCostGrid.vue"))};export {default as DrawingWindow} from ${JSON.stringify(path.join(directory, "CostDrawingWindow.vue"))};export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
+    contents: `export {default as Viewer} from "./ManualCostDialog.vue";export {tierAmount} from "./manualCost";export * as costSheet from "./costSheet";export {default as PartRows} from ${JSON.stringify(path.join(directory, "MaterialRows.vue"))};export {default as CostGrid} from ${JSON.stringify(path.join(directory, "ProcessCostGrid.vue"))};export {default as DrawingWindow} from ${JSON.stringify(path.join(directory, "CostDrawingWindow.vue"))};export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
     resolveDir: directory,
   },
   bundle: true,
@@ -71,7 +71,7 @@ const output = await build({
         }));
         builder.onLoad({ filter: /\.vue$/ }, (args) => {
           if (
-            !/\/(QuotationPage|BatchManualCost|ProcessCostGrid|MaterialRows|CostDrawingWindow|CncAdoptionPanel|quoting\/index)\.vue$/.test(
+            !/\/(QuotationPage|ManualCostDialog|BatchManualCost|ProcessCostGrid|MaterialRows|CostDrawingWindow|CncAdoptionPanel|quoting\/index)\.vue$/.test(
               args.path.replaceAll("\\", "/"),
             )
           )
@@ -98,7 +98,7 @@ new Function("require", "module", "exports", output.outputFiles[0].text)(
   module.exports,
 );
 const { Desk, Page, Panel, Workbench, DrawingWindow, CostGrid } = module.exports;
-module.exports.PartRows.render = CostGrid.render = DrawingWindow.render = Desk.render = Page.render = Panel.render = Workbench.render = () => null;
+module.exports.Viewer.render = module.exports.PartRows.render = CostGrid.render = DrawingWindow.render = Desk.render = Page.render = Panel.render = Workbench.render = () => null;
 const renderer = createRenderer({
   createElement: (tag) => ({ tag, children: [] }),
   createText: (text) => ({ text }),
@@ -2342,16 +2342,61 @@ test("初审按主数量带入预计交期，保留已有交期，允许调整�
     state.server.can_approve = true;
     state.server.lines.forEach((line,i) => Object.assign(line, {
       unit_price:20, engineering_unit_price:20, quoted_material:"AL6082", status_code:"review",
-      lead_days:i ? 14 : null, lead_estimates:[{quantity:"99999",days:42},{quantity:String(line.quantity),days:19}]
+      lead_days:i === 1 ? 14 : null, lead_estimates:[{quantity:"99999",days:42},
+        {quantity:String(line.quantity),days:i === 2 ? null : 19, suggested_days:i === 2 ? 9 : 19, missing:i === 2 ? ["汇率"] : []}]
     }));
   });
   try {
     assert.equal(f.page.draft.lines[0].lead_days,19);
     assert.equal(f.page.draft.lines[1].lead_days,14);
+    assert.equal(f.page.draft.lines[2].lead_days,9);
     f.page.draft.lines[0].lead_days = 21;
     await f.page.action("approve");
     assert.equal(f.server.lines[0].lead_days,21);
   } finally {
+    f.cleanup();
+  }
+});
+
+test("只读核价工作台定位已完成货品，保留旧工时和各档工程原价，查看不写回", async () => {
+  const f = await fixture(state => {
+    Object.assign(state.server.lines[0], {
+      status_code: "sales_adjustment", quantity: 100, quoted_material: "铸铝",
+      engineering_unit_price: 1300.18, unit_price: 1550,
+      manual_cost: { shape:"round", length_mm:150, diameter_mm:155, density:2.75,
+        price_per_kg:30, minutes:800, hourly_rate:80 },
+      quantity_tiers: [{quantity:250, engineering_unit_price:1250, unit_price:1500},
+        {quantity:1000, engineering_unit_price:1100, unit_price:1450}],
+    });
+    Object.assign(state.server.lines[1], {
+      status_code:"quoted", engineering_unit_price:55, unit_price:72,
+      manual_cost:{mode:"process", rows:[{quantity:10,costs:{cnc3:25}}],
+        additional_materials:[{name:"螺母",usage:2,unit_name:"个",unit_price:5}],tooling_amount:200},
+    });
+    state.server.lines[2].manual_cost = {mode:"process",rows:[]};
+  });
+  const app = renderer.createApp(module.exports.Viewer, {
+    lines:f.page.savedCostLines, currency:"CNY", quoteId:"quote", disabled:false,
+  });
+  const view = app.mount({children:[]}).$.setupState;
+  try {
+    assert.equal(f.page.savedCostLines.length,2);
+    const before = JSON.stringify(f.page.draft);
+    const {savedDetails} = module.exports.costSheet;
+    view.open("line-2");
+    assert.equal(view.current.line.id,"line-2");
+    assert.deepEqual(savedDetails(view.current,0).parts.map(p=>p.amount),["10.00","25.00","20.00"]);
+    view.continuous = true;
+    view.search = f.page.draft.lines[0].drawing_no;
+    await nextTick();
+    assert.equal(view.filtered.length,1);
+    assert.deepEqual([0,1,2].map(i=>savedDetails(view.current,i).price),[1300.18,1250,1100]);
+    assert.deepEqual(savedDetails(view.current,0).parts.map(p=>p.amount),["233.51","1066.67"]);
+    assert.deepEqual(savedDetails(view.current,1).parts,[]);
+    assert.equal(view.save,undefined);
+    assert.equal(JSON.stringify(f.page.draft),before);
+  } finally {
+    app.unmount();
     f.cleanup();
   }
 });

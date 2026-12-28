@@ -5,7 +5,7 @@ import { ElMessage } from "element-plus";
 import { requiresWeight } from "./validation";
 import { displayedMaterial, tierAmount, commonCosts, type CommonCosts, pastedCosts, storedUnitPrice, toolingShare, unitCost } from "./manualCost";
 
-import { pricingError, costDetails, keepOriginal, toolingAmount, sheetHeaders, operations, parameters, extra, operationCost, type Column, type CostDraft } from "./costSheet";
+import { savedDetails, pricingError, costDetails, keepOriginal, toolingAmount, sheetHeaders, operations, parameters, extra, operationCost, type Column, type CostDraft } from "./costSheet";
 import MaterialRows from "./MaterialRows.vue";
 import type { MaterialOption } from "./manualCost";
 import ContinuousCostRows from "./ContinuousCostRows.vue";
@@ -113,6 +113,7 @@ function showDetail(event: MouseEvent) {
 const detailData = computed(() => {
   if (!detail.value) return;
   const { draft, tier, stored } = detail.value;
+  if (props.readonly) return savedDetails(draft, tier);
   const row = draft.breakdown[tier];
   const common = commonCosts(draft.form, draft.materials);
   const tooling = toolingAmount(draft);
@@ -183,7 +184,7 @@ function fillEmpty() {
 <template>
   <div class="sheet" :class="{ multi: drafts, pinned: drafts && shown('drawing') }">
     <div class="toolbar">
-      <el-popover v-if="!readonly" trigger="click" placement="bottom-start" :width="456">
+      <el-popover trigger="click" placement="bottom-start" :width="456">
         <template #reference>
           <el-button size="small" type="primary" plain
             >显示列（{{ selected.length }}/{{ headers.length }}）</el-button
@@ -251,7 +252,7 @@ function fillEmpty() {
                           : label)
               "
             >
-              <span v-if="!readonly" class="grip" title="拖动调整列宽" @pointerdown.stop.prevent="resize($event,key)"></span>
+              <span class="grip" title="拖动调整列宽" @pointerdown.stop.prevent="resize($event,key)"></span>
               {{ label }}<small v-if="rules.get(key)?.pricing === 'reference'"> · 参考</small>
               <small v-else-if="key !== 'tooling' && rules.get(key)?.pricing === 'spread'"> · 分摊</small>
             </th>
@@ -260,7 +261,7 @@ function fillEmpty() {
         <template v-if="drafts">
           <template v-for="draft in drafts" :key="draft.line.id">
             <ContinuousCostRows
-              :draft="draft"
+              :draft="draft" :readonly="readonly"
               :headers="visibleHeaders"
               :active="draft.line.id === line.id"
               :status="progress?.get(draft.line.id)"
@@ -270,9 +271,9 @@ function fillEmpty() {
             >
               <template #material><slot name="material" /></template>
             </ContinuousCostRows>
-            <MaterialRows v-if="draft.line.id === line.id || draft.materials?.length"
+            <MaterialRows v-if="(!readonly && draft.line.id === line.id) || draft.materials?.length"
               :items="draft.materials || []" :rows="draft.breakdown" :cols="visibleHeaders.length"
-              :library="library" :currency="currency" :unit="draft.line.unit_name" :disabled="disabled"
+              :library="library" :currency="currency" :unit="draft.line.unit_name" :disabled="disabled" :readonly="readonly"
               @activate="emit('activate', draft)" />
           </template>
         </template>
@@ -352,7 +353,7 @@ function fillEmpty() {
           :library="library" :currency="currency" :unit="unit" :disabled="disabled" :readonly="readonly" />
       </table>
     </div>
-    <el-dialog v-if="!readonly" v-model="detailOpen" append-to-body title="单件价格明细" width="min(440px, 94vw)">
+    <el-dialog v-model="detailOpen" append-to-body title="单件价格明细" width="min(440px, 94vw)">
       <template v-if="detailData">
         <strong>{{ detailData.title }} · {{ currency }} / {{ unit }}（未税）</strong>
         <p v-if="detailData.material">{{ detailData.material }}</p>
@@ -362,7 +363,7 @@ function fillEmpty() {
           </div>
         </div>
         <div v-if="detailData.issue">{{ detailData.issue }}</div>
-        <strong v-if="!detailData.issue || detail?.stored">单件价格　{{ detailData.price?.toFixed(2) ?? "待填写" }}</strong>
+        <strong v-if="readonly || !detailData.issue || detail?.stored">单件价格　{{ detailData.price?.toFixed(2) ?? "待填写" }}</strong>
       </template>
     </el-dialog>
     <div :key="line.id" class="supplement">
@@ -384,7 +385,7 @@ function fillEmpty() {
             :aria-label="row.quantity + unit + label"
           />
         </label>
-        <span>每件开模费 {{ toolingShare(row.tooling_amount ?? tooling, row.quantity).toFixed(2) }}</span>
+        <span v-if="!readonly || (row.tooling_amount ?? tooling) != null">每件开模费 {{ toolingShare(row.tooling_amount ?? tooling, row.quantity).toFixed(2) }}</span>
       </div>
     </div>
   </div>

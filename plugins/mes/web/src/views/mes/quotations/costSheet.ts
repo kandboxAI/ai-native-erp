@@ -1,5 +1,5 @@
 import type { AdditionalMaterial, ManualField, ProcessCostKey, ProcessCostRow, QuoteLine } from "./api";
-import { materialLines, purchaseCents, purchasePrice, chargeCents, commonCosts, costForm, costIssue, stockForm, toolingShare, unitCost, type CostRow } from "./manualCost";
+import { processRows, storedUnitPrice, materialLines, purchaseCents, purchasePrice, chargeCents, commonCosts, costForm, costIssue, stockForm, toolingShare, unitCost, type CostRow } from "./manualCost";
 
 export type CostDraft = CostRow & {
   line: QuoteLine;
@@ -11,6 +11,49 @@ export type CostDraft = CostRow & {
   originalPricing?: string;
   repriceLegacy?: boolean;
 };
+// 只读工作台使用保存的核价参数和分档原价，不带入当前规则、草稿或 AI 建议。
+export function savedCostRow(line: QuoteLine): CostDraft {
+  const cost = line.manual_cost;
+  const process = cost && "mode" in cost ? cost : undefined;
+  const breakdown = processRows(line);
+  return {
+    line, material: line.quoted_material || "", baseline: "", breakdown,
+    form: costForm(line), fields: process?.fields_snapshot,
+    materials: materialLines(cost, breakdown),
+    tooling: process?.tooling_amount == null ? undefined : Number(process.tooling_amount)
+  };
+}
+
+// 旧版仅记录主档工时，其他数量档只保存了工程单价。
+export function savedLabor(draft: CostDraft, tier: number) {
+  const { minutes, hourly_rate } = draft.form;
+  if (tier || minutes == null || hourly_rate == null) return;
+  const product = BigInt(Math.round(minutes * 1000)) * BigInt(Math.round(hourly_rate * 100));
+  return Number((product + BigInt(30000)) / BigInt(60000)) / 100;
+}
+
+export function savedDetails(draft: CostDraft, tier: number) {
+  const row = draft.breakdown[tier];
+  const price = storedUnitPrice(draft.line, tier);
+  const saved = draft.line.manual_cost;
+  const process = saved && "mode" in saved ? saved : undefined;
+  const common = commonCosts(draft.form, draft.materials);
+  const material = process?.rows.find(r => Number(r.quantity) === row.quantity)?.costs.material;
+  const parts = !process && tier ? [] : costDetails(row, draft.tooling, common, draft.fields);
+  if (material != null) {
+    const i = parts.findIndex(p => p.name === "材料费（自动）");
+    parts.splice(Math.max(0, i), i < 0 ? 0 : 1, { name: "历史材料费", amount: Number(material).toFixed(2), formula: "" });
+  }
+  const labor = savedLabor(draft, tier);
+  if (labor != null) parts.push({ name: "历史加工费", amount: labor.toFixed(2),
+    formula: draft.form.minutes + " 分钟 ÷ 60 × " + draft.form.hourly_rate });
+  return {
+    title: draft.line.drawing_no + " · " + row.quantity + draft.line.unit_name,
+    material: "", parts, price,
+    issue: parts.length ? "按保存时的工程原价展示" : "该档仅保存了工程原价，无分项明细"
+  };
+}
+
 export function toolingAmount(row: CostDraft) {
   const fee = row.line.additional_items?.find(f => f.is_requested && f.item_code === "tooling");
   return fee ? fee.engineering_amount ?? undefined : row.tooling;

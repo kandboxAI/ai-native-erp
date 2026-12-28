@@ -483,7 +483,7 @@ def test_engineering_and_independent_approval(store):
     quote = price(store, submit(store))
     quote = run(service.command(quote["id"], "finish", QuotationCommand(version_no=quote["version_no"]), store.user))
     assert quote["status_code"] == "review"
-    assert quote["lines"][0]["lead_days"] is None
+    assert quote["lines"][0]["lead_days"] == 3
     with pytest.raises(AppException, match="本人审核"):
         run(service.approve(quote["id"], approval(quote), store.user))
     with pytest.raises(AppException, match="当前询价状态"):
@@ -765,7 +765,7 @@ def test_self_review_respects_all_three_permission_scopes(store, limited):
     assert error.value.status_code == 404
     loaded = run(service.detail(quote["id"], store.user))
     assert loaded["version_no"] == quote["version_no"] and loaded["status_code"] == "review"
-    assert loaded["lines"][0]["lead_days"] is None
+    assert loaded["lines"][0]["lead_days"] == 3
 
 
 def test_self_review_permission_still_requires_ordinary_approval_and_final_delivery(store):
@@ -807,7 +807,7 @@ def test_final_delivery_requires_approval_permission_and_cannot_bypass_review(st
     with pytest.raises(AppException, match="最终交期"):
         run(service.command(quote["id"], "approve", QuotationCommand(version_no=quote["version_no"]), store.reviewer))
     loaded = run(service.detail(quote["id"], store.reviewer))
-    assert loaded["status_code"] == "review" and loaded["lines"][0]["lead_days"] is None
+    assert loaded["status_code"] == "review" and loaded["lines"][0]["lead_days"] == 3
 
 
 @pytest.mark.parametrize("invalid", ["foreign", "duplicate", "stale"])
@@ -825,7 +825,7 @@ def test_invalid_delivery_approval_does_not_update_quote(store, invalid):
         run(service.approve(quote["id"], body, store.reviewer))
     loaded = run(service.detail(quote["id"], store.reviewer))
     assert loaded["status_code"] == "review" and loaded["version_no"] == quote["version_no"]
-    assert loaded["lines"][0]["lead_days"] is None
+    assert loaded["lines"][0]["lead_days"] == 3
 
 
 def test_business_cannot_mutate_engineering_fields(store):
@@ -1053,6 +1053,7 @@ def test_manual_cost_reopen_and_tier_prices(store):
     assert Decimal(reopened["lines"][0]["manual_cost"]["cny_price_per_kg"]) == 143
     saved = reopened["lines"][0]
     assert saved["manual_cost"]["minutes"] == "6"
+    assert saved["lead_days"] == 4
     assert [Decimal(t["unit_price"]) for t in saved["quantity_tiers"]] == [Decimal("12.80"), Decimal("9.99")]
     payload.update(manual_cost=None, unit_price="15.00")
     direct = run(service.engineering(quote["id"], EngineeringBody(
@@ -1326,6 +1327,7 @@ def test_partial_engineering_submit_lets_review_start_while_remaining_lines_cont
     ]), store.user, submit=True))
     assert quote["status_code"] == "pricing"
     assert quote["lines"][0]["status_code"] == "review" and quote["lines"][1]["status_code"] == "pending"
+    assert [line["lead_days"] for line in quote["lines"]] == [3, None]
     assert quote["line_progress"]["review"] == 1 and quote["line_progress"]["pending"] == 1
     approved = run(service.approve(quote["id"], QuotationApprovalBody(version_no=quote["version_no"], lines=[
         dict(id=first["id"], lead_days=14)]), store.reviewer))
@@ -1340,6 +1342,7 @@ def test_partial_engineering_submit_lets_review_start_while_remaining_lines_cont
         dict(id=second["id"], quoted_material="AL6082", weight_kg="0.2", unit_price="8.50", fees=[dict(item_code="tooling", amount="100")]),
     ]), store.user, submit=True))
     assert continued["lines"][1]["status_code"] == "review"
+    assert [line["lead_days"] for line in continued["lines"]] == [14, 3]
     assert continued["line_progress"]["review"] == 1 and continued["line_progress"]["final_review"] == 1
     assert continued["status_code"] != "quoted"
     calls = []
@@ -1607,7 +1610,7 @@ def test_adopt_binds_real_snapshot_and_uses_confirmed_currency_conversion(store,
     assert adopted["currency"] == "EUR"
     assert adopted["lines"][0]["unit_price"] == "10.00"
     assert adopted["lines"][0]["adopted_cnc_quote_id"] == str(cnc_quote_id)
-    assert adopted["lines"][0]["lead_days"] is None
+    assert adopted["lines"][0]["lead_days"] == 3
     assert adopted["status_code"] == "pricing"
     assert run(module.cnc_repo.quotes(None, part_id))[0].approved_by is None
     with Session(store.engine) as session:
@@ -1735,7 +1738,7 @@ def test_batch_adoption_commits_valid_rows_once_and_reports_individual_failures(
     assert quote["currency"] == "EUR" and quote["status_code"] == "pricing"
     assert [row["unit_price"] for row in quote["lines"]] == ["10.00", None, "10.00"]
     assert [row["weight_kg"] for row in quote["lines"]] == [None, None, "0.162000"]
-    assert all(row["lead_days"] is None for row in quote["lines"])
+    assert [row["lead_days"] for row in quote["lines"]] == [3, None, 3]
     assert quote["events"][-1]["note"].startswith("批量采用 2 项核价")
     assert len(quote["events"]) == len(case.quote["events"]) + 1
     loaded = run(service.detail(case.quote["id"], case.user))
@@ -1891,7 +1894,7 @@ def test_blank_prices_are_filled_from_ai_snapshot_in_quotation_currency(store, m
     assert all(item["is_success"] for item in result["items"])
     assert all(item["unit_price"] == expected for item in result["quotation"]["lines"])
     assert result["quotation"]["status_code"] == "pricing"
-    assert all(item["lead_days"] is None for item in result["quotation"]["lines"])
+    assert all(item["lead_days"] == 3 for item in result["quotation"]["lines"])
     assert "AI 核价自动回填 3 项" in result["quotation"]["events"][-1]["note"]
     if rate:
         assert f"1 {currency} = {rate} CNY" in result["quotation"]["events"][-1]["note"]
@@ -2501,7 +2504,7 @@ def test_manual_field_configuration_and_frozen_pricing(store, monkeypatch):
     costs = dict(fee_laser=20, fee_setup="100.05", fee_ref=700)
     saved = price(quote, fields, costs)
     estimate = saved["lines"][0]["lead_estimates"][0]
-    assert estimate["days"] == 7
+    assert saved["lines"][0]["lead_days"] == estimate["days"] == 7
     assert estimate["hours"] == 24.5 and estimate["machining_days"] == 3
     assert Decimal(saved["lines"][0]["unit_price"]) == Decimal("30.01")
     data = rules()
@@ -2552,6 +2555,7 @@ def test_serial_lead_time_by_tier():
     assert b["hours"] == 101 and b["days"] == 20
     assert estimate_lead(line, "EUR", "7", rates)[0]["days"] == 79
     partial = estimate_lead(line, "EUR", None, {})[0]
+    assert partial["suggested_days"] == 9
     assert partial["days"] is None and "汇率" in partial["missing"] and "CNC三轴" in partial["missing"]
     line.quoted_material, line.surface_treatment, line.heat_treatment = "", "无", "-"
     assert estimate_lead(line, "CNY", None, rates)[0]["fixed_days"] == 3
