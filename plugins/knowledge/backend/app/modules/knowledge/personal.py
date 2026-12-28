@@ -339,7 +339,7 @@ async def create_folder(user, folder_id, name):
         return result
 
 
-async def save_file(user, folder_id, file_id):
+async def save_file(user, folder_id, file_id, *, prefetched_content: bytes | None = None):
     if user.org_id is None:
         raise AppException("当前账号未关联组织", status_code=403)
     async with get_session_context() as session:
@@ -348,7 +348,10 @@ async def save_file(user, folder_id, file_id):
             raise AppException("个人知识库需要当前组织有且仅有一个启用的知识引擎连接，请联系管理员", status_code=409)
         path = await folder_path(session, user, folder_id, connection_id=connection_id, cutoff_at=cutoff_at)
         await repo.lock_library(session, user)
-        _, content = await files.read_pending_for_ingest(session, file_id, user=user, org_id=user.org_id, scene_code=repo.SCENE)
+        ingest_kwargs = {"prefetched_content": prefetched_content} if prefetched_content is not None else {}
+        _, content = await files.read_pending_for_ingest(
+            session, file_id, user=user, org_id=user.org_id, scene_code=repo.SCENE, **ingest_kwargs,
+        )
         saved = await bind_file(session, user, folder_id, file_id, connection_id=connection_id)
         engine, base_no = await engine_base(session, user)
         try:
@@ -444,7 +447,7 @@ async def match_files(user, file_names):
         }
 
 
-async def replace_file(user, target_file_id, new_file_id):
+async def replace_file(user, target_file_id, new_file_id, *, prefetched_content: bytes | None = None):
     """用新上传的文件覆盖个人知识库中的已有文件，递增版本号并清理旧副本。"""
     if user.org_id is None:
         raise AppException("当前账号未关联组织", status_code=403)
@@ -461,8 +464,9 @@ async def replace_file(user, target_file_id, new_file_id):
         )
         if previous is None:
             raise AppException("原文件不存在或已更新，请刷新后重试", status_code=404)
+        ingest_kwargs = {"prefetched_content": prefetched_content} if prefetched_content is not None else {}
         pending, content = await files.read_pending_for_ingest(
-            session, new_file_id, user=user, org_id=user.org_id, scene_code=repo.SCENE,
+            session, new_file_id, user=user, org_id=user.org_id, scene_code=repo.SCENE, **ingest_kwargs,
         )
         if previous.content_md5 and pending.content_md5 == previous.content_md5:
             raise AppException(
@@ -575,7 +579,7 @@ async def replace_uploaded_file(user, payload):
     uploaded = await files.upload_bytes(
         scene_code=repo.SCENE, file_name=name, content_type=content_type, content=content, user=user,
     )
-    return await replace_file(user, payload.target_file_id, UUID(uploaded["id"]))
+    return await replace_file(user, payload.target_file_id, UUID(uploaded["id"]), prefetched_content=content)
 
 
 async def upload_file(user, payload):
@@ -594,7 +598,7 @@ async def upload_file(user, payload):
         raise AppException("文件名称无效", status_code=422)
     uploaded = await files.upload_bytes(scene_code=repo.SCENE, file_name=name,
                                        content_type=content_type, content=content, user=user)
-    return await save_file(user, payload.folder_id, UUID(uploaded["id"]))
+    return await save_file(user, payload.folder_id, UUID(uploaded["id"]), prefetched_content=content)
 
 
 async def file_link(user, file_id):

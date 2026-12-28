@@ -185,22 +185,28 @@ class FileService:
             raise AppException("原件绑定与当前业务版本不一致", status_code=409)
         return row, await self._ingest_content(row, scene_code)
 
-    async def _ingest_content(self, row, scene_code):
+    async def _ingest_content(self, row, scene_code, *, prefetched_content: bytes | None = None):
         target_scene = scene(scene_code)
         if row.content_type not in target_scene.content_types() or not 0 < row.file_size <= target_scene.max_bytes:
             raise AppException("文件类型或大小不符合当前场景", status_code=422)
-        content = await get_storage(row.storage_backend).read(row.storage_key, max_bytes=target_scene.max_bytes)
+        content = (
+            prefetched_content
+            if prefetched_content is not None
+            else await get_storage(row.storage_backend).read(row.storage_key, max_bytes=target_scene.max_bytes)
+        )
         if len(content) != row.file_size or base64.b64encode(hashlib.md5(content).digest()).decode() != row.content_md5:
             raise AppException("原件已变化，请重新上传", status_code=409)
         return content
 
-    async def read_pending_for_ingest(self, session, file_id, *, user, org_id, scene_code):
+    async def read_pending_for_ingest(
+        self, session, file_id, *, user, org_id, scene_code, prefetched_content: bytes | None = None,
+    ):
         """仅在所属业务的事务中读取当前用户、组织及场景内已核验的待绑定原件。"""
         row = await repository.upload_for_ingest(session, file_id)
         if (row is None or row.status_code != STATUS_PENDING or row.uploader_user_id != user.user_id
                 or row.org_id != org_id or row.scene_code != scene_code or row.expires_at < local_now()):
             raise AppException("文件未就绪、已使用或不属于当前用户和组织", status_code=422)
-        return row, await self._ingest_content(row, scene_code)
+        return row, await self._ingest_content(row, scene_code, prefetched_content=prefetched_content)
 
     # ───────── 上传 ─────────
     async def create_upload_ticket(

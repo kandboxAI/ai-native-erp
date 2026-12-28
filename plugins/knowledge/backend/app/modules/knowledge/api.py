@@ -92,6 +92,12 @@ class SharedLibraryUpload(PersonalUpload):
     base_id: UUID
 
 
+class SharedLibraryFileBind(RequestModel):
+    base_id: UUID
+    folder_id: UUID | None = None
+    uploaded_file_id: UUID
+
+
 class SharedLibraryMatchRequest(RequestModel):
     base_id: UUID
     file_names: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]] = Field(min_length=1, max_length=50)
@@ -101,6 +107,14 @@ class SharedLibraryRevisionUpload(FileDocumentUpload):
     base_id: UUID
     document_id: UUID
     base_source_hash_snapshot: str = Field(pattern=r"^(|[0-9a-f]{64})$")
+    change_reason: str = Field(default="", max_length=2000)
+
+
+class SharedLibraryRevisionBind(RequestModel):
+    base_id: UUID
+    document_id: UUID
+    base_source_hash_snapshot: str = Field(pattern=r"^(|[0-9a-f]{64})$")
+    uploaded_file_id: UUID
     change_reason: str = Field(default="", max_length=2000)
 
 
@@ -332,7 +346,14 @@ async def material_shared(payload: SharedLibraryBrowse, user: AuthenticatedUser 
 
 
 @material_router.post("/contribute")
-async def material_contribute(payload: SharedLibraryUpload | PersonalContribution, user: AuthenticatedUser = Contributor):
+async def material_contribute(
+    payload: SharedLibraryUpload | SharedLibraryFileBind | PersonalContribution,
+    user: AuthenticatedUser = Contributor,
+):
+    if isinstance(payload, SharedLibraryFileBind):
+        return success_response(await governance.contribute_uploaded_file(
+            payload.base_id, payload.uploaded_file_id, user, folder_id=payload.folder_id, submit_on_upload=True,
+        ))
     upload = await personal.copy_for_contribution(user, payload.file_id) if isinstance(payload, PersonalContribution) else payload
     return success_response(await governance.upload_document(
         payload.base_id, upload, user, folder_id=payload.folder_id, submit_on_upload=True,
@@ -346,9 +367,19 @@ async def material_match_documents(payload: SharedLibraryMatchRequest, user: Aut
 
 @material_router.post("/revise")
 async def material_revise(
-    payload: SharedLibraryRevisionUpload | PersonalRevisionContribution,
+    payload: SharedLibraryRevisionUpload | SharedLibraryRevisionBind | PersonalRevisionContribution,
     user: AuthenticatedUser = Contributor,
 ):
+    if isinstance(payload, SharedLibraryRevisionBind):
+        return success_response(await governance.revise_document_from_file(
+            payload.base_id,
+            payload.document_id,
+            payload.uploaded_file_id,
+            user,
+            base_source_hash_snapshot=payload.base_source_hash_snapshot,
+            change_reason=payload.change_reason,
+            submit_on_upload=True,
+        ))
     if isinstance(payload, PersonalRevisionContribution):
         copied = await personal.copy_for_contribution(user, payload.file_id)
         upload = SharedLibraryRevisionUpload(

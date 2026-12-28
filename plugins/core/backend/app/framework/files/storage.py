@@ -198,8 +198,15 @@ class OssStorage:
         import oss2
 
         settings = get_settings()
-        endpoint = settings.oss_endpoint or f"https://oss-{settings.oss_region}.aliyuncs.com"
-        self._bucket = oss2.Bucket(oss2.Auth(settings.oss_access_key_id, settings.oss_access_key_secret), endpoint, settings.oss_bucket_files)
+        auth = oss2.Auth(settings.oss_access_key_id, settings.oss_access_key_secret)
+        public_endpoint = settings.oss_endpoint or f"https://oss-{settings.oss_region}.aliyuncs.com"
+        internal_endpoint = (settings.oss_internal_endpoint or "").strip() or public_endpoint
+        self._bucket = oss2.Bucket(auth, public_endpoint, settings.oss_bucket_files)
+        self._io_bucket = (
+            self._bucket
+            if internal_endpoint == public_endpoint
+            else oss2.Bucket(auth, internal_endpoint, settings.oss_bucket_files)
+        )
 
     def upload_target(self, key: str, *, content_type: str, content_md5: str, expires: int) -> UploadTarget:
         headers = {"Content-Type": content_type, "Content-MD5": content_md5}
@@ -210,13 +217,13 @@ class OssStorage:
         import oss2
 
         try:
-            head = await asyncio.to_thread(self._bucket.head_object, key)
+            head = await asyncio.to_thread(self._io_bucket.head_object, key)
         except oss2.exceptions.NotFound:
             return None
         width = height = None
         if image:
             try:
-                result = await asyncio.to_thread(self._bucket.get_object, key, process="image/info")
+                result = await asyncio.to_thread(self._io_bucket.get_object, key, process="image/info")
                 info = json.loads(result.read())
                 width, height = int(info["ImageWidth"]["value"]), int(info["ImageHeight"]["value"])
             except (oss2.exceptions.OssError, KeyError, ValueError):
@@ -230,17 +237,17 @@ class OssStorage:
         return self._bucket.sign_url("GET", key, expires, params=params, slash_safe=True)
 
     async def delete(self, key: str) -> None:
-        await asyncio.to_thread(self._bucket.delete_object, key)
+        await asyncio.to_thread(self._io_bucket.delete_object, key)
 
     async def put(self, key: str, content: bytes, *, content_type: str, content_md5: str) -> None:
-        await asyncio.to_thread(self._bucket.put_object, key, content, headers={"Content-Type": content_type, "Content-MD5": content_md5})
+        await asyncio.to_thread(self._io_bucket.put_object, key, content, headers={"Content-Type": content_type, "Content-MD5": content_md5})
 
     async def read(self, key: str, *, max_bytes: int) -> bytes:
         import oss2
 
         def read_bounded():
             try:
-                source = self._bucket.get_object(key)
+                source = self._io_bucket.get_object(key)
             except oss2.exceptions.NoSuchKey:
                 raise AppException("文件不存在", status_code=404) from None
             try:

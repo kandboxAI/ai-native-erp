@@ -66,7 +66,10 @@ async def version_context(session, version_id, user, permission):
     return row, document, base, connection
 
 
-async def create_document(base_id, payload, user, *, from_file=False, folder_id=None, submit_on_upload=False):
+async def create_document(
+    base_id, payload, user, *, from_file=False, folder_id=None, submit_on_upload=False,
+    prefetched_content: bytes | None = None,
+):
     permission = access.contribution_permission(user)
     async with get_session_context() as session:
         await repo.require_version_schema(session)
@@ -74,7 +77,10 @@ async def create_document(base_id, payload, user, *, from_file=False, folder_id=
         if folder_id is not None:
             rows = await repo.document_folders(session, base.id, base.org_id)
             folders.folder_path({row.id: row for row in rows}, folder_id)
-        result, content_hash = await save_new_document(session, base, payload, user, from_file=from_file, folder_id=folder_id)
+        result, content_hash = await save_new_document(
+            session, base, payload, user, from_file=from_file, folder_id=folder_id,
+            prefetched_content=prefetched_content,
+        )
         await session.commit()
     if submit_on_upload:
         submitted = await submit_uploaded_file(result["latest_version_id"], content_hash, user, payload.starter_choices)
@@ -100,11 +106,14 @@ async def _reject_duplicate_file_in_base(session, base_id, file_hash, user, *, c
     raise AppException("该知识库中已存在内容完全相同的文件，无需重复上传", status_code=409)
 
 
-async def save_new_document(session, base, payload, user, *, from_file, folder_id=None):
+async def save_new_document(
+    session, base, payload, user, *, from_file, folder_id=None, prefetched_content: bytes | None = None,
+):
     file = content = file_hash = None
     if from_file:
+        ingest_kwargs = {"prefetched_content": prefetched_content} if prefetched_content is not None else {}
         file, content = await access.file_service.read_pending_for_ingest(
-            session, payload.file_id, user=user, org_id=base.org_id, scene_code=access.UPLOAD_SCENE,
+            session, payload.file_id, user=user, org_id=base.org_id, scene_code=access.UPLOAD_SCENE, **ingest_kwargs,
         )
         file_hash = hashlib.sha256(content).hexdigest()
         await _reject_duplicate_file_in_base(session, base.id, file_hash, user)
@@ -162,7 +171,22 @@ async def upload_document(base_id, payload, user, *, folder_id=None, submit_on_u
         content=content, user=user,
     )
     return await create_document(base_id, FileDocumentCreate(file_id=UUID(uploaded["id"])), user,
-                                 from_file=True, folder_id=folder_id, submit_on_upload=submit_on_upload)
+                                 from_file=True, folder_id=folder_id, submit_on_upload=submit_on_upload,
+                                 prefetched_content=content)
+
+
+async def contribute_uploaded_file(base_id, uploaded_file_id, user, *, folder_id=None, submit_on_upload=True):
+    """绑定客户端已直传对象存储的待使用附件并提交共享知识文档。"""
+    permission = access.contribution_permission(user)
+    async with get_session_context() as session:
+        await repo.require_version_schema(session)
+        base = await access.get(session, KbKnowledgeBase, base_id, user, permission)
+        if base.org_id != user.org_id:
+            raise AppException("只能向当前组织的知识库上传文件", status_code=403)
+    return await create_document(
+        base_id, FileDocumentCreate(file_id=uploaded_file_id), user,
+        from_file=True, folder_id=folder_id, submit_on_upload=submit_on_upload,
+    )
 
 
 def _decode_upload_bytes(payload, *, submit_on_upload=True):
@@ -379,10 +403,96 @@ async def upload_document_revision(base_id, document_id, payload, user, *, submi
         ),
         user,
         submit_on_upload=submit_on_upload,
+        prefetched_content=content,
     )
     return {
         "id": str(document_id),
         "document_name": payload.file_name,
+        "latest_version_id": revision.get("version_id"),
+        "version_status_code": revision.get("status_code"),
+        "publish_status_code": revision.get("publish_status_code"),
+        "submission_error": revision.get("submission_error"),
+    }
+
+
+async def revise_document_from_file(
+    base_id, document_id, uploaded_file_id, user, *,
+    base_source_hash_snapshot="", change_reason="", submit_on_upload=True,
+):
+    """绑定客户端已直传对象存储的替代原件（或 Markdown 修订）并按库规则提交。"""
+    permission = access.contribution_permission(user)
+    async with get_session_context() as session:
+        await repo.require_version_schema(session)
+        base = await access.get(session, KbKnowledgeBase, base_id, user, permission)
+        if base.org_id != user.org_id or not base.is_active:
+            raise AppException("只能向当前组织已启用的知识库上传文件", status_code=403)
+        document = await access.get(session, KbDocument, document_id, user, permission)
+        if document.knowledge_base_id != base.id or document.org_id != base.org_id:
+            raise AppException("目标文档不属于所选知识库", status_code=409)
+        versions = await repo.version_history(session, [document.id], limit=1)
+        latest = versions[0] if versions else None
+        doc_type = latest.source_kind_key if latest else ("manual" if document.is_managed_markdown else "file")
+        pending = await session.get(FileAttachment, uploaded_file_id)
+        pending_name = pending.original_file_name if pending is not None else document.document_name
+    reason = change_reason or "共享协作会话交付更新"
+    if doc_type == "manual":
+        async with get_session_context() as session:
+            pending_row, content = await access.file_service.read_pending_for_ingest(
+                session, uploaded_file_id, user=user, org_id=base.org_id, scene_code=access.UPLOAD_SCENE,
+            )
+        file_name = pending_row.original_file_name
+        if not file_name.lower().endswith(".md"):
+            raise AppException("在线 Markdown 文档只能通过 Markdown 文件更新", status_code=422)
+        if not base_source_hash_snapshot:
+            raise AppException("缺少有效的编辑基线，请刷新后重试", status_code=409)
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            raise AppException("Markdown 文件必须是 UTF-8 编码", status_code=422) from None
+        draft = await save_draft(document_id, DocumentEdit(
+            document_name=file_name,
+            content=text,
+            source_hash_snapshot=base_source_hash_snapshot,
+            change_reason=reason,
+        ), user)
+        try:
+            await access.file_service.discard(uploaded_file_id, user)
+        except Exception:
+            logger.warning("清理在线文档修订临时附件失败 (%s)", uploaded_file_id)
+        if submit_on_upload:
+            async with get_session_context() as session:
+                latest_rows = await repo.version_history(session, [document_id], limit=1)
+                draft_hash = latest_rows[0].content_hash_snapshot if latest_rows else ""
+            submitted = await submit_uploaded_file(draft["version_id"], draft_hash, user)
+            return {
+                "id": str(document_id),
+                "document_name": file_name,
+                "latest_version_id": draft["version_id"],
+                "version_no": draft["version_no"],
+                "version_status_code": submitted["status_code"],
+                "publish_status_code": submitted.get("publish_status_code"),
+                "submission_error": submitted.get("submission_error"),
+            }
+        return {
+            "id": str(document_id),
+            "document_name": file_name,
+            "latest_version_id": draft["version_id"],
+            "version_no": draft["version_no"],
+            "version_status_code": draft["status_code"],
+        }
+    revision = await save_file_revision(
+        document_id,
+        FileDocumentRevision(
+            file_id=uploaded_file_id,
+            base_source_hash_snapshot=base_source_hash_snapshot,
+            change_reason=reason,
+        ),
+        user,
+        submit_on_upload=submit_on_upload,
+    )
+    return {
+        "id": str(document_id),
+        "document_name": pending_name,
         "latest_version_id": revision.get("version_id"),
         "version_status_code": revision.get("status_code"),
         "publish_status_code": revision.get("publish_status_code"),
@@ -675,7 +785,9 @@ async def editor(document_id, user):
             "source_hash_snapshot": document.source_hash_snapshot, "change_reason": ""}
 
 
-async def save_file_revision(document_id, payload, user, *, submit_on_upload=False):
+async def save_file_revision(
+    document_id, payload, user, *, submit_on_upload=False, prefetched_content: bytes | None = None,
+):
     permission = access.contribution_permission(user)
     async with get_session_context() as session:
         document = await access.get(session, KbDocument, document_id, user, permission, for_update=True)
@@ -696,8 +808,11 @@ async def save_file_revision(document_id, payload, user, *, submit_on_upload=Fal
                 document.weknora_knowledge_no, base.weknora_base_no, document.source_hash_snapshot)
             if remote.get("type") != "file":
                 raise AppException("只有文件来源可以上传替代原件", status_code=422)
+        ingest_kwargs = {"prefetched_content": prefetched_content} if prefetched_content is not None else {}
         file, content = await access.file_service.read_pending_for_ingest(
-            session, payload.file_id, user=user, org_id=document.org_id, scene_code=access.UPLOAD_SCENE)
+            session, payload.file_id, user=user, org_id=document.org_id, scene_code=access.UPLOAD_SCENE,
+            **ingest_kwargs,
+        )
         file_hash = hashlib.sha256(content).hexdigest()
         await _reject_duplicate_file_in_base(session, document.knowledge_base_id, file_hash, user, current_document=document)
         row = KbDocumentVersion(org_id=document.org_id, document_id=document.id,

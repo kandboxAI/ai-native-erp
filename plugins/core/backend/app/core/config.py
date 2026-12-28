@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     oss_access_key_secret: str | None = None
     oss_region: str | None = None
     oss_endpoint: str | None = None
+    oss_internal_endpoint: str | None = None  # 可选：同地域内网端点，仅用于服务端读写，签名直传/下载仍用公网 oss_endpoint
     oss_bucket_files: str = "files"
     cors_origins: list[str] = Field(
         default_factory=lambda: [
