@@ -233,6 +233,11 @@ class FileDocumentUpload(RequestModel):
     content_base64: str = Field(min_length=4, max_length=27962028)
 
 
+class FileDocumentUploadBind(RequestModel):
+    uploaded_file_id: UUID
+    expected_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class FileDocumentRevision(UploadSubmission):
     file_id: UUID
     change_reason: str = Field(default="", max_length=2000)

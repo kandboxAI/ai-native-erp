@@ -23,7 +23,7 @@ from .collaboration_schemas import (
 )
 from .models import AiKnowledgeConnection, KbDocument, KbKnowledgeBase, KbReadGrant
 from .schemas import (
-    ConnectionAccess, FileDocumentUpload, FolderCreate, FolderImport, FolderMove, PositionMemoryRead, PositionMemoryWrite, RequestModel,
+    ConnectionAccess, FileDocumentUpload, FileDocumentUploadBind, FolderCreate, FolderImport, FolderMove, PositionMemoryRead, PositionMemoryWrite, RequestModel,
     MarkdownBody, UploadSubmission, BaseOptionsRequest, BaseGrantWrite, BaseGovernanceWrite, VersionRestore, ConnectionSetup, ConnectionWrite, DocumentEdit, DocumentUpdate, DocumentInheritanceWrite, FileDocumentCreate, FileDocumentRevision, GrantBatch, GrantWrite, KnowledgeBaseCreate, ManualDocumentCreate,
     KnowledgeBaseEdit, KnowledgeBaseWrite, PositionBindingWrite, PublicationReconcile, ReadRequest, ReferenceOptionsRequest, SearchRequest, VersionAction, VersionPublish, VersionStatusRequest, VersionSubmit, VersionWithdrawal,
 )
@@ -296,6 +296,7 @@ class CollaborationFiles(RequestModel):
     since: AwareDatetime | None = None
     until: AwareDatetime | None = None
     after_id: UUID | None = None
+    prefer_url: bool = False
 
 
 @material_router.post("/collaboration-files")
@@ -304,6 +305,7 @@ async def collaboration_files(payload: CollaborationFiles, user: AuthenticatedUs
     return success_response(await governance.collaboration_files(
         UUID(member["base_id"]), payload.document_id, payload.page, user,
         since=payload.since, until=payload.until, after_id=payload.after_id,
+        prefer_url=payload.prefer_url,
     ))
 
 
@@ -692,7 +694,15 @@ async def create_file_document(item_id: UUID, payload: FileDocumentCreate, user:
 
 
 @router.post("/bases/{item_id}/documents/upload", summary="上传原件并保存为待送审的 ERP 文件草稿")
-async def upload_file_document(item_id: UUID, payload: FileDocumentUpload, user: AuthenticatedUser = Contributor):
+async def upload_file_document(
+    item_id: UUID,
+    payload: FileDocumentUpload | FileDocumentUploadBind,
+    user: AuthenticatedUser = Contributor,
+):
+    if isinstance(payload, FileDocumentUploadBind):
+        return success_response(await governance.upload_document_from_file(
+            item_id, payload.uploaded_file_id, payload.expected_sha256, user,
+        ))
     return success_response(await governance.upload_document(item_id, payload, user))
 
 

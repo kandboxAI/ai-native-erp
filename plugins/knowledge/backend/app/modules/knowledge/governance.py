@@ -175,6 +175,32 @@ async def upload_document(base_id, payload, user, *, folder_id=None, submit_on_u
                                  prefetched_content=content)
 
 
+async def upload_document_from_file(base_id, uploaded_file_id, expected_sha256, user):
+    """绑定客户端已直传对象存储的待使用附件并核验内容 SHA-256，创建待送审的 ERP 文件草稿。"""
+    permission = access.contribution_permission(user)
+    async with get_session_context() as session:
+        await repo.require_version_schema(session)
+        base = await access.get(session, KbKnowledgeBase, base_id, user, permission)
+        if base.org_id != user.org_id:
+            raise AppException("只能向当前组织的知识库上传文件", status_code=403)
+        file, content = await access.file_service.read_pending_for_ingest(
+            session, uploaded_file_id, user=user, org_id=base.org_id, scene_code=access.UPLOAD_SCENE,
+        )
+    allowed_types = DOCUMENT_TYPES | IMAGE_TYPES
+    extension = allowed_types.get(file.content_type)
+    suffixes = (".jpg", ".jpeg") if extension == "jpg" else (f".{extension}",)
+    if extension is None or not file.original_file_name.lower().endswith(suffixes):
+        raise AppException("不支持的附件类型或文件扩展名", status_code=422)
+    if not content or len(content) > DOCUMENT_MAX_BYTES:
+        raise AppException("附件不能为空或超过 20 MiB", status_code=413)
+    if hashlib.sha256(content).hexdigest() != expected_sha256:
+        raise AppException("附件内容与确认结果不一致，请重新核对并上传", status_code=409)
+    return await create_document(
+        base_id, FileDocumentCreate(file_id=uploaded_file_id), user,
+        from_file=True, submit_on_upload=False, prefetched_content=content,
+    )
+
+
 async def contribute_uploaded_file(base_id, uploaded_file_id, user, *, folder_id=None, submit_on_upload=True):
     """绑定客户端已直传对象存储的待使用附件并提交共享知识文档。"""
     permission = access.contribution_permission(user)
@@ -1130,7 +1156,9 @@ def queue_publication(row, document, base, connection, actor_id, *, requires_rev
     row.publish_requested_by, row.publication_error = actor_id, None
 
 
-async def collaboration_files(base_id, document_id, page, user, *, since=None, until=None, after_id=None):
+async def collaboration_files(
+    base_id, document_id, page, user, *, since=None, until=None, after_id=None, prefer_url: bool = False,
+):
     """按共享会话所属库和当前文档读权限同步正式文件，不下发草稿或业务生成资料。"""
     async with get_session_context() as session:
         # 一轮分页共用服务端上界，客户端收齐所有页后才能推进游标。
@@ -1152,6 +1180,14 @@ async def collaboration_files(base_id, document_id, page, user, *, since=None, u
                         sha256=version.file_hash_snapshot, baseline=doc.source_hash_snapshot)
             if document_id:
                 # 下载时再核验正式版本和附件绑定，不接受本地传入的文件 ID。
+                if prefer_url:
+                    row, download_url = await access.file_service.bound_download_url(
+                        session, version.file_id, org_id=doc.org_id, scene_code=access.UPLOAD_SCENE,
+                        business_type_code=BUSINESS_TYPE, business_id=version.id,
+                    )
+                    if row.file_size > 20 * 1024 * 1024:
+                        raise AppException("同步文件不能超过 20 MB", status_code=413)
+                    return {**item, "download_url": download_url, "file_size": row.file_size}
                 _, content = await access.file_service.read_bound_for_ingest(
                     session, version.file_id, org_id=doc.org_id, scene_code=access.UPLOAD_SCENE,
                     business_type_code=BUSINESS_TYPE, business_id=version.id,

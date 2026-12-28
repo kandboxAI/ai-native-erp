@@ -14,7 +14,7 @@ import pytest
 from app.core.exceptions import AppException
 from app.framework.files import storage
 from app.modules.file import service as file_service
-from app.modules.file.models import STATUS_PENDING
+from app.modules.file.models import STATUS_BOUND, STATUS_PENDING
 from app.modules.knowledge import api as knowledge_api
 from app.modules.knowledge import governance
 
@@ -313,4 +313,127 @@ def test_revise_document_from_file_handles_file_manual_and_cross_scope(monkeypat
     monkeypatch.setattr(governance.access, "get", AsyncMock(side_effect=[other_org_base]))
     with pytest.raises(AppException) as org_err:
         asyncio.run(governance.revise_document_from_file(base_id, doc_id, uploaded_id, user))
+    assert org_err.value.status_code == 403
+
+
+def test_bound_download_url_uses_raw_original_without_image_processing(monkeypatch):
+    org_id = uuid4()
+    biz_id = uuid4()
+    row = SimpleNamespace(
+        id=uuid4(),
+        status_code=STATUS_BOUND,
+        org_id=org_id,
+        scene_code="knowledge_document",
+        business_type_code="kb_document_version",
+        business_id=biz_id,
+        content_type="image/png",
+        file_kind_code="image",
+        file_size=1024,
+        storage_backend="oss",
+        storage_key="t/knowledge_document/raw.png",
+        original_file_name="原图.png",
+    )
+    monkeypatch.setattr(file_service.repository, "upload_for_ingest", AsyncMock(return_value=row))
+    download_calls = []
+
+    def fake_download_url(key, **kwargs):
+        download_calls.append((key, kwargs))
+        return "https://oss.example.com/signed-raw"
+
+    fake_storage = SimpleNamespace(download_url=fake_download_url)
+    monkeypatch.setattr(file_service, "get_storage", lambda _name=None: fake_storage)
+    monkeypatch.setattr(file_service, "get_settings", lambda: SimpleNamespace(file_download_url_expires_seconds=600))
+
+    svc = file_service.FileService()
+    got_row, got_url = asyncio.run(svc.bound_download_url(
+        None, row.id, org_id=org_id, scene_code="knowledge_document",
+        business_type_code="kb_document_version", business_id=biz_id,
+    ))
+    assert got_row is row
+    assert got_url == "https://oss.example.com/signed-raw"
+    assert download_calls == [(
+        row.storage_key,
+        {"file_name": "原图.png", "content_type": "image/png", "expires": 600, "image": False},
+    )]
+
+    with pytest.raises(AppException) as mismatch_err:
+        asyncio.run(svc.bound_download_url(
+            None, row.id, org_id=org_id, scene_code="knowledge_document",
+            business_type_code="kb_document_version", business_id=uuid4(),
+        ))
+    assert mismatch_err.value.status_code == 409
+
+    row.file_size = 20 * 1024 * 1024 + 1
+    with pytest.raises(AppException) as size_err:
+        asyncio.run(svc.bound_download_url(
+            None, row.id, org_id=org_id, scene_code="knowledge_document",
+            business_type_code="kb_document_version", business_id=biz_id,
+        ))
+    assert size_err.value.status_code == 422
+
+    row.file_size = 1024
+    row.content_type = "application/x-msdownload"
+    with pytest.raises(AppException) as type_err:
+        asyncio.run(svc.bound_download_url(
+            None, row.id, org_id=org_id, scene_code="knowledge_document",
+            business_type_code="kb_document_version", business_id=biz_id,
+        ))
+    assert type_err.value.status_code == 422
+
+
+def test_upload_file_document_binds_direct_file_with_sha256_verification(monkeypatch):
+    org_id = uuid4()
+    base_id = uuid4()
+    uploaded_id = uuid4()
+    doc_id = uuid4()
+    user = SimpleNamespace(
+        user_id=uuid4(),
+        org_id=org_id,
+        enabled_plugin_keys={"knowledge"},
+        permissions={"knowledge:contribute"},
+    )
+    content = b"%PDF-1.7 direct-ai-tool"
+    sha256_hex = hashlib.sha256(content).hexdigest()
+
+    from_file_mock = AsyncMock(return_value={"id": str(doc_id), "version_status_code": "draft"})
+    upload_mock = AsyncMock()
+    monkeypatch.setattr(governance, "upload_document_from_file", from_file_mock)
+    monkeypatch.setattr(governance, "upload_document", upload_mock)
+    bind_payload = knowledge_api.FileDocumentUploadBind(uploaded_file_id=uploaded_id, expected_sha256=sha256_hex)
+    dispatched = asyncio.run(knowledge_api.upload_file_document(base_id, bind_payload, user))
+    assert dispatched["data"] == {"id": str(doc_id), "version_status_code": "draft"}
+    from_file_mock.assert_awaited_once_with(base_id, uploaded_id, sha256_hex, user)
+    upload_mock.assert_not_awaited()
+
+    monkeypatch.undo()
+    base = SimpleNamespace(id=base_id, org_id=org_id, is_active=True)
+    pending_file = SimpleNamespace(id=uploaded_id, original_file_name="方案.pdf", content_type="application/pdf")
+    read_pending = AsyncMock(return_value=(pending_file, content))
+    create_doc = AsyncMock(return_value={"id": str(doc_id), "latest_version_id": str(uuid4()), "version_status_code": "draft"})
+    monkeypatch.setattr(governance, "get_session_context", _session_ctx())
+    monkeypatch.setattr(governance.repo, "require_version_schema", AsyncMock())
+    monkeypatch.setattr(governance.access, "get", AsyncMock(return_value=base))
+    monkeypatch.setattr(governance.access.file_service, "read_pending_for_ingest", read_pending)
+    monkeypatch.setattr(governance, "create_document", create_doc)
+
+    created = asyncio.run(governance.upload_document_from_file(base_id, uploaded_id, sha256_hex, user))
+    assert created["id"] == str(doc_id)
+    create_doc.assert_awaited_once()
+    assert create_doc.await_args.kwargs["from_file"] is True
+    assert create_doc.await_args.kwargs["submit_on_upload"] is False
+    assert create_doc.await_args.kwargs["prefetched_content"] == content
+
+    with pytest.raises(AppException) as mismatch_err:
+        asyncio.run(governance.upload_document_from_file(base_id, uploaded_id, "0" * 64, user))
+    assert mismatch_err.value.status_code == 409
+
+    bad_file = SimpleNamespace(id=uploaded_id, original_file_name="notes.txt", content_type="text/plain")
+    monkeypatch.setattr(governance.access.file_service, "read_pending_for_ingest", AsyncMock(return_value=(bad_file, b"hi")))
+    with pytest.raises(AppException) as type_err:
+        asyncio.run(governance.upload_document_from_file(base_id, uploaded_id, hashlib.sha256(b"hi").hexdigest(), user))
+    assert type_err.value.status_code == 422
+
+    monkeypatch.setattr(governance.access, "get", AsyncMock(return_value=SimpleNamespace(id=base_id, org_id=uuid4())))
+    with pytest.raises(AppException) as org_err:
+        asyncio.run(governance.upload_document_from_file(base_id, uploaded_id, sha256_hex, user))
     assert org_err.value.status_code == 403

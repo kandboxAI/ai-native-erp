@@ -185,6 +185,26 @@ class FileService:
             raise AppException("原件绑定与当前业务版本不一致", status_code=409)
         return row, await self._ingest_content(row, scene_code)
 
+    async def bound_download_url(
+        self, session, file_id, *, org_id, scene_code, business_type_code, business_id,
+    ) -> tuple[FileAttachment, str]:
+        """签发已绑定原件的原始下载链接，跳过图片转码以保持内容哈希一致。"""
+        row = await repository.upload_for_ingest(session, file_id)
+        if (row is None or row.status_code != STATUS_BOUND or row.org_id != org_id or row.scene_code != scene_code
+                or row.business_type_code != business_type_code or row.business_id != business_id):
+            raise AppException("原件绑定与当前业务版本不一致", status_code=409)
+        target_scene = scene(scene_code)
+        if row.content_type not in target_scene.content_types() or not 0 < row.file_size <= target_scene.max_bytes:
+            raise AppException("文件类型或大小不符合当前场景", status_code=422)
+        url = get_storage(row.storage_backend).download_url(
+            row.storage_key,
+            file_name=row.original_file_name,
+            content_type=row.content_type,
+            expires=get_settings().file_download_url_expires_seconds,
+            image=False,
+        )
+        return row, url
+
     async def _ingest_content(self, row, scene_code, *, prefetched_content: bytes | None = None):
         target_scene = scene(scene_code)
         if row.content_type not in target_scene.content_types() or not 0 < row.file_size <= target_scene.max_bytes:

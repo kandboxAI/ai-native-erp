@@ -563,6 +563,8 @@ def test_harness_edit_requires_confirmation_and_never_opens_management_source(mo
             ("POST", f"/api/knowledge/bases/{uuid4()}/documents/manual", {"document_name": "新制度", "content": "# 制度"}),
             ("POST", f"/api/knowledge/bases/{uuid4()}/documents/upload",
              {"file_name": "材料.pdf", "content_type": "application/pdf", "content_base64": "JVBERg=="}),
+            ("POST", f"/api/knowledge/bases/{uuid4()}/documents/upload",
+             {"uploaded_file_id": str(uuid4()), "expected_sha256": "a" * 64}),
         ]:
             preview = client.post("/api/harness/api", json={"method": method, "path": path, "body": body})
             assert preview.status_code == 409 and preview.json()["data"]["approval_required"]

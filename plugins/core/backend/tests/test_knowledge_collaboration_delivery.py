@@ -67,6 +67,44 @@ def test_shared_file_cursor_covers_filtered_pages(monkeypatch):
     assert page.await_args.kwargs["since"] == payload.until
 
 
+def test_shared_files_prefer_url_returns_signed_link_without_reading_bytes(monkeypatch):
+    user, base_id = object(), uuid4()
+    doc = SimpleNamespace(id=uuid4(), org_id=uuid4(), document_name="图片.png", has_external_changes=False,
+                          weknora_knowledge_no="wk", source_hash_snapshot="a" * 64)
+    version = SimpleNamespace(id=uuid4(), org_id=doc.org_id, weknora_knowledge_no="wk", file_id=uuid4(),
+                              source_kind_key="file", is_business_generated=False, version_no=3,
+                              file_hash_snapshot="b" * 64)
+    monkeypatch.setattr(governance, "get_session_context", _session_ctx())
+    monkeypatch.setattr(governance.repo, "collaboration_file_page", AsyncMock(return_value=[(doc, None, None)]))
+    monkeypatch.setattr(governance.repo, "published_contents", AsyncMock(return_value={doc.id: version}))
+    read = AsyncMock()
+    monkeypatch.setattr(governance.access.file_service, "read_bound_for_ingest", read)
+    signed_row = SimpleNamespace(file_size=1234)
+    bound_url = AsyncMock(return_value=(signed_row, "https://oss.example.com/raw.png?sig=1"))
+    monkeypatch.setattr(governance.access.file_service, "bound_download_url", bound_url)
+
+    default_payload = knowledge_api.CollaborationFiles(session_id=uuid4(), document_id=doc.id)
+    assert default_payload.prefer_url is False
+    url_payload = knowledge_api.CollaborationFiles(session_id=uuid4(), document_id=doc.id, prefer_url=True)
+    assert url_payload.prefer_url is True
+
+    result = asyncio.run(governance.collaboration_files(base_id, doc.id, 1, user, prefer_url=True))
+    assert result["download_url"] == "https://oss.example.com/raw.png?sig=1"
+    assert result["file_size"] == 1234
+    assert "content" not in result
+    read.assert_not_awaited()
+    bound_url.assert_awaited_once_with(
+        bound_url.await_args.args[0], version.file_id, org_id=doc.org_id,
+        scene_code=governance.access.UPLOAD_SCENE, business_type_code=governance.BUSINESS_TYPE,
+        business_id=version.id,
+    )
+
+    signed_row.file_size = 20 * 1024 * 1024 + 1
+    with pytest.raises(AppException) as exc:
+        asyncio.run(governance.collaboration_files(base_id, doc.id, 1, user, prefer_url=True))
+    assert exc.value.status_code == 413
+
+
 def test_match_documents_classifies_revisable_conflict_and_hidden(monkeypatch):
     org_id = uuid4()
     base_id = uuid4()
