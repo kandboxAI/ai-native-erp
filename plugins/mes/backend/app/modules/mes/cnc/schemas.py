@@ -121,6 +121,16 @@ class AIFact(BaseModel):
         return self
 
 
+class QuickFact(AIFact):
+    key: Literal["material", "treatment", "hardness", "tolerance", "drawing_number", "requirement",
+                 "length_mm", "width_mm", "height_mm", "diameter_mm", "weight_kg", "area_mm2", "heat_treatment"]
+
+
+class QuickExtraction(BaseModel):
+    facts: list[QuickFact] = Field(default_factory=list, max_length=80)
+    warnings: list[str] = Field(default_factory=list, max_length=30)
+
+
 class AIOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=120)

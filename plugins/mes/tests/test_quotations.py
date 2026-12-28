@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import AppException
 from app.modules.mes import quotation_service as module
 from app.modules.mes.quotation_service import service
+from app.modules.mes.quotation_models import MesQuotationRecognition
+from app.modules.mes.quotation_schemas import QuotationRecognitionBody
 from app.modules.dictionary.models import SysDict
 from app.modules.dictionary_item.models import SysDictItem
 from app.modules.mes.dictionary_specs import DICTIONARIES, QUOTATION_ADDITIONAL_ITEM_DICT
@@ -51,14 +53,15 @@ def store(monkeypatch):
     metadata = MetaData()
     models = (MesCustomer, MesCustomerAssignment, MesQuotation, MesQuotationLine, MesQuotationFile, MesQuotationCnc,
               MesQuotationEvent, MesQuotationPriceTier, MesQuotationAdditionalItem, SysDict, SysDictItem,
-              CncRuleSet, CncRuleEntry)
+              CncRuleSet, CncRuleEntry, MesQuotationRecognition)
     names = {model.__tablename__ for model in models}
     external = {fk.target_fullname.rsplit(".", 1)[0] for model in models for fk in model.__table__.foreign_keys} - names
     for name in external:
         columns = [Column("id", Uuid, primary_key=True)]
         if name == "mes_cnc_quote":
             columns.extend([Column("org_id", Uuid), Column("part_id", Uuid), Column("inputs_snapshot", JSON)])
-        Table(name, metadata, *columns)
+        schema, _, table_name = name.rpartition(".")
+        Table(table_name, metadata, *columns, schema=schema or None)
     for model in models:
         table = model.__table__.to_metadata(metadata)
         for constraint in table.constraints:
@@ -74,7 +77,7 @@ def store(monkeypatch):
                 index.dialect_options["sqlite"]["where"] = where
     from approval_fixture import approval_department
     department = approval_department(metadata)
-    metadata.create_all(engine)
+    metadata.create_all(engine, tables=[table for table in metadata.tables.values() if table.schema != "public"])
     foreign_org, foreign_user, attachment_id = uuid4(), uuid4(), uuid4()
     with engine.begin() as connection:
         connection.execute(department)
@@ -104,6 +107,10 @@ def store(monkeypatch):
         async def exec(self, statement): return self.session.execute(statement)
         async def flush(self): self.session.flush()
         async def commit(self): self.session.commit()
+        @asynccontextmanager
+        async def begin_nested(self):
+            with self.session.begin_nested():
+                yield
         def add(self, row): self.session.add(row)
     @asynccontextmanager
     async def sessions():
@@ -114,6 +121,7 @@ def store(monkeypatch):
                 session.rollback()
                 raise
     monkeypatch.setattr(module, "get_session_context", sessions)
+    monkeypatch.setattr(module, "cnc_settings", lambda: NS(quotation_auto_recognition="local"))
     async def download(identifier, actor):
         return {"name": "P1.pdf", "file_size": 20}
     monkeypatch.setattr(module.files, "download_url", download)
@@ -281,9 +289,101 @@ def test_persistence_and_engineer_receives_customer_requirements(store):
     assert page["items"][0]["updated_at"] == loaded["updated_at"]
 
 
+def test_recognition_submit_retry_and_manual_independence(store, monkeypatch):
+    draft = create(store)
+    attach(store, draft)
+    progress = lambda: run(service.recognition_progress(draft["id"], store.user))["lines"]
+    assert progress() == []
+    quote = run(service.command(draft["id"], "submit", QuotationCommand(version_no=draft["version_no"]), store.user))
+    task = progress()[0]["recognition"]
+    assert task["status_code"] == "queued"
+    body = QuotationRecognitionBody(version_no=quote["version_no"], line_ids=[quote["lines"][0]["id"]])
+    with pytest.raises(AppException):
+        run(service.recognition_progress(quote["id"], store.user, body))
+    user = cnc_reader(store)
+    for key in (module.MANAGE, module.ANALYZE):
+        user.permissions.append(key)
+        user.permission_scopes[key] = "organization"
+    assert run(service.recognition_progress(quote["id"], user, body))["lines"][0]["recognition"]["id"] == task["id"]
+    with Session(store.engine) as db:
+        row = db.get(MesQuotationRecognition, UUID(task["id"]))
+        assert row.is_automatic and not row.is_cloud_allowed
+        row.status_code = "failed"
+        db.commit()
+    retry = run(service.recognition_progress(quote["id"], user, body))["lines"][0]["recognition"]
+    assert retry["id"] != task["id"]
+    saved = price(store, quote)
+    assert saved["version_no"] == quote["version_no"] + 1
+    with Session(store.engine) as db:
+        row = db.get(MesQuotationRecognition, UUID(retry["id"]))
+        row.status_code, row.quick_data = "completed", {"material": "钢"}
+        db.commit()
+    assert progress()[0]["recognition"]["quick_data"] == {"material": "钢"}
+    detail = run(service.detail(quote["id"], store.user))
+    assert detail["version_no"] == saved["version_no"] and detail["lines"][0]["quoted_material"] == "AL6082"
+    with Session(store.engine) as db:
+        db.get(MesQuotationLine, body.line_ids[0]).drawing_revision = "changed"
+        db.commit()
+    assert progress() == []
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "failed"])
+def test_manual_review_never_waits_for_recognition(store, status):
+    quote = submit(store)
+    with Session(store.engine) as db:
+        task = db.execute(select(MesQuotationRecognition)).scalar_one()
+        task.status_code = status
+        db.commit()
+    result = run(service.engineering(quote["id"], EngineeringBody(version_no=quote["version_no"], lines=[
+        dict(id=quote["lines"][0]["id"], quoted_material="AL6082", weight_kg="0.5", unit_price="12.80")
+    ]), store.user, submit=True))
+    assert result["lines"][0]["status_code"] == "review"
+    assert result["version_no"] == quote["version_no"] + 1
+
+
+def test_recognition_unavailable_does_not_block_submission(store, monkeypatch):
+    async def unavailable(*args):
+        raise RuntimeError("queue unavailable")
+    monkeypatch.setattr(module.repo, "recognition_sources", unavailable)
+    monkeypatch.setattr(module.repo, "cnc_links", unavailable)
+    quote = submit(store)
+    assert quote["status_code"] == "pending"
+    assert price(store, quote)["lines"][0]["quoted_material"] == "AL6082"
+    assert run(service.detail(quote["id"], cnc_reader(store)))["lines"][0]["cnc_records"] == []
+
+
 def cnc_reader(store):
     return NS(**{**vars(store.user), "permissions": [*store.user.permissions, "mes:quote:list"],
         "permission_scopes": {**store.user.permission_scopes, "mes:quote:list": "organization"}})
+
+
+def test_cnc_quick_progress_requires_current_source_and_completed_job(store, monkeypatch):
+    quote = submit(store)
+    user = cnc_reader(store)
+    job = NS(id=uuid4(), status_code="running", stage="快速识别")
+    analysis = {"mode": "quick", "quick_data": {"area_mm2": 1200}, "artifact_job": str(job.id)}
+    stale = False
+    async def links(session, line_id):
+        line = session.session.get(MesQuotationLine, line_id)
+        digest = module.source_hash(line, await module.repo.files(session, line_id))
+        return [NS(id=uuid4(), part_id=uuid4(), source_hash="stale" if stale else digest, created_at=line.created_at)]
+    async def part(*args):
+        return NS(org_id=UUID(str(quote["org_id"])), analysis=analysis)
+    async def jobs(*args):
+        return job
+    monkeypatch.setattr(module.repo, "cnc_links", links)
+    monkeypatch.setattr(module.cnc_repo, "part", part)
+    monkeypatch.setattr(module.cnc_repo, "jobs", jobs)
+    def progress():
+        return run(service.cnc_progress(quote["id"], user))["lines"][0]["cnc_records"][0]
+    assert progress()["is_quick"] and progress()["quick_data"] is None
+    job.status_code = "completed"
+    assert progress()["quick_data"] == {"area_mm2": 1200}
+    stale = True
+    assert progress()["quick_data"] is None
+    stale = False
+    job.id = uuid4()
+    assert progress()["quick_data"] is None
 
 
 def test_cnc_progress_reads_live_status_only_without_files_history_or_mutations(store, monkeypatch):
@@ -849,10 +949,91 @@ def test_manual_material_library(store, monkeypatch):
     assert raw[0]["price_per_kg"] == Decimal("20.50")
     assert raw[0].get("converted_price") is None
     assert run(service.manual_materials(identifier, store.reviewer)) == [created]
+    for material in (ManualMaterial(name="CLS-M4-2"), ManualMaterial(name="CLS-M3-2", price_per_kg=3),
+                     ManualMaterial(name="AL5052", density="2.68")):
+        added = run(service.manual_materials(identifier, store.user, material))
+        assert added["density"] == material.density
+        assert added["price_per_kg"] == material.price_per_kg
+    options = run(service.manual_materials(identifier, store.user))
+    nut = next(m for m in options if m["name"] == "CLS-M4-2")
+    assert nut["density"] is None and nut["price_per_kg"] is None and nut.get("converted_price") is None
+    for invalid in (dict(name=""), dict(name="A", density=0), dict(name="B", price_per_kg=-1)):
+        with pytest.raises(ValueError):
+            ManualMaterial(**invalid)
     with pytest.raises(AppException):
         run(service.manual_materials(identifier, store.user, item.model_copy(update={"name": "al6061"})))
     with pytest.raises(AppException):
         run(service.manual_materials(identifier, store.final, item))
+
+
+def test_process_costs_recalculate_by_quantity_and_preserve_tooling(store):
+    item = store.body.lines[0]
+    item.quantity = Decimal(100)
+    item.quantity_tiers = [Decimal(250), Decimal(1000)]
+    item.requested_item_codes = ["tooling"]
+    quote = submit(store)
+    line = quote["lines"][0]
+    rows = [dict(quantity=q, costs=dict(casting=price, cnc3="10.10", surface="2.20"))
+            for q, price in [(100, 200), (1000, 100), (250, 150)]]
+    payload = dict(id=line["id"], quoted_material="铸铝", weight_kg="0.5", unit_price="1",
+        manual_cost=dict(mode="process", rows=rows), fees=[dict(item_code="tooling", amount="10000")],
+        quantity_tiers=[dict(id=t["id"], unit_price="1") for t in reversed(line["quantity_tiers"])])
+    def save():
+        return run(service.engineering(quote["id"], EngineeringBody(version_no=quote["version_no"],
+            lines=[payload]), store.user, submit=True))
+    rows[1]["quantity"] = 999
+    with pytest.raises(AppException, match="数量档与询价不符"):
+        save()
+    rows[1]["quantity"] = 1000
+    reviewed = save()
+    assert reviewed["lines"][0]["status_code"] == "review"
+    saved = run(service.detail(quote["id"], store.user))["lines"][0]
+    assert Decimal(saved["engineering_unit_price"]) == Decimal("312.30")
+    assert {Decimal(t["quantity"]): Decimal(t["engineering_unit_price"]) for t in saved["quantity_tiers"]} == {
+        250: Decimal("202.30"), 1000: Decimal("122.30")}
+    assert Decimal(saved["manual_cost"]["rows"][0]["costs"]["casting"]) == 200
+    fee, = saved["requested_items"]
+    assert Decimal(fee["engineering_amount"]) == 10000
+    assert fee["amount"] is None and saved["tooling_in_unit_price"]
+    approved = run(service.approve(quote["id"], approval(reviewed), store.reviewer))
+    assert approved["adjustments"]["additional_items"] == []
+    with pytest.raises(AppException, match="开模费已分摊"):
+        submit_final_review(approved, store.user, additional_items=[
+            dict(line_id=line["id"], item_code="tooling", amount=10000)])
+    final = final_approval(submit_final_review(approved, store.user), store.final)
+    assert final["adjustments"]["additional_items"] == []
+    assert final["lines"][0]["requested_items"][0]["amount"] is None
+    target = create(store)
+    history = run(service.manual_history(target["id"], UUID(target["lines"][0]["id"]), store.user))
+    assert history["manual_cost"] == saved["manual_cost"]
+    assert "manual_cost" not in run(service.historical_prices(store.user, item.drawing_no))["items"][0]
+    assert run(service.manual_history(target["id"], UUID(line["id"]), store.user)) is None
+    item.surface_treatment = "不同的表面处理"
+    different = create(store)
+    assert run(service.manual_history(different["id"], UUID(different["lines"][0]["id"]), store.user)) is None
+    sheet = load_workbook(BytesIO(workbook(final))).active
+    assert "模具费" not in [c.value for c in sheet[12]]
+    assert [c.value for c in sheet[13]][5:11] == [100, 312.30, 250, 202.30, 1000, 122.30]
+    revised = run(service.revise(quote["id"], QuotationCommand(version_no=final["version_no"]), store.user))
+    line = revised["lines"][0]
+    assert line["tooling_in_unit_price"] and line["requested_items"][0]["amount"] is None
+    assert Decimal(line["manual_cost"]["tooling_amount"]) == 10000
+
+
+def test_process_cost_input_validation():
+    from app.modules.mes.quotation_schemas import ProcessCost
+    for costs in ({}, {"casting": -1}, {"cnc3": "0.001"}, {"tooling": 10}):
+        with pytest.raises(ValueError):
+            ProcessCost(mode="process", rows=[dict(quantity=1, costs=costs)])
+    sample = ProcessCost(mode="process", tooling_amount="1.01", rows=[
+        dict(quantity=2, costs={"casting": 100}), dict(quantity=3, costs={"casting": 80})])
+    assert [r["unit_price"] for r in module.calculate_manual_cost(sample)["rows"]] == ["100.51", "80.34"]
+    row = dict(quantity=1, costs={"material": 0})
+    with pytest.raises(ValueError, match="数量档不能重复"):
+        ProcessCost(mode="process", rows=[row, row])
+    with pytest.raises(AppException, match="单件成本超出范围"):
+        module.calculate_manual_cost(ProcessCost(mode="process", rows=[
+            dict(quantity=1, costs=dict(surface=100000000, cnc3=1))]))
 
 
 def test_manual_cost_reopen_and_tier_prices(store):
@@ -935,6 +1116,7 @@ def test_new_quote_is_saved_and_submitted_as_one_action(store, monkeypatch):
     line = store.body.lines[0].model_copy(update={"files": [module_file(store.attachment_id)]})
     result = run(service.save(None, store.body.model_copy(update={"lines": [line]}), store.user, submit=True))
     assert result["status_code"] == "pending"
+    assert run(service.recognition_progress(result["id"], store.user))["lines"][0]["recognition"]["status_code"] == "queued"
     assert result["lines"][0]["files"][0]["attachment_id"] == str(store.attachment_id)
     assert [row["action_key"] for row in result["events"]] == ["submit"]
 
@@ -949,9 +1131,82 @@ def test_notification_error_rolls_back_submission(store, monkeypatch):
     with pytest.raises(RuntimeError, match="通知写入失败"):
         run(service.command(quote["id"], "submit", QuotationCommand(version_no=quote["version_no"]), store.user))
     with Session(store.engine) as session:
+        assert not session.execute(select(MesQuotationRecognition)).first()
         saved = session.get(MesQuotation, UUID(quote["id"]))
         assert saved.version_no == quote["version_no"]
         assert saved.status_code == quote["status_code"]
+
+
+@pytest.mark.parametrize("scenario", ["local", "local_pdf", "cloud", "disabled", "missing_permission", "timeout", "revoked"])
+def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
+    from unittest.mock import AsyncMock
+    from pydantic import SecretStr
+    from app.framework.db.tenant import use_tenant_schema
+    from app.modules.mes import quotation_recognition as jobs
+    config = NS(quotation_auto_recognition="local" if scenario.startswith("local") else "cloud", storage=tmp_path,
+                analysis_timeout_seconds=30, paddleocr_poll_timeout=60, ai_total_timeout=30,
+                ai_api_key=SecretStr("offline"), paddleocr_access_token=SecretStr("offline"))
+    monkeypatch.setattr(module, "cnc_settings", lambda: config)
+    monkeypatch.setattr(jobs, "settings", lambda: config)
+    quote = submit(store)
+    if scenario == "revoked":
+        config.quotation_auto_recognition = "local"
+    if scenario == "disabled":
+        config.quotation_auto_recognition = "off"
+    job_id = UUID(run(service.recognition_progress(quote["id"], store.user))["lines"][0]["recognition"]["id"])
+    async def claim(session):
+        job = await session.get(MesQuotationRecognition, job_id)
+        return job if job.status_code == "queued" else None
+    monkeypatch.setattr(jobs.repo, "claim_recognition", claim)
+    monkeypatch.setattr(jobs, "get_session_context", store.sessions)
+    monkeypatch.setattr(jobs.worker, "get_session_context", store.sessions)
+    monkeypatch.setattr(jobs, "is_plugin_enabled_for_schema", AsyncMock(return_value=True))
+    actor = NS(**vars(store.user))
+    if scenario == "missing_permission":
+        actor.permissions = ["mes:quotation:list"]
+    monkeypatch.setattr(jobs.worker, "load_actor", AsyncMock(return_value=actor))
+    content = b"pdf"
+    if scenario == "local_pdf":
+        canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+        buffer = BytesIO()
+        pdf = canvas.Canvas(buffer, pagesize=(300,200))
+        for i, text in enumerate(["Material: AL6061", "Net weight: 0.25 kg",
+                                  "Overall dimensions: 50x60x12 mm", "Surface area: 5000 mm2"]):
+            pdf.drawString(20, 170 - 30*i, text)
+        pdf.save()
+        content = buffer.getvalue()
+    else:
+        monkeypatch.setattr(jobs, "validate_content", lambda *a: None)
+    monkeypatch.setattr(jobs.files, "read_content", AsyncMock(return_value=(NS(original_file_name="P1.pdf"), content)))
+    parsed = {"geometry":{"units":"mm","area_mm2":5000}, "warnings":[],
+              "documents":[{"pages":[{"text":"材料：AL6061\n净重：0.25 kg\n表面处理：氧化\n外形尺寸：50x60x12 mm"}]}]}
+    if scenario != "local_pdf":
+        monkeypatch.setattr(jobs.worker, "parse_inputs", AsyncMock(return_value=parsed,
+            side_effect=TimeoutError() if scenario == "timeout" else None))
+    def ocr(*args, **kwargs):
+        assert scenario == "cloud"
+        return {"warnings":[]}
+    def ai(payload, *args, **kwargs):
+        assert scenario == "cloud" and kwargs["quick"] and "geometry" not in payload
+        return {"warnings":[], "facts":[{"key":"material","value":"铜"}]}
+    monkeypatch.setattr(jobs.worker, "cloud_ocr", ocr)
+    monkeypatch.setattr(jobs.worker, "extract_requirements", ai)
+    with use_tenant_schema("t_test"):
+        run(jobs.run_recognition())
+    current = run(service.detail(quote["id"], store.user))
+    assert current["version_no"] == quote["version_no"]
+    task = current["lines"][0]["recognition"]
+    if scenario in {"disabled", "missing_permission", "timeout"}:
+        assert task["status_code"] in {"cancelled","failed"} and not task["quick_data"]
+    else:
+        assert task["status_code"] == "completed"
+        assert task["quick_data"]["area_mm2"] == 5000
+        if scenario == "cloud":
+            assert task["quick_data"]["material"] == "铜"
+        else:
+            assert task["quick_data"]["material"] == "AL6061"
+            assert task["quick_data"]["bounds"] == [50,60,12] and task["quick_data"]["weight_kg"] == 0.25
+    assert price(store, quote)["lines"][0]["quoted_material"] == "AL6082"
 
 
 def test_quotation_submit_publishes_browser_alert(store, monkeypatch):
@@ -1039,6 +1294,10 @@ def test_engineering_submission_validates_before_commit(store):
 @pytest.mark.parametrize("weight", [None, "0"])
 def test_engineering_requires_positive_net_weight_before_review(store, weight):
     quote = submit(store)
+    with Session(store.engine) as session:
+        file = session.scalar(select(MesQuotationFile))
+        file.kind, file.role_key = "model", "model"
+        session.commit()
     body = EngineeringBody(version_no=quote["version_no"], lines=[dict(
         id=quote["lines"][0]["id"], quoted_material="AL6082", unit_price="12.80", weight_kg=weight)])
     with pytest.raises(AppException, match="单件净重"):
@@ -1944,3 +2203,355 @@ def test_multiple_files_saved_and_scoped_archive(store, monkeypatch):
     line.files[0].role_key, line.files[1].role_key = "extra", "drawing"
     changed = run(service.save(result["id"], store.body, store.user))["lines"][0]
     assert next(f["attachment_id"] for f in changed["files"] if f["role_key"] == "drawing") == str(line.files[1].attachment_id)
+
+
+def test_casting_tier_prices_no_model_and_tooling_overrides(store):
+    item = store.body.lines[0]
+    item.quantity = Decimal(100)
+    item.quantity_tiers = [Decimal(250), Decimal(1000)]
+    item.requested_item_codes = ["tooling"]
+    quote = submit(store)
+    line = quote["lines"][0]
+    rows = [
+        dict(quantity=100, costs=dict(casting=200, finishing=8, surface=2)),
+        dict(quantity=250, tooling_amount=5000, costs=dict(casting=150, finishing=8, surface=2)),
+        dict(quantity=1000, tooling_amount=0, costs=dict(casting=100)),
+    ]
+    payload = dict(id=line["id"], quoted_material="铸铝", manual_cost=dict(mode="casting", rows=rows),
+        fees=[dict(item_code="tooling", amount=10000)], quantity_tiers=[dict(id=t["id"]) for t in line["quantity_tiers"]])
+    request = EngineeringBody(version_no=quote["version_no"], is_workstation_save=True, lines=[payload])
+    saved = run(service.engineering(quote["id"], request, store.user))
+    current = saved["lines"][0]
+    assert current["weight_kg"] is None and current["manual_cost"]["mode"] == "casting"
+    assert Decimal(current["unit_price"]) == 310
+    assert {Decimal(t["quantity"]): Decimal(t["unit_price"]) for t in current["quantity_tiers"]} == {250: 180, 1000: 100}
+    assert current["requested_items"][0]["amount"] is None
+    reviewed = run(service.command(quote["id"], "finish", QuotationCommand(version_no=saved["version_no"]), store.user))
+    approved = run(service.approve(quote["id"], approval(reviewed), store.reviewer))
+    final = final_approval(submit_final_review(approved, store.user), store.final)
+    assert final["status_code"] == "quoted" and final["adjustments"]["additional_items"] == []
+    del rows[0]["costs"]["casting"]
+    with pytest.raises(ValidationError, match="供应商铸造单价"):
+        EngineeringBody(version_no=1, lines=[payload])
+
+
+@pytest.mark.parametrize("name,role,requires", [
+    ("A.png", "drawing", False), ("A.dxf", None, False), ("A.step", "extra", True), ("A.stp", None, True)])
+def test_manual_weight_requirement_depends_on_actual_file(store, monkeypatch, name, role, requires):
+    quote = submit(store)
+    with Session(store.engine) as session:
+        file = session.scalar(select(MesQuotationFile))
+        file.kind, file.role_key = "model", role
+        session.commit()
+    async def download(identifier, actor):
+        return {"name": name, "file_size": 42}
+    monkeypatch.setattr(module.files, "download_url", download)
+    request = EngineeringBody(version_no=quote["version_no"], lines=[dict(
+        id=quote["lines"][0]["id"], quoted_material="6061", manual_cost=dict(
+            shape="block", width_mm=30, length_mm=60, height_mm=10, density="2.7",
+            price_per_kg=20, minutes=15, hourly_rate=100))])
+    if requires:
+        with pytest.raises(AppException, match="单件净重"):
+            run(service.engineering(quote["id"], request, store.user, submit=True))
+    else:
+        result = run(service.engineering(quote["id"], request, store.user, submit=True))
+        assert result["lines"][0]["weight_kg"] is None and result["lines"][0]["status_code"] == "review"
+
+
+def test_workstation_partial_save_is_scoped_and_versioned(store):
+    store.body.lines.append(store.body.lines[0].model_copy(update={"drawing_no": "P2"}))
+    draft = create(store)
+    with Session(store.engine) as session:
+        for line in draft["lines"]:
+            session.add(MesQuotationFile(org_id=store.user.org_id, line_id=UUID(line["id"]),
+                attachment_id=store.attachment_id, kind="pdf", created_by=store.user.user_id))
+        session.commit()
+    quote = run(service.command(draft["id"], "submit", QuotationCommand(version_no=draft["version_no"]), store.user))
+    command = EngineeringBody(version_no=quote["version_no"], is_workstation_save=True, lines=[
+        dict(id=quote["lines"][1]["id"], quoted_material="AL", unit_price=15)])
+    with pytest.raises(AppException):
+        run(service.engineering(quote["id"], command, store.user, submit=True))
+    with pytest.raises(AppException):
+        run(service.engineering(quote["id"], command.model_copy(update={"is_workstation_save":False}), store.user))
+    with pytest.raises(AppException):
+        run(service.engineering(quote["id"], command.model_copy(update={
+            "lines":[command.lines[0].model_copy(update={"id":uuid4()})]}), store.user))
+    saved = run(service.engineering(quote["id"], command, store.user))
+    assert [line["id"] for line in saved["lines"]] == [quote["lines"][1]["id"]]
+    with pytest.raises(AppException, match="修改"):
+        run(service.engineering(quote["id"], command, store.user))
+    lines = run(service.detail(quote["id"], store.user))["lines"]
+    assert lines[0]["unit_price"] is None and Decimal(lines[1]["unit_price"]) == 15
+
+def test_updated_manual_sheet_columns_and_legacy_config():
+    from app.modules.mes.manual_fields import NEW_IDS, default_fields, upgrade_sheet_fields
+    from app.modules.mes.quotation_schemas import ProcessCost
+
+    fields = default_fields()
+    assert [f.name for f in fields] == (
+        "表面处理 热处理 铣床 CNC三轴 CNC四轴 CNC五轴 卧加 龙门 普车 数车 车铣复合 平磨 圆磨 大水磨 珩磨 坐标磨 "
+        "W/C 钳工 EDM 深孔钻 外发加工 开模费 工装 刻字 第三方检测 检测"
+    ).split()
+    old = [f for f in fields if f.id not in NEW_IDS]
+    assert upgrade_sheet_fields(old) == fields
+    assert len(old) == 19
+    cost = ProcessCost(mode="process", tooling_amount=10000,
+                       rows=[dict(quantity=100, costs={k: 1 for k in NEW_IDS})])
+    assert module.calculate_manual_cost(cost)["unit_price"] == "107.00"
+
+
+def test_unified_cost_ignores_legacy_labor_and_sums_tier_charges():
+    from app.modules.mes.quotation_schemas import ProcessCost
+
+    params = dict(shape="block", length_mm=100, width_mm=50, height_mm=10,
+                  density="2.7", price_per_kg=20, minutes=6, hourly_rate=100)
+    rows = [dict(quantity=100, costs={"casting": 200, "surface": 2, "cnc3": 3}),
+            dict(quantity=250, costs={"casting": 150}),
+            dict(quantity=1000, costs={}, tooling_amount=0)]
+    cost = ProcessCost(mode="process", parameters=params, tooling_amount=10000, rows=rows)
+    result = module.calculate_manual_cost(ProcessCost.model_validate_json(cost.model_dump_json(exclude_none=True)))
+    assert [r["unit_price"] for r in result["rows"]] == ["307.70", "192.70", "2.70"]
+    single = [dict(quantity=1, costs={})]
+    for values, expected in ((params, "2.70"),
+                             (dict(shape="round", length_mm=100, diameter_mm=20, density=8, price_per_kg=10), "2.51")):
+        price = ProcessCost(mode="process", parameters=values, rows=single)
+        assert module.calculate_manual_cost(price)["unit_price"] == expected
+    for incomplete in (dict(minutes=2), dict(hourly_rate=3), dict(length_mm=20)):
+        with pytest.raises(ValueError):
+            ProcessCost(mode="process", parameters=incomplete, rows=rows)
+
+def test_internal_materials_reprice_by_tier_and_do_not_export(store):
+    from app.modules.mes.quotation_schemas import ProcessCost
+    item = store.body.lines[0]
+    item.quantity = Decimal(100)
+    item.quantity_tiers = [Decimal(250), Decimal(1000)]
+    quote = submit(store)
+    line = quote["lines"][0]
+    parts = [
+        dict(name="CLS-M4-2", unit_name="个", usage=9, unit_price="0.50",
+             tier_prices=[dict(quantity=250, unit_price="0.40"), dict(quantity=1000, unit_price=0)]),
+        dict(name="CLS-M3-2", unit_name="个", usage=2, unit_price="0.30"),
+    ]
+    cost = dict(mode="process", additional_materials=parts, tooling_amount=10000,
+                rows=[dict(quantity=n, costs={"cnc3": 10}) for n in (100, 250, 1000)])
+    body = EngineeringBody(version_no=quote["version_no"], is_workstation_save=True, lines=[
+        dict(id=line["id"], quoted_material="AL5052-H32", unit_price=1, manual_cost=cost,
+             quantity_tiers=[dict(id=t["id"], unit_price=1) for t in line["quantity_tiers"]])
+    ])
+    saved = run(service.engineering(quote["id"], body, store.user))
+    current = saved["lines"][0]
+    assert current["manual_cost"]["additional_materials"][0]["name"] == "CLS-M4-2"
+    assert Decimal(current["unit_price"]) == Decimal("115.10")
+    assert {Decimal(t["quantity"]): Decimal(t["unit_price"]) for t in current["quantity_tiers"]} == {
+        250: Decimal("54.20"), 1000: Decimal("20.60")}
+    reviewed = run(service.command(quote["id"], "finish", QuotationCommand(version_no=saved["version_no"]), store.user))
+    approved = run(service.approve(quote["id"], approval(reviewed), store.reviewer))
+    final = final_approval(submit_final_review(approved, store.user), store.final)
+    book = load_workbook(BytesIO(workbook(final)))
+    assert book.active["E13"].value == "AL5052-H32"
+    assert all("CLS-M" not in str(cell.value) for sheet in book for row in sheet for cell in row)
+    for quantities in ([250,250], [999], [100]):
+        bad = dict(parts[0], tier_prices=[dict(quantity=n, unit_price=1) for n in quantities])
+        with pytest.raises(ValueError, match="分档单价"):
+            ProcessCost.model_validate(dict(cost, additional_materials=[bad]))
+    only = ProcessCost(mode="process", rows=[dict(quantity=1, costs={})],
+                       additional_materials=[dict(parts[1], usage="0.5", unit_price="1.01")])
+    assert module.calculate_manual_cost(only)["unit_price"] == "0.51"
+
+
+def test_unified_workstation_reprices_and_reviews_without_duplicate_tooling(store):
+    item = store.body.lines[0]
+    item.quantity = Decimal(100)
+    item.quantity_tiers = [Decimal(250), Decimal(1000)]
+    item.requested_item_codes = ["tooling"]
+    quote = submit(store)
+    line = quote["lines"][0]
+    params = dict(shape="block", length_mm=100, width_mm=50, height_mm=10,
+                  density="2.7", price_per_kg=20)
+    rows = [
+        dict(quantity=100, costs=dict(casting=200)),
+        dict(quantity=250, costs=dict(casting=150)),
+        dict(quantity=1000, costs=dict(surface=3, cnc3=4), tooling_amount=0),
+    ]
+    request = EngineeringBody(version_no=quote["version_no"], is_workstation_save=True, lines=[
+        dict(id=line["id"], quoted_material="铝", unit_price=1,
+             manual_cost=dict(mode="process", parameters=params, rows=rows),
+             fees=[dict(item_code="tooling", amount=10000)],
+             quantity_tiers=[dict(id=t["id"], unit_price=1) for t in line["quantity_tiers"]])
+    ])
+    saved = run(service.engineering(quote["id"], request, store.user))
+    current = saved["lines"][0]
+    assert Decimal(current["manual_cost"]["parameters"]["density"]) == Decimal("2.7")
+    assert Decimal(current["unit_price"]) == Decimal("302.70")
+    assert {Decimal(t["quantity"]): Decimal(t["unit_price"]) for t in current["quantity_tiers"]} == {250: Decimal("192.70"), 1000: Decimal("9.70")}
+    assert current["tooling_in_unit_price"] and current["requested_items"][0]["amount"] is None
+    reviewed = run(service.command(quote["id"], "finish", QuotationCommand(version_no=saved["version_no"]), store.user))
+    approved = run(service.approve(quote["id"], approval(reviewed), store.reviewer))
+    final = final_approval(submit_final_review(approved, store.user), store.final)
+    assert final["status_code"] == "quoted" and final["adjustments"]["additional_items"] == []
+
+@pytest.mark.parametrize("manual_material", [False, True])
+def test_legacy_labor_snapshot_only_survives_unchanged_costs(store, manual_material):
+    store.body.lines[0].quantity = Decimal(100)
+    store.body.lines[0].quantity_tiers = [Decimal(250)]
+    quote = submit(store)
+    line = quote["lines"][0]
+    tier_id = line["quantity_tiers"][0]["id"]
+    old = dict(mode="process", parameters=dict(shape="block", minutes="60", hourly_rate="80"),
+               rows=[dict(quantity=q, costs=dict(cnc3="80", surface="10")) for q in ("100", "250")])
+    if manual_material:
+        del old["parameters"]
+        for row in old["rows"]:
+            row["costs"]["material"] = "80"
+        from app.modules.mes.quotation_schemas import ProcessCost
+        with pytest.raises(AppException, match="材料费用由系统自动计算"):
+            module.calculate_manual_cost(ProcessCost.model_validate(old))
+    payload = dict(id=line["id"], quoted_material="AL6061", manual_cost=old, unit_price=1,
+                   quantity_tiers=[dict(id=tier_id, unit_price=1)], engineering_note="只改备注")
+
+    def save(version):
+        return run(service.engineering(quote["id"], EngineeringBody(version_no=version, lines=[payload]), store.user))
+
+    with pytest.raises(AppException, match="材料费用由系统自动计算" if manual_material else "工时计价已停用"):
+        save(quote["version_no"])
+    with Session(store.engine) as session:
+        saved = session.get(MesQuotationLine, UUID(line["id"]))
+        saved.quoted_material, saved.manual_cost = "AL6061", old
+        saved.unit_price = saved.engineering_unit_price = Decimal("170")
+        tier = session.get(MesQuotationPriceTier, UUID(tier_id))
+        tier.unit_price = tier.engineering_unit_price = Decimal("170")
+        session.commit()
+    kept = save(quote["version_no"])
+    prior = kept["lines"][0]
+    assert prior["manual_cost"] == old
+    assert Decimal(prior["unit_price"]) == Decimal(prior["quantity_tiers"][0]["unit_price"]) == 170
+    payload["manual_cost"] = dict(mode="process", rows=[
+        dict(quantity=r["quantity"], costs=dict(cnc3="80", surface="10")) for r in old["rows"]
+    ])
+    updated = save(kept["version_no"])["lines"][0]
+    assert Decimal(updated["unit_price"]) == Decimal(updated["quantity_tiers"][0]["unit_price"]) == 90
+    assert "parameters" not in updated["manual_cost"]
+
+
+def test_manual_field_configuration_and_frozen_pricing(store, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.modules.mes import process_matching
+    from app.modules.mes.cnc import service as cnc
+    from app.modules.mes.cnc.rules import ManualFieldsEdit, RulesEdit
+
+    monkeypatch.setattr(cnc, "get_session_context", store.sessions)
+    monkeypatch.setattr(cnc, "matching_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(process_matching, "matching_catalog", AsyncMock(return_value=[]))
+    actor = store.user
+    for permission in ("mes:quote:list", "mes:quote:rules"):
+        actor.permissions.append(permission)
+        actor.permission_scopes[permission] = "organization"
+
+    def rules():
+        return run(cnc.service.rules(actor))
+
+    def update(data, *, manual_only=False):
+        edit = (ManualFieldsEdit(version_no=data["version_no"], manual_fields=data["config"]["manual_fields"],
+                                 fixed_lead_days=data["config"]["fixed_lead_days"])
+                if manual_only else RulesEdit(version_no=data["version_no"], config=data["config"]))
+        return run(cnc.service.rules(actor, edit))
+
+    def settings(quote):
+        return run(service.manual_materials(quote["id"], actor, convert=False, include_fields=True))
+
+    def price(quote, fields, costs):
+        request = EngineeringBody(version_no=quote["version_no"], manual_exchange_rate="7", is_workstation_save=True, lines=[
+            dict(id=quote["lines"][0]["id"], quoted_material="铝", unit_price=1,
+                 manual_cost=dict(mode="process", fields_snapshot=fields, rows=[dict(quantity=10, costs=costs)]))
+        ])
+        return run(service.engineering(quote["id"], request, actor))
+
+    data = rules()
+    assert data["config"]["fixed_lead_days"] == dict(purchase=3, surface=3, heat=3)
+    data["config"]["fixed_lead_days"] = dict(purchase=4, surface=5, heat=0)
+    assert len(data["config"]["manual_fields"]) == 26
+    old = price(submit(store), None, dict(cnc3=11))
+    quote = submit(store)
+    columns = data["config"]["manual_fields"]
+    columns[-1]["is_active"] = False
+    columns[:0] = [
+        dict(id="fee_laser", name="激光", color="#123456", hourly_rate=80),
+        dict(id="fee_setup", name="调机", color="#654321", pricing="spread", category="separate", hourly_rate=100),
+        dict(id="fee_ref", name="对比", color="#ffffff", pricing="reference", default_visible=False),
+    ]
+    update(data, manual_only=True)
+    with pytest.raises(AppException):
+        update(data, manual_only=True)
+    info = settings(quote)
+    fields = info["fields_snapshot"]
+    assert rules()["config"]["fixed_lead_days"] == dict(purchase=4, surface=5, heat=0)
+    assert fields[0].hourly_rate is None
+    assert not info["is_frozen"] and [f.id for f in fields[:3]] == ["fee_laser", "fee_setup", "fee_ref"]
+    assert fields[0].color == "#123456" and not fields[2].default_visible
+    assert settings(old)["is_frozen"] and settings(old)["fields_snapshot"] is None
+    assert Decimal(price(old, None, dict(cnc3=11))["lines"][0]["unit_price"]) == 11
+    with pytest.raises(AppException, match="字段配置"):
+        price(quote, None, dict(cnc3=11))
+    with pytest.raises(AppException, match="字段配置"):
+        price(quote, [fields[0].model_copy(update={"pricing": "reference"}), *fields[1:]], dict(cnc3=11))
+    with pytest.raises(AppException, match="未启用"):
+        price(quote, fields, dict(inspection=20))
+    with pytest.raises(AppException, match="参考项"):
+        price(quote, fields, dict(fee_ref=700))
+    costs = dict(fee_laser=20, fee_setup="100.05", fee_ref=700)
+    saved = price(quote, fields, costs)
+    estimate = saved["lines"][0]["lead_estimates"][0]
+    assert estimate["days"] == 7
+    assert estimate["hours"] == 24.5 and estimate["machining_days"] == 3
+    assert Decimal(saved["lines"][0]["unit_price"]) == Decimal("30.01")
+    data = rules()
+    column = data["config"]["manual_fields"].pop(0)
+    with pytest.raises(AppException, match="不能删除"):
+        update(data)
+    column.update(name="激光切割", is_active=False)
+    data["config"]["manual_fields"].append(column)
+    update(data)
+    frozen = settings(saved)
+    assert frozen["is_frozen"] and frozen["fields_snapshot"] == fields
+    assert Decimal(price(saved, fields, costs)["lines"][0]["unit_price"]) == Decimal("30.01")
+    data = rules()
+    data["config"].pop("fixed_lead_days")
+    data["config"].pop("manual_fields")
+    update(data)
+    assert rules()["config"]["fixed_lead_days"] == dict(purchase=4, surface=5, heat=0)
+    assert rules()["config"]["manual_fields"][-1]["name"] == "激光切割"
+    assert "fee_laser" not in {field.id for field in settings(submit(store))["fields_snapshot"]}
+
+
+def test_manual_field_constraints():
+    from app.modules.mes.cnc.rules import RuleConfig
+    for name in ("单件价格", " CNC 三轴 ", " "):
+        with pytest.raises(ValidationError):
+            RuleConfig(manual_fields=[*RuleConfig().manual_fields, dict(id="fee_more", name=name, color="#aaaaaa")])
+    for changes in (dict(is_active=False), dict(pricing="unit"), dict(category="process")):
+        data = RuleConfig().model_dump()
+        next(f for f in data["manual_fields"] if f["id"] == "tooling").update(changes)
+        with pytest.raises(ValidationError):
+            RuleConfig(**data)
+
+
+def test_serial_lead_time_by_tier():
+    from types import SimpleNamespace
+    from app.modules.mes.quotation_lead import estimate_lead
+
+    costs = dict(cnc3="40", cnc4="30", finishing="20", tooling="999", casting="300", third_inspection="50")
+    line = SimpleNamespace(quoted_material="铝", surface_treatment="氧化", heat_treatment="T6",
+                           manual_cost=dict(mode="process", additional_materials=[{}, {}],
+                                            rows=[dict(quantity=str(q), costs=costs) for q in (100, 101)]))
+    rates = dict(cnc3="80", cnc4="120", finishing="80")
+    a, b = estimate_lead(line, "CNY", None, rates)
+    assert a["fixed_days"] == 9 and a["hours"] == 100 and a["days"] == 19
+    from app.modules.mes.cnc.rules import FixedLeadDays
+    custom = estimate_lead(line, "CNY", None, rates, FixedLeadDays(surface=5, heat=0))[0]
+    assert custom["fixed_days"] == 8 and custom["days"] == 18
+    assert b["hours"] == 101 and b["days"] == 20
+    assert estimate_lead(line, "EUR", "7", rates)[0]["days"] == 79
+    partial = estimate_lead(line, "EUR", None, {})[0]
+    assert partial["days"] is None and "汇率" in partial["missing"] and "CNC三轴" in partial["missing"]
+    line.quoted_material, line.surface_treatment, line.heat_treatment = "", "无", "-"
+    assert estimate_lead(line, "CNY", None, rates)[0]["fixed_days"] == 3

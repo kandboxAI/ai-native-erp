@@ -1,37 +1,59 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import CostDrawingPreview from "./CostDrawingPreview.vue";
+import ProcessCostGrid from "./ProcessCostGrid.vue";
+import CostDrawingWindow from "./CostDrawingWindow.vue";
 import ManualMaterial from "./ManualMaterial.vue";
 import EngineeringFees from "./EngineeringFees.vue";
-import { request, type QuoteLine } from "./api";
-import { lineReady } from "./validation";
+import { canPreviewDrawing, request, type ManualField, type QuoteLine } from "./api";
+import { lineReady, validWeight } from "./validation";
 import {
   costForm,
+  stockForm,
+  storedUnitPrice,
+  materialLines,
+  hasLegacyPricing,
+  processRows,
+  processInputs,
+  unitCost,
   convertedPrice,
   materialSource,
-  costInputs,
+  commonCosts,
   fillRow,
   manualChanges,
   type CostRow,
   type MaterialOption,
 } from "./manualCost";
 
+import { snapshot, useCostJournal } from "./useCostJournal";
+import { canPriceSurface, fillStock, inferredWeight, quickData, suggestCost, suggestStock } from "./quickCost";
+import { type CostHistory, reuseCosts, type CostDraft as Row, pricingKey, pricingError, keepOriginal, toolingAmount, setTooling } from "./costSheet";
+
 const props = defineProps<{
   quoteId: string;
+  orgId?: string;
+  versionNo?: number;
   currency: string;
   lines: QuoteLine[];
+  sourceLines?: QuoteLine[];
+  canRetry?: boolean;
+  recognizing?: boolean;
+  recognitionMessage?: string;
   disabled: boolean;
   savedRate?: number | string | null;
   persist: (lines: QuoteLine[], rate?: number) => Promise<QuoteLine[]>;
 }>();
-type Row = CostRow & { line: QuoteLine; baseline: string };
-type Result = {
-  unit_price: string;
-  processing: string;
-  material: string;
-  blank_kg: string;
-};
+const emit = defineEmits<{ retry: [lines: QuoteLine[]] }>();
+function updateTooling(value?: number) {
+  setTooling(current.value, value);
+}
+function rowInputs(row: Row) {
+  return processInputs(row.breakdown, toolingAmount(row), row.form, row.fields, row.materials);
+}
+const sheetFields = ref<ManualField[]>();
+const frozen = ref(false);
+const continuous = ref(false);
+const sheet = ref<InstanceType<typeof ProcessCostGrid>>();
 const visible = ref(false),
   saving = ref(false),
   batch = ref(false),
@@ -124,7 +146,7 @@ async function reprice() {
         existing +
         " 项，含手填价格。" +
         skipText +
-        "加工费率、已填数量档和附加费用保持不变。",
+        "已填工序费用和附加费用保持不变。",
       "批量换算材料单价",
       {
         confirmButtonText: "确认换算",
@@ -141,40 +163,21 @@ async function reprice() {
   }
   ElMessage.success("已更新 " + changes.length + " 项材料单价，请保存进度");
 }
+const requirementKeys = ["description", "customer_material", "surface_treatment", "heat_treatment", "note"] as const;
 const list = ref<HTMLElement>();
+const requirements = computed(() => current.value && requirementKeys
+  .map(key => current.value.line[key]).filter(Boolean).join(" · "));
+const drawingWindow = ref<InstanceType<typeof CostDrawingWindow>>();
+function preview(i: number) {
+  jump(i);
+  drawingWindow.value?.open(!continuous.value);
+}
+
 const fields = [
   { key: "density", label: "密度 (g/cm³)", precision: 6, max: 100 },
   { key: "price_per_kg", label: "材料单价 / kg", precision: 2, max: 100000000 },
-  { key: "minutes", label: "加工工时 (分钟/件)", precision: 3, max: 1000000 },
-  {
-    key: "hourly_rate",
-    label: "加工费率 / 小时",
-    precision: 2,
-    max: 100000000,
-  },
 ] as const;
-const sizes = computed(() =>
-  current.value?.form.shape === "round"
-    ? (["length_mm", "diameter_mm"] as const)
-    : (["length_mm", "width_mm", "height_mm"] as const),
-);
-const labels = {
-  length_mm: "长",
-  width_mm: "宽",
-  height_mm: "高",
-  diameter_mm: "直径",
-};
-
-function snapshot(r: Row) {
-  return JSON.stringify([
-    r.material,
-    r.form,
-    r.line.weight_kg,
-    r.line.quantity_tiers,
-    r.line.additional_items,
-    r.line.engineering_note,
-  ]);
-}
+const showingOriginal = computed(() => current.value && keepOriginal(current.value));
 function makeRow(line: QuoteLine): Row {
   const row: Row = {
     line: {
@@ -183,17 +186,151 @@ function makeRow(line: QuoteLine): Row {
       additional_items: line.additional_items?.map((f) => ({ ...f })),
     },
     material: line.quoted_material || "",
-    form: costForm(line),
+    tooling: line.manual_cost && "mode" in line.manual_cost && line.manual_cost.tooling_amount != null
+      ? Number(line.manual_cost.tooling_amount) : undefined,
+    fields: sheetFields.value,
+    breakdown: processRows(line),
+    form: stockForm(costForm(line)),
     baseline: "",
   };
+  row.materials = materialLines(line.manual_cost, row.breakdown);
+  if (hasLegacyPricing(line)) row.originalPricing = pricingKey(row);
   row.baseline = snapshot(row);
   return row;
 }
-const dirty = computed(() => rows.value.map((r) => snapshot(r) !== r.baseline));
+const hiddenColumns = ref<string[]>([]);
+const widths = ref<Record<string, number>>({});
+const journal = useCostJournal(props, rows, visible, rate, originalRate, () => {
+  ++rateRequest;
+  fetchingRate.value = false;
+  rateStatus.value = "请核对汇率";
+}, continuous, hiddenColumns, widths);
+const { dirty, canUndo, canRedo, localStatus, pendingDraft } = journal;
+const applied = new Set<string>();
+const suggestionsOnly = ref(new Set<string>());
+const recognitionSummary = computed(() => {
+  const lines = rows.value.map(row => row.line).filter(line => line.recognition);
+  const count = (status: string) => lines.filter(line => line.recognition?.status_code === status).length;
+  return { total: lines.length, completed: count("completed"), running: count("running"),
+    queued: count("queued"), cancelled: count("cancelled"),
+    failed: lines.filter(line => line.recognition?.status_code === "failed") };
+});
+const autoWeights = new WeakMap<Row, number>();
+const quick = computed(() => current.value && quickData(current.value.line));
+const suggestedWeight = computed(() => quick.value && inferredWeight(quick.value, current.value.form.density));
+const quickInfo = computed(() => {
+  const data = quick.value;
+  if (!data) return "";
+  return [
+    data.material && "材料 " + data.material,
+    data.bounds && "净尺寸 " + data.bounds.map(v => v ?? "—").join(" × ") + " mm",
+    data.diameter_mm && "成品外径 Ø" + data.diameter_mm + " mm",
+    data.treatment && "表面 " + data.treatment,
+    data.heat_treatment && "热处理 " + data.heat_treatment,
+    data.hardness && "硬度 " + data.hardness,
+    data.area_mm2 && "表面积 " + data.area_mm2 + " mm²",
+    suggestedWeight.value && (data.weight_kg ? "图纸净重 " : "体积估重 ") + suggestedWeight.value + " kg",
+    ...(data.warnings ?? []),
+  ].filter(Boolean).join("　");
+});
+// 轮询只更新识别记录，不能用服务器上的整行替换编辑中的报价草稿。
+watch([
+  () => visible.value && (props.sourceLines ?? props.lines).map(line =>
+    [line.id, { cnc_records: line.cnc_records, recognition: line.recognition }] as const),
+  loadingLibrary, pendingDraft, fetchingRate, saving,
+], ([sources]) => {
+  if (!sources || loadingLibrary.value || fieldsFailed.value || pendingDraft.value || saving.value) return;
+  const latest = new Map(sources);
+  for (const row of rows.value) {
+    const source = latest.get(row.line.id);
+    if (source) Object.assign(row.line, source);
+    const data = quickData(row.line);
+    const id = row.line.recognition?.id ?? row.line.cnc_records?.[0]?.id;
+    if (data && id && !applied.has(id) && !fetchingRate.value) {
+      if (row.line.recognition && snapshot(row) !== row.baseline) {
+        suggestionsOnly.value.add(id);
+        applied.add(id);
+        continue;
+      }
+      const emptyWeight = row.line.weight_kg == null;
+      suggestCost(row, data, library.value, props.currency, rate.value);
+      // 仅由后台建议补齐的行不纳入「保存进度」，避免只含材料费的半成品报价被批量提交。
+      if (row.line.recognition) row.baseline = snapshot(row);
+      if (emptyWeight && !data.weight_kg && row.line.weight_kg != null)
+        autoWeights.set(row, row.line.weight_kg);
+      applied.add(id);
+    }
+  }
+}, { flush: "post" });
+function acceptSuggestions(row: Row) {
+  const data = quickData(row.line);
+  if (!data || !row.line.recognition) return;
+  suggestionsOnly.value.delete(row.line.recognition.id);
+  suggestCost(row, data, library.value, props.currency, rate.value);
+}
+// 只跟随当前会话按体积算出的净重，图纸标注、历史值及手工修订均保留。
+watch(() => rows.value.map(r => [r.form.density, r.form.price_per_kg] as const), (inputs, before) => {
+  if (!visible.value || pendingDraft.value || saving.value || inputs.length !== before.length) return;
+  rows.value.forEach((row, i) => {
+    const [density, price] = inputs[i];
+    if (row.line.recognition && suggestionsOnly.value.has(row.line.recognition.id)) return;
+    if (row.line.manual_cost || row.line.unit_price != null ||
+        (before[i][0] === density && before[i][1] === price)) return;
+    const data = quickData(row.line);
+    if (!data) return;
+    suggestStock(row, data);
+    if (!data.volume_mm3 || data.weight_kg || before[i][0] === density) return;
+    const old = autoWeights.get(row);
+    if (row.line.weight_kg != null && row.line.weight_kg !== old) return;
+    const kg = inferredWeight(data, density);
+    if (kg != null) {
+      row.line.weight_kg = kg;
+      autoWeights.set(row, kg);
+    } else if (old != null && old === row.line.weight_kg) {
+      row.line.weight_kg = null;
+      autoWeights.delete(row);
+    }
+  });
+});
+function shortcuts(e: KeyboardEvent) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing || saving.value || pendingDraft.value) return;
+  const key = e.key.toLowerCase();
+  if (!["z","y"].includes(key) || (e.target as HTMLElement).closest(".filter,.batch")) return;
+  e.preventDefault();
+  journal.replay(key === "y" || e.shiftKey);
+}
+const historyBusy = ref(false);
+async function reuseHistory() {
+  const row = current.value;
+  if (!row || !row.line.id || historyBusy.value || saving.value) return;
+  historyBusy.value = true;
+  const before = snapshot(row);
+  try {
+    const source = await request<CostHistory | null>("/" + props.quoteId + "/manual-history/" + row.line.id);
+    if (!visible.value || current.value !== row || saving.value || before !== snapshot(row))
+      return ElMessage.warning("当前货品或输入已变化，未覆盖，请重新复用");
+    if (!source?.manual_cost) return ElMessage.warning("未找到该客户图纸版本、材料、处理要求、单位和币种均匹配的已通过人工核价");
+    if (row.line.manual_cost || row.line.unit_price != null || dirty.value[index.value] ||
+        (row.material && row.material !== source.quoted_material)) {
+      await ElMessageBox.confirm("将使用 " + source.quote_no + " R" + source.revision + " 的 " + source.quoted_material +
+        " 和核价参数替换当前材料、附加材料及各档费用。数量不匹配时沿用历史主档费用，按当前数量分摊。", "复用历史核价",
+        { confirmButtonText: "复用参数", cancelButtonText: "取消" });
+    }
+    if (current.value !== row || before !== snapshot(row) || saving.value) return;
+    const notice = reuseCosts(row, source, props.currency);
+    const message = "已复用 " + source.quote_no + " R" + source.revision + "，按当前数量重新计价。";
+    if (notice) ElMessage.warning(message + notice);
+    else ElMessage.success(message + "请核对后保存");
+  } catch (e) {
+    if (e instanceof Error) ElMessage.warning(e.message);
+  } finally { historyBusy.value = false; }
+}
 const done = computed(() =>
   rows.value.map((r, i) => !dirty.value[i] && lineReady(r.line)),
 );
 const completed = computed(() => done.value.filter(Boolean).length);
+const progress = computed(() => new Map(rows.value.map((row, i) =>
+  [row.line.id, dirty.value[i] ? "未保存" : done.value[i] ? "已完成" : "待报价"])));
 const filtered = computed(() =>
   rows.value
     .map((r, i) => i)
@@ -207,25 +344,40 @@ const filtered = computed(() =>
 );
 const targets = computed(() => filtered.value.map((i) => rows.value[i]));
 const targetLines = computed(() => targets.value.map((r) => r.line));
-const fees = computed(
-  () =>
-    current.value?.line.additional_items?.filter((i) => i.is_requested) || [],
-);
+const fees = computed(() => current.value?.line.additional_items?.filter(i => i.is_requested) || []);
+const extraFees = computed(() => fees.value.filter(f => f.item_code !== "tooling"));
+function activate(row: Row) {
+  const i = rows.value.indexOf(row);
+  if (i >= 0 && i !== index.value) index.value = i;
+}
 function jump(i: number) {
   if (i < 0 || !rows.value[i]) return;
   index.value = i;
-  nextTick(() =>
-    list.value?.querySelector(".active")?.scrollIntoView({ block: "nearest" }),
-  );
+  nextTick(() => {
+    if (continuous.value) sheet.value?.revealCurrent();
+    else list.value?.querySelector(".active")?.scrollIntoView({ block: "nearest" });
+  });
 }
+watch(continuous, () => jump(index.value));
 let libraryRequest = 0;
+const fieldsFailed = ref(false);
+let pendingSettings: Promise<void> | undefined;
 function open(lines: QuoteLine[], id?: string) {
   if (!lines.length || props.disabled) return;
   if (lines.length > 500) return ElMessage.warning("一次最多核价 500 项");
+  journal.reset();
+  applied.clear();
+  suggestionsOnly.value.clear();
+  hiddenColumns.value = [];
+  const cached = lines.find(l => l.manual_cost && "mode" in l.manual_cost)?.manual_cost;
+  sheetFields.value = cached && "mode" in cached ? cached.fields_snapshot : undefined;
+  frozen.value = !!cached;
   rows.value = lines.map(makeRow);
   const initial = rows.value.find((row) => row.line.id === id);
   if (
     initial &&
+    !initial.line.recognition &&
+    !initial.line.cnc_records?.[0]?.is_quick &&
     !initial.material &&
     initial.line.customer_material?.length <= 128
   ) {
@@ -251,16 +403,39 @@ function open(lines: QuoteLine[], id?: string) {
     ),
   );
   library.value = [];
+  loadSettings();
+}
+function loadSettings() {
+  fieldsFailed.value = false;
   const token = ++libraryRequest;
   loadingLibrary.value = true;
-  request<MaterialOption[]>(
-    "/" + props.quoteId + "/manual-materials?convert=false",
+  pendingSettings = request<MaterialOption[] | { materials: MaterialOption[]; fields_snapshot: ManualField[] | null; is_frozen: boolean }>(
+    "/" + props.quoteId + "/manual-materials?convert=false&include_fields=true",
   )
-    .then((items) => {
-      if (token === libraryRequest) library.value = items;
+    .then(data => {
+      if (token !== libraryRequest || !visible.value) return;
+      if (Array.isArray(data)) {
+        library.value = data;
+        journal.start();
+        return;
+      }
+      library.value = data.materials;
+      frozen.value = data.is_frozen;
+      sheetFields.value = data.fields_snapshot ?? undefined;
+      for (const row of rows.value) row.fields = sheetFields.value;
+      hiddenColumns.value = (sheetFields.value ?? [])
+        .filter(f => !f.default_visible && !rows.value.some(r => f.id === "tooling"
+          ? toolingAmount(r) != null || r.breakdown.some(t => t.tooling_amount != null) ||
+            r.line.additional_items?.some(item => item.item_code === "tooling" && item.is_requested)
+          : r.breakdown.some(t => t.costs[f.id as keyof typeof t.costs] != null)))
+        .map(f => f.id);
+      journal.start();
     })
     .catch((e) => {
-      if (token === libraryRequest) ElMessage.warning(e.message);
+      if (token === libraryRequest) {
+        fieldsFailed.value = true;
+        ElMessage.warning(e.message);
+      }
     })
     .finally(() => {
       if (token === libraryRequest) loadingLibrary.value = false;
@@ -268,39 +443,18 @@ function open(lines: QuoteLine[], id?: string) {
 }
 defineExpose({ open });
 watch([search, pending], () => {
-  if (!filtered.value.includes(index.value) && filtered.value.length)
-    jump(filtered.value[0]);
+  if (filtered.value.length)
+    jump(filtered.value.includes(index.value) ? index.value : filtered.value[0]);
 });
-const result = ref<Result>(),
-  error = ref(""),
-  retry = ref(0);
-const inputs = computed(() => current.value && costInputs(current.value.form));
-watch(
-  [visible, inputs, retry],
-  ([show, data], _, cleanup) => {
-    result.value = undefined;
-    error.value = "";
-    if (!show || !data) return;
-    let active = true;
-    const timer = setTimeout(async () => {
-      try {
-        const price = await request<Result>(
-          "/manual-cost/preview",
-          "post",
-          data,
-        );
-        if (active) result.value = price;
-      } catch (e) {
-        if (active) error.value = e instanceof Error ? e.message : "试算失败";
-      }
-    }, 250);
-    cleanup(() => {
-      active = false;
-      clearTimeout(timer);
-    });
-  },
-  { flush: "sync" },
-);
+const inputs = computed(() => current.value && rowInputs(current.value));
+const commonAmount = computed(() => commonCosts(current.value?.form, current.value?.materials));
+const error = computed(() => current.value ? pricingError(current.value, commonAmount.value) : "");
+const result = computed(() => {
+  const row = current.value;
+  if (!row || error.value) return;
+  const amount = showingOriginal.value ? storedUnitPrice(row.line, 0) : unitCost(row.breakdown[0], toolingAmount(row), commonAmount.value, row.fields);
+  if (amount != null) return { unit_price: amount.toFixed(2) };
+});
 function fill() {
   for (const row of targets.value) fillRow(row, common.value, overwrite.value);
   ElMessage.success(
@@ -311,11 +465,16 @@ function copyLast() {
   const previous = rows.value[index.value - 1];
   if (!previous) return;
   current.value.material = previous.material;
-  current.value.form = { ...previous.form };
+  const copied = stockForm(previous.form);
+  copied.surface_area_mm2 = current.value.form.surface_area_mm2;
+  copied.surface_rate_per_m2 = current.value.form.surface_rate_per_m2;
+  current.value.form = copied;
 }
 function close() {
   if (saving.value) return;
-  if (!dirty.value.some(Boolean) && !rateChanged.value) {
+  if (pendingDraft.value || (!dirty.value.some(Boolean) && !rateChanged.value)) {
+    journal.flush();
+    journal.reset();
     visible.value = false;
     return;
   }
@@ -332,40 +491,58 @@ function close() {
       cancelButtonText: "继续核价",
     },
   )
-    .then(() => (visible.value = false))
+    .then(() => { journal.flush(true); journal.reset(); visible.value = false; })
     .catch(() => {});
 }
 const previousIndex = computed(() =>
   filtered.value.filter((i) => i < index.value).at(-1),
 );
 const nextIndex = computed(() => filtered.value.find((i) => i > index.value));
+async function quickSave() {
+  if (saving.value || !filtered.value.length) return;
+  const active = document.activeElement;
+  const column = continuous.value && active?.matches("input.cell")
+    ? active.closest("td")?.cellIndex : undefined;
+  const before = index.value;
+  if (active instanceof HTMLInputElement) active.blur();
+  await nextTick();
+  if (error.value) return ElMessage.warning(error.value);
+  await save("next");
+  if (column != null && index.value !== before) {
+    await nextTick();
+    sheet.value?.focusColumn(column);
+  }
+}
 async function save(mode: "next" | "all" | "direct") {
-  if (saving.value || props.disabled) return;
+  if (loadingLibrary.value) await pendingSettings;
+  if (pendingDraft.value || fieldsFailed.value || saving.value || props.disabled) return;
   const r = current.value;
   const direct = mode === "direct";
   const wanted =
     mode === "all" ? rows.value.filter((_, i) => dirty.value[i]) : [r];
   const candidates = wanted.filter(
-    (row) => direct || (row.material.trim() && costInputs(row.form)),
+    (row) => direct || (row.material.trim() && (keepOriginal(row) || rowInputs(row))),
   );
   if (rateChanged.value && !rate.value)
     return ElMessage.warning("请填写大于零的汇率");
   if (!candidates.length && !(mode === "all" && rateChanged.value))
-    return ElMessage.warning("请补齐材料、毛坯尺寸、密度、单价、工时和费率");
+    return ElMessage.warning(error.value || "请填写采用材料，并补齐各数量档的单件费用");
   const following = nextIndex.value;
   saving.value = true;
   try {
+    const changingHistory = candidates.some(row => row.originalPricing != null && !keepOriginal(row));
     if (
       !direct &&
-      candidates.some(
+      (changingHistory || candidates.some(
         (row) =>
           row.line.adopted_cnc_quote_id ||
           row.line.historical_route_line_id ||
           (!row.line.manual_cost && row.line.unit_price != null),
-      )
+      ))
     ) {
       await ElMessageBox.confirm(
-        "保存人工核价将替换已有工程原价、解除已选工艺路线。已有数量档单价保留。",
+        (changingHistory ? "重新核价将取消旧工时费和手填材料费，请核对算料参数及各档费用。" : "") +
+          "保存将根据当前费用重新计算各档工程原价，覆盖已有档位单价并解除已选工艺路线。",
         "确认更新报价",
         {
           type: "warning",
@@ -374,34 +551,22 @@ async function save(mode: "next" | "all" | "direct") {
         },
       );
     }
-    const prices =
-      direct || !candidates.length
-        ? []
-        : await request<Result[]>(
-            "/manual-cost/batch-preview",
-            "post",
-            candidates.map((row) => costInputs(row.form)),
-          );
-    const updates = candidates.map((row, i) =>
-      direct
-        ? { ...row.line, manual_cost: null }
-        : {
-            ...row.line,
-            ...manualChanges(
-              row.line,
-              costInputs(row.form)!,
-              row.material,
-              Number(prices[i].unit_price),
-            ),
-          },
-    );
+    const updates = candidates.map((row) => {
+      if (direct) return { ...row.line, manual_cost: null };
+      if (keepOriginal(row)) return { ...row.line, quoted_material: row.material };
+      const cost = rowInputs(row)!;
+      const price = unitCost(cost.rows[0], cost.tooling_amount, commonCosts(cost.parameters, cost.additional_materials), row.fields)!;
+      return { ...row.line, ...manualChanges(row.line, cost, row.material, price) };
+    });
     if (mode === "next") {
       const missing = updates[0].additional_items?.find(
         (f) => f.is_requested && f.engineering_amount == null,
       );
-      if (!updates[0].weight_kg || missing) {
+      if (missing?.item_code === "tooling")
+        return ElMessage.warning("请填写主档开模费总额，不收费请填 0");
+      if (!validWeight(updates[0]) || missing) {
         ElMessage.warning(
-          !updates[0].weight_kg
+          !validWeight(updates[0])
             ? "请填写大于 0 的成品净重，或先保存进度"
             : "请填写" +
                 (missing?.item_name_snapshot || missing?.item_code) +
@@ -412,12 +577,15 @@ async function save(mode: "next" | "all" | "direct") {
     }
     const savingRate = foreign.value ? (rate.value ?? undefined) : undefined;
     const saved = await props.persist(updates, savingRate);
+    await nextTick();
+    frozen.value = saved.some(l => l.manual_cost && "mode" in l.manual_cost);
     originalRate.value = savingRate ?? null;
     const ids = new Set(updates.map((l) => l.id));
     const byId = new Map(saved.map((l) => [l.id, l]));
     rows.value = rows.value.map((row) =>
       ids.has(row.line.id) ? makeRow(byId.get(row.line.id)!) : row,
     );
+    journal.saved();
     const skipped = wanted.length - updates.length;
     if (skipped)
       ElMessage.warning(
@@ -475,6 +643,10 @@ async function save(mode: "next" | "all" | "direct") {
     <template #header>
       <div class="bar">
         <strong>人工核价工作台</strong>
+        <el-radio-group v-model="continuous" :disabled="saving" size="small" aria-label="报价模式">
+          <el-radio-button :value="false">单项报价</el-radio-button>
+          <el-radio-button :value="true">Excel 连续报价</el-radio-button>
+        </el-radio-group>
         <span>已完成 {{ completed }} / {{ rows.length }}</span>
         <el-progress
           :percentage="Math.round((100 * completed) / (rows.length || 1))"
@@ -482,7 +654,22 @@ async function save(mode: "next" | "all" | "direct") {
           style="width: 120px"
         />
         <span>未保存 {{ dirty.filter(Boolean).length }} 项</span>
-        <div v-if="foreign" class="rate-tools">
+        <div v-if="recognitionSummary.total" class="recognition-progress">
+          <strong>AI 识别 {{ recognitionSummary.completed }}/{{ recognitionSummary.total }}</strong>
+          <span v-if="recognitionSummary.queued">排队 {{ recognitionSummary.queued }}</span>
+          <span v-if="recognitionSummary.running">识别中 {{ recognitionSummary.running }}</span>
+          <span v-if="recognitionSummary.cancelled">已停止 {{ recognitionSummary.cancelled }}</span>
+          <span v-if="recognitionSummary.failed.length">失败 {{ recognitionSummary.failed.length }}</span>
+          <el-button v-if="canRetry && recognitionSummary.failed.length" link type="primary"
+            :loading="recognizing" :disabled="saving" @click="emit('retry', recognitionSummary.failed)">重试失败项</el-button>
+          <span v-if="recognitionMessage">{{ recognitionMessage }}</span>
+        </div>
+        <el-button-group size="small">
+          <el-button :disabled="saving || !canUndo" title="Ctrl + Z" @click="journal.replay()">撤销</el-button>
+          <el-button :disabled="saving || !canRedo" title="Ctrl + Y" @click="journal.replay(true)">重做</el-button>
+        </el-button-group>
+        <span v-if="localStatus" class="draft-status">{{ localStatus }}</span>
+        <div v-if="foreign && !pendingDraft" class="rate-tools" @keydown.capture="shortcuts">
           <span>1 {{ currency }} =</span>
           <el-input-number
             aria-label="人工核价汇率"
@@ -514,12 +701,22 @@ async function save(mode: "next" | "all" | "direct") {
           >
           <span>{{ rateStatus }}{{ rateChanged ? " · 未保存" : "" }}</span>
         </div>
-        <el-button :disabled="saving" @click="batch = !batch">{{
+        <el-button :disabled="saving || pendingDraft" @click="batch = !batch">{{
           batch ? "收起批量设置" : "批量设置"
         }}</el-button>
       </div>
     </template>
-    <div v-if="current" v-loading="saving" class="desk-body">
+    <el-result v-if="fieldsFailed" icon="warning" title="核价字段加载失败">
+      <template #extra><el-button type="primary" @click="loadSettings">重新加载</el-button></template>
+    </el-result>
+    <div v-else-if="pendingDraft" class="bar recovery">
+      <strong>发现本机未保存的核价草稿</strong>
+      <span>{{ localStatus || "恢复后可继续编辑，保存进度后才会更新询价单。" }}</span>
+      <el-button @click="journal.recover(false)">放弃草稿</el-button>
+      <el-button type="primary" @click="journal.recover(true)">恢复草稿</el-button>
+    </div>
+    <div v-else-if="current" v-loading="saving || loadingLibrary" class="desk-body"
+      @keydown.capture="shortcuts" @focusin="journal.boundary" @input.capture="journal.input" @keydown.ctrl.enter.prevent="quickSave">
       <el-form
         v-if="batch"
         class="batch"
@@ -555,249 +752,287 @@ async function save(mode: "next" | "all" | "direct") {
           :busy="saving"
         />
       </el-form>
-      <div class="panels">
-        <aside>
-          <div class="filter">
-            <el-input v-model="search" placeholder="搜索图号" clearable />
-            <el-checkbox v-model="pending">只看待报价</el-checkbox>
-            <span>{{ filtered.length }} 项</span>
-          </div>
-          <div ref="list" class="goods">
-            <button
+      <div class="filter">
+        <el-input v-model="search" placeholder="搜索图号" clearable style="width: 220px" />
+        <el-checkbox v-model="pending">只看待报价</el-checkbox>
+        <span>共 {{ filtered.length }} 项</span>
+        <span v-if="frozen" title="本询价沿用首次保存人工核价时的字段及计价方式">沿用本单核价配置</span>
+        <span v-if="continuous" class="tip">点击图号预览图纸 · ↑ ↓ 或回车换行 · 拖选或 Shift 点击后可复制区域</span>
+        <span v-else class="tip">点击行切换货品，独立图纸窗口同步切换</span>
+      </div>
+      <div v-if="!continuous || !filtered.length" ref="list" class="goods">
+        <table v-if="filtered.length" aria-label="核价货品">
+          <thead>
+            <tr>
+              <th style="width: 52px">序号</th>
+              <th style="width: 17%">图号 / 版本</th>
+              <th style="width: 96px">图纸</th>
+              <th>名称</th>
+              <th style="width: 16%">客户材料</th>
+              <th>表面处理</th>
+              <th style="width: 8%">热处理</th>
+              <th>客户备注</th>
+              <th style="width: 14%">数量档</th>
+              <th style="width: 84px">进度</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
               v-for="i in filtered"
               :key="rows[i].line.id"
-              type="button"
+              v-memo="[rows[i], i, i === index, done[i], dirty[i]]"
               :class="{ active: i === index }"
               :aria-current="i === index"
               @click="jump(i)"
             >
-              <b>{{ i + 1 }}　{{ rows[i].line.drawing_no }}</b>
-              <span>{{ rows[i].line.customer_material || "未指定材料" }}</span>
-              <span :class="{ complete: done[i], changed: dirty[i] }">{{
-                dirty[i] ? "未保存" : done[i] ? "✓ 已完成" : "待报价"
-              }}</span>
-            </button>
-            <el-empty
-              v-if="!filtered.length"
-              description="没有匹配的货品"
-              :image-size="60"
-            />
-          </div>
-        </aside>
-        <main v-if="filtered.length">
-          <CostDrawingPreview
-            :key="current.line.id"
-            :line="current.line"
-            :quote-id="quoteId"
-          />
-        </main>
-        <section
-          v-if="filtered.length"
-          :key="current.line.id"
-          class="parameters"
-        >
-          <div class="bar">
-            <strong>核价参数</strong><span>{{ currency }} · 未税</span>
-            <el-button link type="primary" :disabled="!index" @click="copyLast"
-              >复制上一项参数</el-button
-            >
-          </div>
-          <p>
-            {{ current.line.drawing_no }} · {{ current.line.quantity }}
-            {{ current.line.unit_name }}　{{ current.line.description }}
-          </p>
-          <p>客户材料　{{ current.line.customer_material || "未指定" }}</p>
-          <p
-            v-if="
-              current.line.heat_treatment ||
-              current.line.surface_treatment ||
-              current.line.note
-            "
-          >
-            {{
-              [
-                current.line.heat_treatment,
-                current.line.surface_treatment,
-                current.line.note,
-              ]
-                .filter(Boolean)
-                .join(" · ")
-            }}
-          </p>
-          <el-form label-position="top" :disabled="saving">
-            <el-form-item label="报价采用材料" required>
-              <ManualMaterial
-                v-model="current.material"
-                :form="current.form"
-                :quote-id="quoteId"
-                :currency="currency"
-                :loading="loadingLibrary"
-                :library="pricedLibrary"
-                :exchange-rate="rate"
-              />
-            </el-form-item>
-            <div class="pair">
-              <el-form-item
-                v-for="f in fields.slice(0, 2)"
-                :key="f.key"
-                :label="f.label"
-                required
-              >
-                <el-input-number
-                  v-model="current.form[f.key]"
-                  :precision="f.precision"
-                  :min="0"
-                  :max="f.max"
-                  :controls="false"
-                />
-              </el-form-item>
-            </div>
-            <el-form-item label="毛坯尺寸 (mm)" required>
-              <el-radio-group v-model="current.form.shape" size="small">
-                <el-radio-button value="block">方料</el-radio-button
-                ><el-radio-button value="round">圆棒</el-radio-button>
-              </el-radio-group>
-              <div class="sizes">
-                <el-input-number
-                  v-for="key in sizes"
-                  :key="key"
-                  v-model="current.form[key]"
-                  :aria-label="labels[key]"
-                  :precision="3"
-                  :min="0"
-                  :max="1000000"
-                  :controls="false"
+              <td>{{ i + 1 }}</td>
+              <td>
+                <button type="button" class="link">
+                  {{ rows[i].line.drawing_no }} · {{ rows[i].line.drawing_revision }}
+                </button>
+              </td>
+              <td>
+                <button
+                  v-if="rows[i].line.files?.some(canPreviewDrawing)"
+                  type="button"
+                  class="link"
+                  title="在独立窗口打开图纸"
+                  @click.stop="preview(i)"
                 >
-                  <template #prefix>{{ labels[key] }}</template>
-                </el-input-number>
-              </div>
-            </el-form-item>
-            <div class="pair">
-              <el-form-item
-                v-for="f in fields.slice(2)"
-                :key="f.key"
-                :label="f.label"
-                required
-              >
-                <el-input-number
-                  v-model="current.form[f.key]"
-                  :precision="f.precision"
-                  :min="0"
-                  :max="f.max"
-                  :controls="false"
-                />
-              </el-form-item>
-              <el-form-item label="单件净重 (kg)" required
-                ><el-input-number
-                  v-model="current.line.weight_kg"
-                  :min="0"
-                  :max="1000000"
-                  :precision="6"
-                  :controls="false"
-              /></el-form-item>
-              <el-form-item label="毛坯重 (kg)"
-                ><span>{{ result?.blank_kg ?? "—" }}</span></el-form-item
-              >
-            </div>
-            <div class="summary" aria-live="polite">
-              <template v-if="result"
-                ><div>
-                  材料费 {{ result.material }}　+　加工费
-                  {{ result.processing }}
-                </div>
-                <strong
-                  >工程原价　{{ result.unit_price }} {{ currency }} / 件</strong
-                ></template
-              >
-              <template v-else-if="error"
-                >{{ error }}
-                <el-button link type="primary" @click="retry++"
-                  >重试</el-button
-                ></template
-              >
-              <template v-else>{{
-                inputs
-                  ? "正在计算…"
-                  : "补齐尺寸、密度、材料单价、工时和费率后自动计算"
-              }}</template>
-            </div>
-            <template v-if="current.line.quantity_tiers?.length">
-              <h4>数量档单价 · 留空沿用工程原价</h4>
-              <label
-                v-for="tier in current.line.quantity_tiers"
-                :key="tier.id"
-                class="amount"
-                >{{ tier.quantity }} {{ current.line.unit_name
-                }}<el-input-number
-                  v-model="tier.unit_price"
-                  :placeholder="result?.unit_price"
-                  :precision="2"
-                  :min="0"
-                  :max="100000000"
-                  :controls="false"
-              /></label>
-            </template>
-            <template v-if="fees.length"
-              ><h4>附加项目 · 每项一次，不收费填 0</h4>
-              <label v-for="fee in fees" :key="fee.item_code" class="amount"
-                >{{ fee.item_name_snapshot || fee.item_code
-                }}<el-input-number
-                  v-model="fee.engineering_amount"
-                  placeholder="工程金额"
-                  :precision="2"
-                  :min="0"
-                  :max="100000000"
-                  :controls="false"
-              /></label>
-            </template>
-            <el-form-item label="工程内部说明"
-              ><el-input
-                type="textarea"
-                v-model="current.line.engineering_note"
-                maxlength="1000"
-                :rows="2"
-            /></el-form-item>
-            <el-button
-              v-if="current.line.manual_cost"
-              link
-              :disabled="dirty[index]"
-              @click="save('direct')"
-              >保留已存原价，改为直接填价</el-button
-            >
-          </el-form>
-        </section>
+                  预览图纸 ↗
+                </button>
+                <span v-else>—</span>
+              </td>
+              <td v-for="key in requirementKeys" :key="key" :title="rows[i].line[key]">
+                <span>{{ rows[i].line[key] || "—" }}</span>
+              </td>
+              <td>
+                {{
+                  [rows[i].line.quantity, ...(rows[i].line.quantity_tiers || []).map((t) => t.quantity)].join(
+                    " / ",
+                  )
+                }}
+                {{ rows[i].line.unit_name }}
+              </td>
+              <td :class="{ complete: done[i], changed: dirty[i] }">
+                {{ dirty[i] ? "未保存" : done[i] ? "已完成" : "待报价" }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <el-empty v-else description="没有匹配的货品" :image-size="60" />
       </div>
+      <el-form
+        v-if="filtered.length"
+        :key="continuous ? 'sheet' : current.line.id"
+        :class="{ continuous }"
+        label-position="top"
+        :disabled="saving"
+        class="editor"
+      >
+        <div class="bar">
+          <button v-if="continuous" type="button" class="link" @click="preview(index)">{{ current.line.drawing_no }} ↗</button>
+          <strong v-else>{{ current.line.drawing_no }}</strong>
+          <span v-if="continuous" class="requirements" :title="requirements">{{ requirements }}</span>
+          <span v-if="continuous" :class="{ changed: dirty[index], complete: done[index] }">
+            {{ progress.get(current.line.id) }}
+          </span>
+          <span>{{ currency }} · 未税</span>
+          <el-button
+            v-if="hiddenColumns.includes('name') && !current.material.trim()"
+            link
+            type="warning"
+            @click="hiddenColumns = hiddenColumns.filter((k) => k !== 'name')"
+            >显示材料列并填写</el-button
+          >
+          <el-button link type="primary" :loading="historyBusy" :disabled="!current.line.id || loadingLibrary"
+            title="按客户、图号、版本、材料、处理要求、币种和单位匹配最近已通过的人工核价" @click="reuseHistory">复用历史核价</el-button>
+          <el-button link type="primary" :disabled="!index" @click="copyLast">复制上一项参数</el-button>
+          <el-button
+            v-if="
+              current.line.customer_material?.trim() &&
+              current.line.customer_material.length <= 128 &&
+              current.material !== current.line.customer_material
+            "
+            link
+            type="primary"
+            @click="current.material = current.line.customer_material"
+            >采用客户材料</el-button
+          >
+        </div>
+        <div v-if="quick" class="quick-facts">
+          <strong>快速识别 · 待复核</strong>
+          <span>{{ quickInfo }}</span>
+          <el-button v-if="current.line.recognition && suggestionsOnly.has(current.line.recognition.id)
+            && !current.line.manual_cost && !current.line.historical_route_line_id
+            && !current.line.adopted_cnc_quote_id && current.line.unit_price == null" link type="primary"
+            @click="acceptSuggestions(current)">补入识别空项</el-button>
+          <el-button v-if="quick.area_mm2 && canPriceSurface(current) && current.form.surface_area_mm2 == null"
+            link type="primary" @click="current.form.surface_area_mm2 = quick.area_mm2">带入表面积</el-button>
+          <el-button v-if="quick.stock_mm && current.form.shape !== 'round' &&
+            (!current.form.length_mm || !current.form.width_mm || !current.form.height_mm)"
+            link type="primary" @click="fillStock(current, quick.stock_mm)">补齐毛坯 {{ quick.stock_mm.join(' × ') }} mm</el-button>
+          <el-button v-if="suggestedWeight && current.line.weight_kg == null" link type="primary"
+            @click="current.line.weight_kg = suggestedWeight">带入净重</el-button>
+        </div>
+        <div v-else-if="current.line.recognition" class="quick-facts">
+          {{ current.line.recognition.stage }} · 可直接人工报价
+        </div>
+        <div v-else-if="current.line.cnc_records?.[0]?.is_quick" class="quick-facts">
+          {{ current.line.cnc_records[0].is_stale ? "原件或要求已变更，请重新识别" : current.line.cnc_records[0].stage }}
+        </div>
+        <div class="params">
+          <el-radio-group v-model="current.form.shape" size="small" aria-label="毛坯类型">
+            <el-radio-button value="block">方料</el-radio-button>
+            <el-radio-button value="round">圆棒</el-radio-button>
+          </el-radio-group>
+          <span v-if="current.form.shape === 'round'">圆棒直径填在“宽”列</span>
+          <template v-if="canPriceSurface(current)">
+            <label>计费面积 (mm²)
+              <el-input-number v-model="current.form.surface_area_mm2" :controls="false" :precision="6"
+                :min="0.000001" :max="1e12" placeholder="单件面积" aria-label="单件计费面积 (mm²)" />
+            </label>
+            <label>表面处理 ({{ currency }}/m²)
+              <el-input-number v-model="current.form.surface_rate_per_m2" :controls="false"
+                :precision="6" :min="0" :max="1e8" placeholder="每平方米单价" aria-label="表面处理每平方米单价" />
+            </label>
+            <span v-if="commonAmount.surface != null" class="surface-result">
+              {{ commonAmount.surface.toFixed(2) }} {{ currency }}/件 · 各档手填优先
+            </span>
+          </template>
+          <div class="summary" aria-live="polite">
+            <span v-if="error" class="changed">{{ error }}</span>
+            <strong v-else-if="result"
+              >主档单价　{{ result.unit_price }} {{ currency }} / {{ current.line.unit_name }}</strong
+            >
+            <span v-else>按需填入费用，自动计算各档单价</span>
+            <template v-if="current.originalPricing != null">
+              <span class="changed">{{ showingOriginal ? "保留历史单价（旧计价规则）" : "重新核价，按当前材料和工序计算" }}</span>
+              <el-button v-if="pricingKey(current) === current.originalPricing" link type="primary"
+                @click="current.repriceLegacy = current.repriceLegacy ? undefined : true">
+                {{ showingOriginal ? "按工序重新核价" : "恢复历史单价" }}
+              </el-button>
+            </template>
+          </div>
+        </div>
+        <ProcessCostGrid
+          ref="sheet"
+          :key="continuous ? 'sheet' : current.line.id"
+          :drafts="continuous ? targets : undefined"
+          :progress="continuous ? progress : undefined"
+          @activate="activate"
+          @preview="row => preview(rows.indexOf(row))"
+          v-model:hidden="hiddenColumns"
+          v-model:widths="widths"
+          :current-draft="current"
+          :line="current.line"
+          :form="current.form"
+          :common="commonAmount"
+          :use-stored-prices="showingOriginal"
+          :invalid="!!error"
+          :tooling-required="fees.some((f) => f.item_code === 'tooling')"
+          :tooling="toolingAmount(current)"
+          @update:tooling="updateTooling"
+          :library="pricedLibrary"
+          :fields="sheetFields"
+          :rows="current.breakdown"
+          :unit="current.line.unit_name"
+          :currency="currency"
+          :disabled="saving"
+        >
+          <template #material>
+            <ManualMaterial
+              v-model="current.material"
+              :form="current.form"
+              :quote-id="quoteId"
+              :currency="currency"
+              :loading="loadingLibrary"
+              :library="pricedLibrary"
+              :exchange-rate="rate"
+            />
+          </template>
+        </ProcessCostGrid>
+        <div :key="current.line.id" class="extras">
+          <template v-if="extraFees.length"
+            ><h4>附加项目 · 不收费填 0</h4>
+            <label v-for="fee in extraFees" :key="fee.item_code" class="amount"
+              >{{ fee.item_name_snapshot || fee.item_code
+              }}<el-input-number
+                v-model="fee.engineering_amount"
+                placeholder="工程金额"
+                :precision="2"
+                :min="0"
+                :max="100000000"
+                :controls="false"
+            /></label>
+          </template>
+          <el-form-item label="工程内部说明" class="note">
+            <el-input v-model="current.line.engineering_note" type="textarea" maxlength="1000" :rows="continuous ? 1 : 2" />
+          </el-form-item>
+          <el-button
+            v-if="current.line.manual_cost && !current.line.tooling_in_unit_price"
+            link
+            :disabled="dirty[index]"
+            @click="save('direct')"
+            >保留已存原价，改为直接填价</el-button
+          >
+        </div>
+      </el-form>
     </div>
     <template #footer>
       <div class="erp-form-actions">
         <span v-if="current" class="counter"
-          >第 {{ index + 1 }} /
-          {{ rows.length }} 项　·　保存后请回明细提交初审</span
+          >第 {{ index + 1 }} / {{ rows.length }} 项　·　Ctrl + Enter 保存并继续　·　回明细提交初审</span
         >
         <el-button :disabled="saving" @click="close">关闭</el-button>
-        <el-button
-          :disabled="saving || previousIndex == null"
-          @click="jump(previousIndex!)"
+        <el-button :disabled="pendingDraft || saving || previousIndex == null" @click="jump(previousIndex!)"
           >上一项</el-button
         >
-        <el-button
-          :disabled="saving || (!dirty.some(Boolean) && !rateChanged)"
-          @click="save('all')"
+        <el-button :disabled="pendingDraft || saving || loadingLibrary || fieldsFailed || (!dirty.some(Boolean) && !rateChanged)" @click="save('all')"
           >保存进度</el-button
         >
         <el-button
           type="primary"
           :loading="saving"
-          :disabled="!filtered.length || !result || !current?.material.trim()"
+          :disabled="pendingDraft || loadingLibrary || fieldsFailed || !filtered.length || (!showingOriginal && !inputs) || !!error || !current?.material.trim()"
           @click="save('next')"
           >{{ nextIndex == null ? "保存当前项" : "保存并下一项" }}</el-button
         >
       </div>
     </template>
   </el-dialog>
+  <CostDrawingWindow
+    v-if="visible"
+    ref="drawingWindow"
+    :quote-id="quoteId"
+    :line="filtered.length ? current?.line : undefined"
+  />
 </template>
 
 <style scoped>
+.recognition-progress {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.recognition-progress strong { color: var(--el-color-primary); }
+.quick-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 6px 10px;
+  margin: 6px 0;
+  font-size: 13px;
+  background: var(--el-color-primary-light-9);
+}
+.quick-facts span { max-height: 52px; overflow: auto; overflow-wrap: anywhere; }
+.quick-facts strong, .surface-result { color: var(--el-color-primary); font-size: 13px; }
+.draft-status { font-size: 12px; color: var(--el-text-color-secondary); }
+.recovery { padding: 20px; background: var(--el-color-primary-light-9); }
 .rate-tools {
   display: flex;
   gap: 8px;
@@ -844,10 +1079,11 @@ async function save(mode: "next" | "all" | "direct") {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  overflow: auto;
+  padding: 0 20px 16px;
 }
 .bar,
 .batch,
-.sizes,
 .amount,
 .filter {
   display: flex;
@@ -878,63 +1114,81 @@ async function save(mode: "next" | "all" | "direct") {
 .batch .el-form-item:first-child {
   width: 230px;
 }
-.panels {
-  flex: 1;
-  display: grid;
-  grid-template-columns: clamp(190px, 16vw, 290px) minmax(0, 1fr) clamp(
-      350px,
-      26vw,
-      460px
-    );
-  min-height: 0;
-}
-aside {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-right: 1px solid var(--el-border-color-light);
+.desk-body > * {
+  flex: none;
 }
 .filter {
-  padding: 14px 14px 6px;
-  row-gap: 4px;
-  justify-content: space-between;
+  padding: 10px 0;
 }
-.filter .el-checkbox {
-  margin: 0;
-}
-.goods,
-main,
-.parameters {
-  overflow: auto;
-  min-width: 0;
+.tip {
+  margin-left: auto;
+  color: var(--el-text-color-secondary);
 }
 .goods {
-  flex: 1;
+  overflow: auto;
 }
-.goods button {
-  display: grid;
-  text-align: left;
+.goods {
+  max-height: 29vh;
+}
+.goods table {
   width: 100%;
-  padding: 14px;
-  gap: 6px;
-  overflow-wrap: anywhere;
-  color: var(--el-text-color-regular);
-  border: 0;
-  border-top: 1px solid var(--el-border-color-lighter);
-  border-left: 3px solid transparent;
-  background: transparent;
-  cursor: pointer;
+  border-spacing: 0;
+  border-top: 1px solid var(--el-border-color-light);
+  border-left: 1px solid var(--el-border-color-light);
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
-.goods button:hover {
+.goods table {
+  min-width: 1100px;
+  table-layout: fixed;
+}
+.goods :is(th, td) {
+  padding: 7px 10px;
+  border-right: 1px solid var(--el-border-color-light);
+  border-bottom: 1px solid var(--el-border-color-light);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.goods th {
   background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
 }
-.goods button.active {
+.goods th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.goods tbody tr {
+  cursor: pointer;
+  scroll-margin-top: 38px;
+}
+.goods tbody tr:hover {
+  background: var(--el-fill-color-lighter);
+}
+.goods tbody tr.active {
   background: var(--el-color-primary-light-9);
-  border-left-color: var(--el-color-primary);
 }
-.goods button.active b {
+.goods .active td:first-child {
+  box-shadow: inset 3px 0 var(--el-color-primary);
+}
+.goods tr:not(.active) td span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.link {
+  padding: 0;
+  border: none;
+  background: transparent;
   color: var(--el-color-primary);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.link:hover {
+  text-decoration: underline;
 }
 .complete {
   color: var(--el-color-success);
@@ -942,96 +1196,74 @@ main,
 .changed {
   color: var(--el-color-warning);
 }
-main {
-  padding: 16px;
-  background: var(--el-fill-color-extra-light);
-  container-type: size;
+.requirements {
+  max-width: 45vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-main :deep(.drawing-scroll) {
-  height: max(220px, calc(100cqh - 148px));
+.editor.continuous {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
 }
-.parameters {
-  border-left: 1px solid var(--el-border-color-light);
-  padding: 16px;
-  overflow-wrap: anywhere;
+.continuous .bar {
+  padding: 0;
 }
-.parameters .bar .el-button {
-  margin-left: auto;
+.continuous .note :deep(textarea) {
+  min-height: 34px !important;
 }
-.parameters p {
-  font-size: 13px;
-  margin: 8px 0;
-  line-height: 1.5;
+.editor:not(.continuous) .bar {
+  padding: 16px 0 10px;
 }
-.parameters .el-form {
-  margin-top: 14px;
+.params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
 }
-.parameters .el-form-item {
-  margin-bottom: 12px;
-}
-.pair {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 12px;
-}
-.parameters .el-input-number,
-.sizes,
-.batch .el-input-number {
-  width: 100%;
-  min-width: 0;
-}
-.sizes {
+.params label {
+  display: inline-flex;
   gap: 6px;
-  margin-top: 8px;
+  align-items: center;
+  font-size: 13px;
 }
-.sizes .el-input-number {
-  flex: 1;
+.params .el-input-number {
+  width: 135px;
 }
-.sizes :deep(.el-input__wrapper) {
-  padding: 0 5px;
+.required::before {
+  content: "* ";
+  color: var(--el-color-danger);
 }
 .summary {
-  background: var(--el-color-primary-light-9);
-  padding: 12px;
-  line-height: 1.8;
-  border-radius: 6px;
-  margin-bottom: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  padding: 10px 0;
 }
 .summary strong {
-  font-size: 17px;
   color: var(--el-color-primary);
+  font-size: 16px;
 }
-.parameters h4 {
-  margin: 16px 0 10px;
-  font-size: 13px;
+.extras {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.extras .el-form-item {
+  margin: 0;
+}
+.extras .note {
+  flex: 1;
+  min-width: 260px;
 }
 .amount {
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-.amount .el-input-number {
-  width: 48%;
-  flex-shrink: 0;
-}
-@media (max-width: 1100px) {
-  .panels {
-    grid-template-columns: 170px minmax(0, 1fr) 330px;
-  }
-  .parameters,
-  main {
-    padding: 10px;
-  }
-}
-@media (max-width: 840px) {
-  .panels {
-    grid-template-columns: 165px minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  aside {
-    grid-row: span 2;
-  }
-  .counter {
-    display: none;
-  }
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
 }
 </style>

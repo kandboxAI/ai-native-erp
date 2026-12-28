@@ -42,6 +42,7 @@ export function applyCustomerPrices(
 ) {
   const rate = effectiveRate(line, options);
   for (const fee of line.additional_items || []) {
+    if (line.tooling_in_unit_price && fee.item_code === "tooling") continue;
     if (fee.is_requested && !fee.is_fixed_price)
       fee.amount = customerUnitPrice(fee.engineering_amount, rate);
   }
@@ -125,6 +126,7 @@ export function finalReviewSubmission(quote: Quote) {
     if (new Set(fees.map(i => i.item_code)).size !== fees.length) throw Error("附加项目不能重复");
     return fees.flatMap(item => {
     if (!item || (!item.item_code && item.amount == null)) return [];
+    if (line.tooling_in_unit_price && item.item_code === "tooling") return [];
     if (!line.id || !quote.additional_item_options?.some((option) => option.item_code === item.item_code))
       throw Error(`${line.drawing_no}：请选择已启用的询价增加项目`);
     if (item.amount == null || !Number.isFinite(item.amount) || item.amount < 0)

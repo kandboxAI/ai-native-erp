@@ -204,7 +204,7 @@ class SalesOrderService:
             result = []
             for line, quote in rows:
                 fees = [dict(item_code=f.item_code, item_name_snapshot=f.item_name_snapshot, amount=f"{f.amount:.2f}")
-                        for f in items.get(line.id, [])]
+                        for f in items.get(line.id, []) if f.amount is not None]
                 result.append(dict(id=str(line.id), quotation_id=str(quote.id), quotation_version_no=quote.version_no,
                     quote_no=quote.quote_no, revision=quote.revision, org_id=str(quote.org_id), customer_id=str(quote.customer_id),
                     quotation_line_count=line_counts[quote.id], quotation_discount_amount=f"{quote.discount_amount or Decimal(0):.2f}",
@@ -286,7 +286,7 @@ class SalesOrderService:
                     if not value.is_price_confirmed or not value.adjustment_reason:
                         raise AppException(f"{source.drawing_no}：数量或价格已调整，请填写原因并确认成交价格", 422)
                     changes.append(f"{source.drawing_no}: 数量 {base_quantity}→{value.quantity}，单价 {base_price}→{value.unit_price}；{value.adjustment_reason}")
-                selected = items.get(source.id, [])
+                selected = [f for f in items.get(source.id, []) if f.amount is not None]
                 codes = value.additional_item_codes
                 if codes is not None:
                     if len(set(codes)) != len(codes) or set(codes) - {entry.item_code for entry in selected}:
@@ -427,7 +427,8 @@ class SalesOrderService:
             if manual:
                 size = (f"Φ{manual['diameter_mm']} × {manual['length_mm']}" if manual["shape"] == "round"
                         else f"{manual['length_mm']} × {manual['width_mm']} × {manual['height_mm']}")
-                requirements[source.id] = (f"人工核价参考：毛坯 {size} mm，单件净重 {manual['weight_kg']} kg，"
+                weight_note = f"单件净重 {manual['weight_kg']} kg" if manual["weight_kg"] is not None else "单件净重待确认"
+                requirements[source.id] = (f"人工核价参考：毛坯 {size} mm，{weight_note}，"
                                            f"预计加工 {manual['minutes']} 分钟/件。请复核并配置生产工序。")
             routes[source.id] = production_operations(adopted, source.drawing_no_snapshot, value.quantity)
             if routes[source.id]:

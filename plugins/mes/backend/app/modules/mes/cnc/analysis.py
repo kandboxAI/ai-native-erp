@@ -9,7 +9,10 @@ from pathlib import Path
 
 from ..pdf_preview import PreviewRenderer
 from .pdf_groups import title as drawing_title
-from .step_topology import MAX_FACES, recover_step_solid, shape_bounds, solid_properties, subshapes
+from .step_topology import (
+    MAX_FACES, StepShellError, check_step_shell, recover_step_solid, shape_bounds,
+    solid_properties, subshapes, validate_normalized_step,
+)
 
 
 def parse_pdf(source: Path, output: Path, file_id: str) -> dict:
@@ -142,7 +145,7 @@ def create_detail_views(
     return details
 
 
-def parse_solid(source: Path, output: Path, file_id: str) -> dict:
+def parse_solid(source: Path, output: Path, file_id: str, *, original_bounds=None) -> dict:
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepCheck import BRepCheck_Analyzer
@@ -170,15 +173,23 @@ def parse_solid(source: Path, output: Path, file_id: str) -> dict:
     if shape.IsNull():
         raise ValueError("模型没有可转换的几何")
     solids = list(subshapes(shape, TopAbs_SOLID))
+    if not solids and not is_iges and original_bounds is None:
+        check_step_shell(reader, shape)
     if len(solids) != 1:
         raise ValueError(f"只分析单实体零件，当前实体数量：{len(solids)}")
+    if original_bounds is not None:
+        # 重读仅接受唯一的完整实体，避免独立曲面参与面积计算。
+        shape = TopoDS.Solid(solids[0])
     verified, topology_warning = True, None
     if not BRepCheck_Analyzer(shape).IsValid():
         if is_iges:
             raise ValueError("IGES 模型拓扑无效，请检查模型")
         shape, verified, topology_warning = recover_step_solid(TopoDS.Solid(solids[0]))
 
-    low_x, low_y, low_z, high_x, high_y, high_z = shape_bounds(shape)
+    extents = shape_bounds(shape)
+    if original_bounds is not None:
+        validate_normalized_step(shape, original_bounds, extents)
+    low_x, low_y, low_z, high_x, high_y, high_z = extents
     bounds = [round(high_x - low_x, 6), round(high_y - low_y, 6), round(high_z - low_z, 6)]
     if verified:
         volume, area = solid_properties(shape)
@@ -334,23 +345,32 @@ def run(manifest_path: Path) -> None:
                         "PDF 没有可提取文字，请启用视觉模型或人工录入；未运行本地 OCR。"
                     )
             elif item.get("geometry_source") or item["kind"] in {"step", "iges"}:
-                geometry = parse_solid(Path(item.get("step_path", source)), output, item["id"])
+                geometry = parse_solid(Path(item.get("step_path", source)), output, item["id"],
+                                       original_bounds=item.get("original_bounds"))
                 if item.get("geometry_source"):
                     geometry["source"] = item["geometry_source"]
-                    if item.get("converter") == "opensw":
-                        geometry["converter"] = "opensw"
-                        result["warnings"].append("原生模型已转为 STEP，请核对保存的配置、尺寸和体积后再采用报价。")
+                    if item.get("converter") in {"opensw", "hoops_exchange"}:
+                        geometry["converter"] = item["converter"]
+                        if item["geometry_source"] == "normalized_step":
+                            result["warnings"].append("STEP 已由 HOOPS Exchange 重新读取，原件保留。请按图纸复核尺寸和几何数据。")
+                        else:
+                            result["warnings"].append("原生模型已转为 STEP，请核对保存的配置、尺寸和体积后再采用报价。")
                     geometry["step_sha256"] = item.get("step_sha256", item.get("sha256"))
                 result["geometry"] = geometry
                 if warning := geometry.get("topology_warning"):
                     result["warnings"].append(warning)
             elif not any(row.get("geometry_source") == "paired_step" for row in manifest["files"]):
                 result["warnings"].append("其他原件仅归档，本次仅依据 PDF 分析，未提取模型几何。")
+        except StepShellError as error:
+            if manifest.get("allow_step_retry") and item["kind"] == "step" and not item.get("step_path"):
+                result["step_retry"] = {"file_id": item["id"], "bounds": error.bounds}
+            else:
+                result["warnings"].append(f"{item['name']}：{error}")
         except (ImportError, ValueError, RuntimeError) as error:
             if item.get("input_kind"):
                 raise
             result["warnings"].append(f"{item['name']}：{error}")
-    if not result["documents"] and result["geometry"] is None:
+    if not result["documents"] and result["geometry"] is None and "step_retry" not in result:
         raise ValueError("；".join(result["warnings"]) or "没有可解析文件")
     (output / "result.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
 

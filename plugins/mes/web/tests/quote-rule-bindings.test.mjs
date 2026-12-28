@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 const require = createRequire(
-  new URL("../../../../web/package.json", import.meta.url)
+  new URL("../../../core/web/package.json", import.meta.url)
 );
 const { build } = require("esbuild");
 const { parse, compileScript, compileTemplate } = require("@vue/compiler-sfc");
@@ -34,6 +34,7 @@ async function fixture() {
       processes: [
         {
           id: "old",
+          process_id: "cnc1",
           name: "CNC通用",
           keywords: ["CNC"],
           is_active: true,
@@ -138,7 +139,7 @@ async function fixture() {
   return { state, calls, notices, stop: () => app.unmount() };
 }
 
-test("batch creates separate formal rules and preserves existing generic rates", async () => {
+test("batch creates separate formal rules and preserves existing bound rates", async () => {
   const { state, calls, stop } = await fixture();
   try {
     assert.deepEqual(
@@ -174,7 +175,7 @@ test("batch creates separate formal rules and preserves existing generic rates",
   }
 });
 
-test("external tab creates external binding and clearing binding requires generic keywords", async () => {
+test("external tab creates external binding and keywords cannot replace a formal binding", async () => {
   const { state, calls, notices, stop } = await fixture();
   try {
     state.tab = "external";
@@ -191,7 +192,45 @@ test("external tab creates external binding and clearing binding requires generi
     assert.ok(notices.some(value => value.includes("匹配条件")));
     state.wordInputs[rule.id] = "氧化";
     await state.save();
+    assert.equal(calls.length, 1);
+    assert.ok(notices.some(value => value.includes("正式工艺")));
+    rule.process_id = "out";
+    state.bindProcess(rule, "external_processes");
+    await state.save();
     assert.equal(calls.length, 2);
+  } finally {
+    stop();
+  }
+});
+
+test("固定重量列和总价不允许重复配置为费用", async () => {
+  const { state, calls, notices, stop } = await fixture();
+  try {
+    for (const name of ["原料重量", "零件净重", "总价"]) {
+      state.config.manual_fields = [{ id: "fee_extra", name }];
+      await state.save();
+      assert.match(notices.at(-1), /重复/);
+      assert.equal(calls.length, 1);
+    }
+  } finally {
+    stop();
+  }
+});
+
+test("人工核价配置可单独保存固定工期，允许零天，禁止空值", async () => {
+  const { state, calls, notices, stop } = await fixture();
+  try {
+    state.tab = "manual";
+    state.config.manual_fields = [{ id: "surface", name: "表面处理" }];
+    state.config.fixed_lead_days = { purchase: 3, surface: null, heat: 0 };
+    await state.save();
+    assert.match(notices.at(-1), /固定工期/);
+    assert.equal(calls.length, 1);
+    state.config.fixed_lead_days.surface = 5;
+    await state.save();
+    const saved = JSON.parse(calls.at(-1).options.body);
+    assert.deepEqual(saved.fixed_lead_days, { purchase: 3, surface: 5, heat: 0 });
+    assert.equal(saved.manual_fields[0].id, "surface");
   } finally {
     stop();
   }

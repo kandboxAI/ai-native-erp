@@ -409,6 +409,18 @@ def test_customer_contact_scope_encryption_and_partial_updates(store, monkeypatc
         assert (await read(owner))["contact"] == fields
         assert "contact" not in await read(other)
         assert "contact" not in await read(store.actor)
+        async with module.get_session_context() as session:
+            shipment = NS(org_id=store.org, customer_no_snapshot=body(store)["record_no"])
+            async def assigned(session, user, org_id, permission, assignee_id):
+                assert org_id == store.org and permission == key
+                return {"contact_name": "Sales"} if assignee_id == owner.user_id else {}
+            monkeypatch.setattr(module, "assigned_business_contact", assigned)
+            buyer, seller = await service.shipment_contacts(session, shipment, owner)
+            assert buyer.model_dump() == fields and seller["contact_name"] == "Sales"
+            assert await service.shipment_contacts(session, shipment, other) == (None, {})
+            assert await service.shipment_contacts(session, shipment, store.actor) == (None, {})
+            shipment.org_id = uuid4()
+            assert await service.shipment_contacts(session, shipment, owner) == (None, {})
         for word in ("示例公", "试人", " TEST@Example ", "A-01", "档案一"):
             page = await service.page("customers", ArchiveQuery(keyword=word), owner)
             assert page["total"] == 1 and page["items"][0]["id"] == created["id"]

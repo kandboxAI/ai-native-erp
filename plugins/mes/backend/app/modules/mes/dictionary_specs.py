@@ -3,7 +3,10 @@
 CALENDAR_PERIOD_DEFINITION = ("mes_calendar_period_type", "制造资源日历时段类型", [("work", "工作"), ("lunch", "午休")])
 QUOTATION_ADDITIONAL_ITEM_DICT = "mes_quotation_additional_item"
 
-DICTIONARIES = [{'dict_code': 'mes_quotation_status', 'dict_name': '销售询价报价状态', 'scope': 'global',
+DICTIONARIES = [
+ {'dict_code': 'mes_cnc_rule_category', 'dict_name': '组织报价规则分类', 'scope': 'global',
+  'items': [('materials', '材料'), ('processes', '工序'), ('external_processes', '外协'), ('manual_fields', '人工核价字段')]},
+ {'dict_code': 'mes_quotation_status', 'dict_name': '销售询价报价状态', 'scope': 'global',
   'items': [('draft', '业务录入'), ('pending', '待工程报价'), ('pricing', '工程报价中'),
             ('review', '待初审'), ('sales_adjustment', '待业务补充报价'), ('final_review', '待复审'),
             ('quoted', '审核通过'), ('voided', '已作废')]},

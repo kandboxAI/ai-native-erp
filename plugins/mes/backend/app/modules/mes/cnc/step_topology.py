@@ -51,6 +51,38 @@ def _closed_shells(solid):
     )
 
 
+class StepShellError(ValueError):
+    """STEP 声明了一个实体，但首次读取只产生了一个壳。"""
+
+    def __init__(self, shape):
+        super().__init__("STEP 未能还原为闭合实体，请检查原始模型。")
+        self.bounds = shape_bounds(shape)
+
+
+def check_step_shell(reader, shape):
+    from OCP.StepShape import StepShape_ManifoldSolidBrep
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL
+
+    if reader.NbRootsForTransfer() != 1 or shape.ShapeType() != TopAbs_SHELL:
+        return
+    if not 0 < sum(1 for _ in subshapes(shape, TopAbs_FACE)) <= MAX_FACES:
+        return
+    # 按 STEP 实体类型判断，不把本来就是曲面、装配或多实体的模型强行封闭。
+    model = reader.StepModel()
+    count = sum(isinstance(model.Value(i), StepShape_ManifoldSolidBrep)
+                for i in range(1, model.NbEntities() + 1))
+    if count == 1:
+        raise StepShellError(shape)
+
+
+def validate_normalized_step(solid, original_bounds, current_bounds):
+    if not _closed_shells(solid) or not all(
+        math.isclose(before, after, rel_tol=0, abs_tol=MAX_BOUND_SHIFT_MM)
+        for before, after in zip(original_bounds, current_bounds, strict=True)
+    ):
+        raise ValueError("STEP 重读后实体未闭合或尺寸发生变化，请检查模型。")
+
+
 def _self_intersecting_wire(face):
     from OCP.BRepCheck import BRepCheck_SelfIntersectingWire, BRepCheck_Wire
     from OCP.TopAbs import TopAbs_WIRE

@@ -64,6 +64,7 @@ export const canSelectAdoption = (line: QuoteLine) => {
   return (
     !!line.id &&
     !!record &&
+    !record.is_quick &&
     record.status_code === "completed" &&
     !record.is_stale
   );

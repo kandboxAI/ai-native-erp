@@ -15,7 +15,7 @@ from app.core.response import success_response, paginated_response
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
 from .quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationCncBody, QuotationAdoptBody, QuotationApprovalBody, QuotationFinalApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
-from .quotation_schemas import ManualCost, ManualMaterial, QuotationExportContact, QuotationFinalReviewSubmission
+from .quotation_schemas import ManualCost, ProcessCost, ManualMaterial, QuotationExportContact, QuotationFinalReviewSubmission, QuotationRecognitionBody
 from .drawing_formats import drawing_limits_mb
 from .quotation_service import calculate_manual_cost, service
 from .quotation_repository import repository
@@ -86,6 +86,17 @@ async def detail(identifier: UUID, user=Depends(require_permissions([LIST]))):
     return success_response(await service.detail(identifier, user))
 
 
+@router.get("/{identifier}/recognition")
+async def recognition_progress(identifier: UUID, user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
+    return success_response(await service.recognition_progress(identifier, user))
+
+
+@router.post("/{identifier}/recognition")
+async def recognize(identifier: UUID, body: QuotationRecognitionBody,
+        user=Depends(require_permissions([LIST, "mes:quotation:price", "mes:quote:list", "mes:quote:manage", "mes:quote:analyze"]))):
+    return success_response(await service.recognition_progress(identifier, user, body))
+
+
 @router.get("/{identifier}/cnc-records")
 async def cnc_progress(identifier: UUID,
         user=Depends(require_permissions([LIST, "mes:quotation:price", "mes:quote:list"]))):
@@ -114,9 +125,16 @@ async def save_and_submit(identifier: UUID, body: QuotationBody, user=Depends(re
     return success_response(await service.save(identifier, body, user, submit=True))
 
 
+@router.get("/{identifier}/manual-history/{line_id}")
+async def manual_history(identifier: UUID, line_id: UUID,
+                         user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
+    return success_response(await service.manual_history(identifier, line_id, user))
+
+
 @router.get("/{identifier}/manual-materials")
-async def manual_materials(identifier: UUID, convert: bool = True, user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
-    return success_response(await service.manual_materials(identifier, user, convert=convert))
+async def manual_materials(identifier: UUID, convert: bool = True, include_fields: bool = False,
+                           user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
+    return success_response(await service.manual_materials(identifier, user, convert=convert, include_fields=include_fields))
 
 
 @router.post("/{identifier}/manual-materials")
@@ -129,14 +147,14 @@ async def add_manual_material(identifier: UUID, body: ManualMaterial, convert: b
 
 
 @router.post("/manual-cost/batch-preview")
-async def batch_manual_cost(body: list[ManualCost], user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
+async def batch_manual_cost(body: list[ManualCost | ProcessCost], user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
     if not 1 <= len(body) <= 500:
         raise AppException("一次请选择 1 至 500 项货品", 422)
     return success_response([calculate_manual_cost(item) for item in body])
 
 
 @router.post("/manual-cost/preview")
-async def preview_manual_cost(body: ManualCost, user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
+async def preview_manual_cost(body: ManualCost | ProcessCost, user=Depends(require_permissions([LIST, "mes:quotation:price"]))):
     return success_response(calculate_manual_cost(body))
 
 

@@ -7,6 +7,10 @@ export type QuoteFile = {
   name: string;
   size: number;
 };
+export function canPreviewDrawing(file: QuoteFile) {
+  return file.kind === "pdf" || /\.(png|jpe?g)$/i.test(file.name);
+}
+
 export function primaryRole(file: QuoteFile): NonNullable<QuoteFile["role_key"]> {
   if (file.kind === "other" || /\.(ai|psd)$/i.test(file.name)) return "extra";
   return file.kind === "pdf" || /\.(png|jpe?g|dxf|dwg)$/i.test(file.name) ? "drawing" : "model";
@@ -22,7 +26,24 @@ export function assignRoles(files: QuoteFile[]) {
   for (const file of result) file.role_key ||= "extra";
   return result;
 }
+export type QuickData = {
+  material?: string;
+  treatment?: string;
+  heat_treatment?: string;
+  hardness?: string;
+  bounds?: (number | null)[];
+  diameter_mm?: number;
+  stock_mm?: number[];
+  weight_kg?: number;
+  volume_mm3?: number;
+  area_mm2?: number;
+  density?: number;
+  has_geometry?: boolean;
+  warnings?: string[];
+};
 export type CncRecord = {
+  is_quick?: boolean;
+  quick_data?: QuickData | null;
   id: string;
   part_id: string;
   is_stale: boolean;
@@ -30,8 +51,9 @@ export type CncRecord = {
   status_code: string;
   stage: string;
 };
+export type Recognition = Pick<CncRecord, "id" | "stage" | "status_code" | "created_at" | "quick_data">;
 export type CncProgress = {
-  lines: { id: string; cnc_records: CncRecord[] }[];
+  lines: { id: string; cnc_records?: CncRecord[]; recognition?: Recognition }[];
 };
 export type ExchangeRateReference = {
   base: string;
@@ -42,7 +64,47 @@ export type ExchangeRateReference = {
   fetched_at: string;
   reference: string;
 };
+export type LeadEstimate = {
+  quantity: string;
+  fixed: string[];
+  fixed_days: number;
+  hours: number | null;
+  machining_days: number | null;
+  missing: string[];
+  days: number | null;
+};
+export type ManualField = {
+  hourly_rate?: number | null;
+  id: ProcessCostKey | "tooling";
+  name: string;
+  color: string;
+  pricing: "unit" | "spread" | "reference";
+  category: "process" | "separate";
+  default_visible: boolean;
+  is_active: boolean;
+};
+export type ProcessCostKey =
+  | `fee_${string}`
+  | "milling" | "gantry" | "lathe" | "round_grind" | "honing" | "engraving" | "third_inspection"
+  | "material" | "casting" | "finishing" | "surface" | "heat" | "cnc3" | "cnc4" | "cnc5"
+  | "horizontal" | "turning" | "mill_turn" | "flat_grind" | "water_grind"
+  | "jig_grind" | "wire" | "bench" | "edm" | "deep_drill" | "fixture" | "inspection" | "other";
+export type ProcessCostRow = {
+  tooling_amount?: number;
+  quantity: number;
+  costs: Partial<Record<ProcessCostKey, number>>;
+};
+export type AdditionalMaterial = {
+  name: string;
+  unit_name: string;
+  usage?: number;
+  unit_price?: number;
+  tier_prices: { quantity: number; unit_price?: number }[];
+};
+export type ProcessCost = { additional_materials?: AdditionalMaterial[]; fields_snapshot?: ManualField[]; mode: "process" | "casting"; parameters?: Partial<ManualCost>; tooling_amount?: number; rows: ProcessCostRow[] };
 export type ManualCost = {
+  surface_area_mm2?: number;
+  surface_rate_per_m2?: number;
   cny_price_per_kg?: number;
   shape: "block" | "round";
   length_mm: number;
@@ -55,7 +117,9 @@ export type ManualCost = {
   hourly_rate: number;
 };
 export type QuoteLine = {
-  manual_cost?: ManualCost | null;
+  lead_estimates?: LeadEstimate[];
+  manual_cost?: ManualCost | ProcessCost | null;
+  tooling_in_unit_price?: boolean;
   additional_item?: QuotationAdditionalItem;
   additional_items?: QuotationAdditionalItem[];
   requested_items?: QuotationAdditionalItem[];
@@ -103,6 +167,7 @@ export type QuoteLine = {
   status_code?: string;
   files: QuoteFile[];
   cnc_records?: CncRecord[];
+  recognition?: Recognition;
   quantity_tiers?: {
     id?: string;
     quantity: number;

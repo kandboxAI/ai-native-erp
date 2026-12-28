@@ -15,7 +15,7 @@ import {
   type EmployeeQrLoginSession
 } from "@/api/user";
 import { useUserStoreHook } from "@/store/modules/user";
-import { initRouter } from "@/router/utils";
+import { resetRouter } from "@/router";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 import { useDataThemeChange } from "@/layout/hooks/useDataThemeChange";
 import {
@@ -129,12 +129,10 @@ const onLogin = async (formEl: FormInstance | undefined) => {
           rememberDays
         })
         .then(async () => {
-          // 获取后端路由
-          await initRouter();
           disabled.value = true;
-          router.push("/workbench").then(() => {
-            message(t("login.pureLoginSuccess"), { type: "success" });
-          });
+          resetRouter();
+          await router.push("/workbench");
+          message(t("login.pureLoginSuccess"), { type: "success" });
         })
         .catch(_err => {
           message(t("login.pureLoginFail"), { type: "error" });
@@ -162,7 +160,7 @@ async function finishQrLogin() {
       qrSession.value.session_id,
       qrSession.value.browser_secret
     );
-    await initRouter();
+    resetRouter();
     await router.push("/workbench");
     message("微信扫码登录成功", { type: "success" });
   } catch (error: any) {

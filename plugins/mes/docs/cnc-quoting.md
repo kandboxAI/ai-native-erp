@@ -4,6 +4,22 @@
 
 入口为 **生产管理 → 加工询价**（`/mes/quoting`），支持 `?part_id=<UUID>` 定位零件。
 
+## 销售询价自动识别
+
+在「销售管理 → 询价报价」提交工程报价后，每个有主附件的货品自动排队。只保存草稿不触发，历史询价不会批量补跑。新建后直接提交和草稿提交使用同一流程。任务按货品、主附件及制造要求去重，原件或要求变化后重新提交会重新识别。换补充附件不会重复计费。
+
+管理员在宿主的 MES 配置中设置 `MES_CNC_QUOTATION_AUTO_RECOGNITION`，重启后端及任务进程后生效。此设置适用于该进程服务的所有 MES 租户。三维模型只在本地解析。
+
+- `local` 为默认值，仅本地解析三维几何和 PDF 文字层中有明确标注的字段，扫描图可能无结果。
+- `cloud` 允许将二维主图交给已配置的 OCR 和 AI 服务，可能产生费用。启用前须确认数据外发授权并配置两项服务凭据。缺少凭据时保留本地结果。关闭授权并重启后，尚未执行的旧任务也不再自动外发。
+- `off` 关闭自动识别。具备加工核价权限的工程师仍可选择货品并确认手动识别。
+
+后台任务 `mes.quotation.recognition` 在独立通道按租户领取任务，复核提交人权限、询价范围和主附件。排队任务重启后继续处理，超时任务需人工重试，避免重复产生外部费用。快速识别仅提取参数，不匹配工序或生成工时和价格。自动任务只写识别表，询价版本、价格及审批状态不变。
+
+工作台顶部显示识别进度和「重试失败项」。未编辑且未报价的货品可自动带入建议，已开始录入时可点「补入识别空项」。已保存的报价不自动更新。识别失败时仍可按原规则手工填报、保存和提交审核。仅有识别建议的行不会随其他货品的「保存进度」批量报价。
+
+升级时按[数据库维护](../../core/docs/database-workflow.md)生成并审核 MES 租户迁移，新增 `mes_quotation_recognition` 表，复用 `mes_cnc_job_status` 字典。未升级时自动识别不可用，仍可正常提交询价。启用 Harness 的环境按[同步说明](../../core/docs/harness-sync.md)更新表、接口快照及索引。
+
 ## PDF 中文预览
 
 工单预览和加工核价都在后端渲染。对使用中文编码却指定未嵌入的 Segoe UI、Arial 等西文字体的图纸，渲染时在内存中替换单页字体。下载原件、文件摘要和核价识别文本仍使用原 PDF。
@@ -13,11 +29,54 @@
 
 更新后重启后端和核价队列。旧核价整页图片在首次查看时按同一任务目录下的 PDF 生成独立缓存。原任务 PDF 缺失或目录只读时继续显示历史图片。历史 OCR、局部截图和报价结果不重写。
 
-## 服务器端原生零件转换
+## 服务器端三维模型解析
 
-在「生产管理 → 加工询价」或销售询价中上传单个零件即可发起核价。服务器在当前任务目录中将模型转为 STEP，检查拓扑、实体数量和体积，再生成预览与几何摘要。没有客户端 CAD 依赖。转换过程离线，在线工艺分析和 OCR 仍沿用既有授权与服务。
+在「生产管理 → 加工询价」或销售询价中上传单个零件即可发起核价。服务器在当前任务目录内离线读取副本，保留原附件。在线工艺分析和 OCR 仍沿用既有授权与服务。
 
-### Linux 安装
+### 选择解析器
+
+在宿主 `plugins/core/backend/config/plugin/mes.env` 设置以下参数，修改后重启后端及核价队列。只对新发起的解析生效。
+
+- `MES_CNC_CAD_ENGINE=auto` 为默认值。设置 `MES_CNC_HOOPS_READER_PATH` 为本机直读程序的绝对路径后，STEP/STP、IGES/IGS、SLDPRT、PRT、X_T、X_B 优先通过 HOOPS Exchange SDK 直接读取，无需中转 STEP。未配置直读时保留原流程。
+- `MES_CNC_CAD_ENGINE=legacy` 跳过所有 HOOPS 路径，STEP 和 IGES 使用 Open CASCADE，原生格式需配置 ExchangerConv 或 OpenSW。可保留直读程序路径供以后切回。
+- 两种模式均沿用原有 STL、PLY、3MF 网格解析和二维图纸处理。同名原生文件与配套 STEP 同时上传时优先读取 STEP。
+
+直读成功时，几何结果的 `source` 为 `hoops_direct`，页面显示「HOOPS Exchange 直读」。体积和表面积取自 SDK 的单一闭合实体，包围盒由预览网格估算。模型自带的材料与密度仅供人工参考。面数上限 10000，预览三角形上限 500000。当预览网格与实体的体积或表面积相对偏差超过 2%、授权不可用、直读超时或结果无效时，改走备用解析并记录提示。此校验用于排查单位与几何异常，不能作为加工精度保证。用户停止任务时不重试。
+
+### 构建 SDK 直读程序
+
+Windows x64 已验证 HOOPS Exchange 2026.9.0。在仓库外配置 Tech Soft 3D 的 [SDK 和授权](https://docs.techsoft3d.com/hoops/exchange/tutorials/c/environment-setup.html)，授权由 SDK 的 `include/hoops_license.h` 提供。试用仅限内部评估。SDK、授权及含授权的编译产物均不得入库或随包分发。
+
+在 Visual Studio 2022 开发者终端从仓库根目录执行，按实际安装位置修改示例路径。
+
+```powershell
+$sdk = 'D:/SDK/HOOPS_Exchange_2026.9.0'
+$build = 'D:/SDK/mes-reader'
+cmake -S plugins/mes/backend/hoops_exchange -B $build -G "Visual Studio 17 2022" -A x64 "-DEXCHANGE_ROOT=$sdk"
+cmake --build $build --config Release --target mes_hoops
+```
+
+对应宿主配置示例
+
+```dotenv
+MES_CNC_CAD_ENGINE=auto
+MES_CNC_HOOPS_READER_PATH='D:/SDK/mes-reader/Release/mes_hoops.exe'
+```
+
+直读程序按编译时的路径加载动态库，如需覆盖运行库目录可在配置 CMake 时指定 `-DEXCHANGE_BIN=绝对路径`。更换授权后重新编译。健康检查仅校验可执行路径，部署时应以队列运行账号实测已知尺寸的零件，例如 SDK 中的 `samples/data/solidworks/SLW_Diskbrakeassembly/captype2.SLDPRT`，参考包围盒为 17.78 × 17.78 × 7.62 mm。
+
+### 旧版转换程序兼容
+
+`MES_CNC_HOOPS_EXCHANGE_PATH` 可选，填写官方 [ImportExport 示例](https://docs.techsoft3d.com/hoops/exchange/tutorials/c/file-to-file-translation.html) 的可执行文件绝对路径，不可与直读程序混用。需要时在 SDK 根目录运行以下命令，生成 `../build/bin/Release/ImportExport.exe`。
+
+```powershell
+cmake -S samples -B ../build -G "Visual Studio 17 2022" -A x64 -DHOOPS_BUILD_PUBLISH=OFF
+cmake --build ../build --config Release --target ImportExport
+```
+
+在 auto 模式下，若备用 Open CASCADE 解析 STEP 时只得到一个壳且文件声明一个实体，可用 ImportExport 将原件重读到独立副本，最多一次。复核实体闭合性和包围盒六个边界，任一边界偏移超过 0.02 mm 时不采用。成功时结果标记为 `normalized_step`。普通曲面和多实体不走此重试。
+
+### OpenSW Linux 安装
 
 在运行 MES 队列的 Linux 环境安装独立解释器。下列示例在宿主机的后端目录执行，要求 Python 3.12、venv 和 Git。容器部署时可在镜像构建阶段创建固定路径的独立虚拟环境，并在后端和队列进程中使用相同路径。
 
@@ -32,8 +91,8 @@ printf 'MES_CNC_OPENSW_PYTHON=%s/.venv/opensw/bin/python\n' "$PWD"
 
 ### 解析范围与回退
 
-- SLDPRT 读取文件保存的零件配置。X_T 和 X_B 支持 OpenSW 能解析的 Parasolid 版本。缺少格式定义时请提供 STEP。PRT 只接收已验证的 Siemens NX SPLMSSTR 单一完整几何流布局，不支持 Creo、旧式复合容器、装配和增量历史。未识别、缺面、多实体或转换失败会停止核价。
-- 如已配置可用的 ExchangerConv，`MES_CNC_EXCHANGER_PATH` 优先于 OpenSW。两项都为空时只有原件则归档，另有 PDF 时可仅凭 PDF 分析。
+- 使用 OpenSW 时，SLDPRT 读取文件保存的零件配置。X_T 和 X_B 支持 OpenSW 能解析的 Parasolid 版本。缺少格式定义时请提供 STEP。PRT 只接收已验证的 Siemens NX SPLMSSTR 单一完整几何流布局，不支持 Creo、旧式复合容器、装配和增量历史。
+- 原生零件直读失败时，优先用已配置的 ExchangerConv 或 OpenSW 转为 STEP。两者均未配置时，auto 模式可使用已配置的 ImportExport。未配置直读的旧环境在 auto 模式下保留 ImportExport 优先的转换顺序。开放曲面或多实体不能按单个实体计价。三维解析失败且有配套 PDF 时，队列可以仅依据 PDF 和填写的参数生成参考报价，并提示未使用模型体积和表面积。
 - 加工询价可另外提交同名 STEP，例如 `A.x_t + A.stp`、`A.sldprt + A.step` 或 `A_stp.prt + A.stp`。配套 STEP 优先，原件保留下载。请核对版本、配置、单位及尺寸。销售询价和工单只有一个模型位置，需要回退时直接选择 STEP。
 
 ## 在当前零件补充或替换图纸

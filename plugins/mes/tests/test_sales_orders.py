@@ -253,6 +253,24 @@ def test_approved_quote_creates_durable_order_with_original_price_and_idempotenc
     assert run(service.page(sales.actor, SalesOrderQuery()))["total"] == 1
 
 
+def test_order_does_not_charge_allocated_tooling_twice(sales):
+    sales.body.lines[0].requested_item_codes = ["tooling"]
+    quote = submit(sales)
+    request = EngineeringBody(version_no=quote["version_no"], lines=[dict(
+        id=quote["lines"][0]["id"], quoted_material="AL6082", weight_kg="0.2",
+        manual_cost=dict(mode="process", rows=[dict(quantity=10, costs=dict(casting="2.80"))]),
+        fees=[dict(item_code="tooling", amount="100")])])
+    reviewed = run(quote_service.engineering(quote["id"], request, sales.user, submit=True))
+    first = run(quote_service.approve(quote["id"], approval(reviewed), sales.reviewer))
+    final = final_approval(submit_final_review(first, sales.user), sales.final)
+    source = run(service.sources(sales.actor, quotation_id=UUID(final["id"]), size=1))["items"][0]
+    assert source["additional_items"] == [] and source["additional_item"] is None
+    with pytest.raises(AppException, match="附加费用"):
+        run(service.create(body(final, additional_item_codes=["tooling"]), sales.actor))
+    order = run(service.create(body(final), sales.actor))
+    assert order["amount"] == "128.00" and Decimal(order["additional_amount"]) == 0
+
+
 def test_all_approved_goods_carry_source_items_and_one_rounded_quote_discount(sales):
     quote = approved(sales, with_adjustments=True, second_line=True)
     sources = run(service.sources(sales.actor, quotation_id=UUID(quote["id"]), size=1))
@@ -1329,11 +1347,12 @@ def test_defaults_keep_confirmed_previous_product_and_reject_ambiguous_item_numb
     assert ambiguous["match_status"] == "ambiguous" and ambiguous["is_create_product"] is False
 
 
-def test_manual_cost_to_unconfigured_production(sales):
+@pytest.mark.parametrize("weight", ["0.1", None])
+def test_manual_cost_to_unconfigured_production(sales, weight):
     quote = submit(sales)
     inputs = dict(shape="block", length_mm=100, width_mm=50, height_mm=10,
                   density="2.8", price_per_kg=20, minutes=6, hourly_rate=100)
-    payload = dict(id=quote["lines"][0]["id"], quoted_material="AL6082", weight_kg="0.1",
+    payload = dict(id=quote["lines"][0]["id"], quoted_material="AL6082", weight_kg=weight,
                    manual_cost=inputs, unit_price="0.01")
     saved = run(quote_service.engineering(quote["id"], EngineeringBody(
         version_no=quote["version_no"], lines=[payload]), sales.user))
@@ -1353,6 +1372,8 @@ def test_manual_cost_to_unconfigured_production(sales):
         assert work.status_code == "draft"
         assert "100 × 50 × 10 mm" in work.process_requirement_snapshot
         assert "6 分钟/件" in work.process_requirement_snapshot
+        assert ("单件净重待确认" if weight is None else "单件净重 0.1") in work.process_requirement_snapshot
+        assert "None kg" not in work.process_requirement_snapshot
         assert session.scalar(select(MesWorkOrderOperation)) is None
 
 

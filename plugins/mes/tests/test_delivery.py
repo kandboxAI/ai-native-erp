@@ -5,6 +5,7 @@ from copy import copy, deepcopy
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+from struct import iter_unpack, unpack_from
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -36,6 +37,8 @@ from app.modules.mes.repository import repository
 from app.modules.mes.shipment_companion_forms import CUSTOMER_WORKBOOK
 from app.modules.mes.shipment_customs_form import CUSTOMS_TEMPLATE, customer_customs_workbook
 from app.modules.mes.shipment_document_exports import RENDERERS, xlsx_v1, xlsx_v2, xlsx_v3, xlsx_v4
+from app.modules.mes.shipment_customer_forms import TEMPLATE, customer_workbook
+from app.modules.mes.shipment_xls import BOUNDSHEET, SST, LABELSST, FORMULA, MERGES, TemplateFile, records, template_strings
 from app.modules.mes.shipment_english_forms import INVOICE_TEMPLATE, PACKING_TEMPLATE, xlsx_v5
 from app.modules.mes.shipment_document_schemas import CustomsLine, ShipmentDocumentBody, ShipmentInvoiceBody
 from test_reporting import fixture as report_fixture
@@ -461,6 +464,52 @@ def test_domestic_customer_forms_keep_order_prices_and_separate_currency_or_tax_
     assert contract["G28"].value is None and contract["G78"].value == 240 and contract["G128"].value == 10
 
 
+def exported_cells(snapshot, kind):
+    content = customer_workbook(snapshot, kind)
+    assert content[:8] == bytes.fromhex("d0cf11e0a1b11ae1")
+    raw = TemplateFile(content).workbook
+    source = TemplateFile((TEMPLATE / f"{kind}.xls").read_bytes()).workbook
+    # 既包含原表图形组的二进制内容，也包含字体、XF、调色板、列宽、行高及打印设置。
+    def layout(stream):
+        globals_ = list(records(stream))
+        position = next(int.from_bytes(data[:4], "little") for code, data in globals_ if code == BOUNDSHEET)
+        body = list(records(stream, position))
+        return [(code, data) for code, data in globals_ + body
+                if code in (0xEB, 0xEC, 0x3C, 0x5D, 0x31, 0xE0, 0x92, 0x7D, 0x208, 0xA1)]
+    original = layout(source)
+    assert len([1 for code, _ in original if code == 0xEC]) == 2  # 原表 Logo 及业务章
+    count = (len(snapshot["goods"]) if kind == "commercial_invoice"
+             else sum(len(box["items"]) for box in snapshot["boxes"]))
+    # 对照原表验证字体、颜色、列宽和图片。明细增减时，只调整行记录和业务章纵向锚点。
+    changed = layout(raw)
+    assert [rec for rec in original if rec[0] not in (0x208, 0xEC)] == [
+        rec for rec in changed if rec[0] not in (0x208, 0xEC)]
+    assert sum(code == 0x208 for code, _ in changed) == sum(code == 0x208 for code, _ in original) + count - 2
+    logo, stamp = [data for code, data in original if code == 0xEC]
+    new_logo, new_stamp = [data for code, data in changed if code == 0xEC]
+    assert new_logo == logo
+    anchor = stamp.index(bytes.fromhex("10f012000000"))
+    for position in (anchor + 12, anchor + 20):
+        assert unpack_from("<H", new_stamp, position)[0] == unpack_from("<H", stamp, position)[0] + count - 2
+    if count == 2:
+        assert original == changed
+    header = list(records(raw))
+    strings = template_strings(next(data for code, data in header if code == SST))
+    start = next(int.from_bytes(data[:4], "little") for code, data in header if code == BOUNDSHEET)
+    result, merged = {}, set()
+    for code, data in records(raw, start):
+        if code == MERGES:
+            merged.update(iter_unpack("<HHHH", data[2:]))
+        if code not in (LABELSST, FORMULA, 0x203):
+            continue
+        row, column = unpack_from("<HH", data)
+        cell = f"{chr(65 + column)}{row + 1}"
+        result[cell] = (strings[unpack_from("<I", data, 6)[0]][0] if code == LABELSST
+                        else unpack_from("<d", data, 6)[0])
+    assert not any("Shipment preview" in str(value) for value in result.values())
+    return result, merged
+
+
 def test_export_revision_selects_new_template_and_keeps_preview_downloadable(data, monkeypatch):
     user, order, _, _, sessions, *_ = data
     user.permissions.append(documents.DOCUMENTS)
@@ -485,15 +534,80 @@ def test_export_revision_selects_new_template_and_keeps_preview_downloadable(dat
             boxes=[dict(box_no="1", gross_weight_kg="1", length_cm=15, width_cm=20, height_cm=10,
                         lines=[dict(shipment_line_id=shipment["lines"][0]["id"], quantity=2, net_weight_kg=".5")])],
         )
+        async def contact(session, shipment, actor):
+            assert actor is user
+            return SimpleNamespace(company_name="Customer Ltd", company_address="Customer address",
+                                   contact_name="Buyer contact", contact_info="+49 123"), {"contact_name": "Seller One", "contact_phone": "+86 123"}
+        monkeypatch.setattr(documents.archive_service, "shipment_contacts", contact)
+        with pytest.raises(AppException, match="实际装箱"):
+            await documents.export_snapshot(shipment["id"], "packing_list", user)
+        form = await documents.export_snapshot(shipment["id"], "commercial_invoice", user)
+        assert form["boxes"] == [] and form["goods"][0]["amount"] == "15.50"
+        assert form["header"]["buyer_name"] == "Customer Ltd"
+        assert form["header"]["buyer_address"] == "Customer address"
+        assert form["header"]["export_details"]["buyer_contact"] == "Buyer contact"
+        assert form["header"]["export_details"]["buyer_phone"] == "+49 123"
+        form["goods"][0]["customs"] = {"customer_tariff_no": "1234567890", "origin_country": "CN"}
+        sheet, one_merge = exported_cells(form, "commercial_invoice")
+        assert all(f"{letter}11" not in sheet for letter in "ABCDEFGHI")
+        assert "F13" not in sheet and sheet["I13"] == sheet["I14"] == 15.50
+        assert sheet["G13"] == 2 and sheet["H13"] == 7.75
+        assert sheet["C7"] == form["goods"][0]["work_order_no"]
+        assert sheet["C7"] != form["goods"][0]["customer_po_no"]
+        assert sheet["B13"] == sheet["D13"] == "D-1"
+        assert sheet["B13"] != form["goods"][0]["customer_po_no"]
+        assert sheet["A14"].startswith("Total") and (13, 13, 0, 7) in one_merge
+        assert "I15" not in sheet
+        assert "Seller One" in sheet["I5"] and "+86 123" in sheet["I6"]
+        assert "+86 123" in sheet["A1"] and "Co.,Ltd" in sheet["A1"]
+        assert "Seller One" in sheet["A16"] and sheet["C6"] == "+49 123"
         preview = await documents.make_documents(shipment["id"], body, user)
         assert preview["is_preview"] and preview["template_key"] == "shipment_xlsx_v5"
         assert "commercial_invoice" in preview["kinds"]
+        packing = await documents.export_snapshot(shipment["id"], "packing_list", user)
+        assert packing["boxes"][0]["box_no"] == "1"
+        assert packing["header"]["buyer_name"] == "Customer Ltd"
+        pack_sheet, single_box = exported_cells(packing, "packing_list")
+        assert pack_sheet["B7"] == packing["goods"][0]["work_order_no"]
+        assert "Add:" in pack_sheet["A1"]
+        assert "Seller One" in pack_sheet["G5"] and "+86 123" in pack_sheet["G6"]
+        assert "Seller One" in pack_sheet["A14"] and "+86 123" in pack_sheet["A13"]
+        assert pack_sheet["A12"].startswith("Total") and (11, 11, 0, 6) in single_box
+        assert (10, 11, 0, 0) not in single_box and (10, 11, 1, 1) not in single_box
+        assert pack_sheet["C11"] == pack_sheet["E11"] == sheet["B13"]
+        assert pack_sheet["C11"] != packing["goods"][0]["customer_po_no"]
+        # 续行沿用原表格式，移动合计和原有页脚。
+        sample = packing["goods"][0]
+        items = [dict(sample, line_no=i, work_order_no=f"WO-{i}", drawing_no=f"DW-{i}") for i in range(1, 26)]
+        carton = packing["boxes"][0]
+        entries = [dict(carton["items"][0], line_no=item["line_no"]) for item in items]
+        original_size, _ = exported_cells(dict(form, goods=items[:2]), "commercial_invoice")
+        assert original_size["B13"] == "DW-1" and original_size["B14"] == "DW-2"
+        assert original_size["I15"] == 31 and original_size["A15"].startswith("Total")
+        split = dict(packing, goods=items[:1], boxes=[dict(carton, box_no=number, items=entries[:1])
+                                                     for number in ("BOX1", "BOX2")])
+        split_sheet, _ = exported_cells(split, "packing_list")
+        assert (split_sheet["A11"], split_sheet["A12"]) == ("BOX1", "BOX2")
+        assert split_sheet["C11"] == split_sheet["C12"] == "DW-1"
+        assert split_sheet["A13"].startswith("Total")
+        multi = dict(packing, goods=items, boxes=[dict(carton, items=entries)])
+        continued, regions = exported_cells(multi, "packing_list")
+        assert [continued[f"C{row}"] for row in range(11, 36)] == [item["drawing_no"] for item in items]
+        assert (10, 34, 0, 0) in regions and (10, 34, 1, 1) in regions
+        assert continued["G35"] == "2 件" and "Seller One" in continued["A38"]
+        extended, merged = exported_cells(dict(form, goods=items[:3]), "commercial_invoice")
+        assert extended["C7"] == "WO-1, WO-2, WO-3"
+        assert [extended[f"B{i}"] for i in range(13, 16)] == ["DW-1", "DW-2", "DW-3"]
+        assert extended["A15"] == 3 and extended["I16"] == 46.50
+        assert (15, 15, 0, 7) in merged and "Seller One" in extended["A18"]
         listing = await documents.document_set(shipment["id"], user)
         assert listing["source_goods"][0]["suggested_material_group"] == "aluminum"
         assert listing["source_goods"][0]["customer_po_no"] == "0001"
         assert (await documents.make_documents(shipment["id"], body, user))["id"] == preview["id"]
 
         posted_shipment = await service.shipment_action(shipment["id"], "post", DeliveryCommand(version_no=1), user)
+        with pytest.raises(AppException, match="实际装箱"):
+            await documents.export_snapshot(shipment["id"], "packing_list", user)
         current = await documents.make_documents(shipment["id"], body.model_copy(update={
             "version_no": posted_shipment["version_no"],
         }), user)

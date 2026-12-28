@@ -6,6 +6,7 @@ from app.auth.scope_filters import resolve_write_org_id
 from app.core.exceptions import AppException
 from app.framework.db.session import get_session_context
 from app.modules.file.service import DOCUMENT_MAX_BYTES, register_file_access, register_file_scene, service as files
+from .archive_service import archive_service
 from .delivery_models import MesShipment, MesShipmentDocumentRevision, MesShipmentInvoice
 from .delivery_repository import ShipmentDocumentSource, delivery_repository as repo
 from .delivery_service import amount, plain
@@ -94,6 +95,46 @@ def source_goods_details(source: ShipmentDocumentSource):
     }
 
 
+def shipment_goods(shipment, rows, *, overseas, packed_qty, net_kg, customs, profiles):
+    goods = []
+    for index, source_row in enumerate(rows, 1):
+        line, sale, order = source_row.line, source_row.sale, source_row.order
+        if overseas and packed_qty is not None and packed_qty[line.id] != line.quantity:
+            raise AppException(f"{line.work_order_no_snapshot} 的装箱数量合计须等于本次出货数量 {line.quantity}", 422)
+        if overseas and packed_qty is not None and not (sale and order):
+            raise AppException(f"{line.work_order_no_snapshot} 缺少来源客户订单及成交币种，不能生成出口金额", 422)
+        order_currency = getattr(shipment, "order_currency_snapshot", None)
+        if order_currency:
+            price, currency, price_basis = line.unit_price, order_currency, "订单未税价"
+        elif sale and order:
+            price, currency, price_basis = sale.unit_price, order.currency, "订单未税价"
+        else:
+            price, currency, price_basis = line.unit_price, "CNY", "出货含税价"
+        declaration = customs.get(line.id)
+        source = order_goods(sale, order)
+        row = dict(
+            line_no=index, work_order_no=line.work_order_no_snapshot,
+            item_no=line.product_item_no_snapshot, item_name=line.product_item_name_snapshot,
+            **source,
+            unit=sale.unit_name_snapshot if sale else line.unit_code,
+            quantity=str(line.quantity), price=str(price), currency=currency, price_basis=price_basis,
+            amount=str(amount(line.quantity * price)), net_weight_kg=str(net_kg[line.id]),
+            customs={},
+        )
+        if overseas:
+            material, _ = shipment_material(source_row, getattr(declaration, "material_name", ""))
+            family = getattr(declaration, "material_group", None) or suggest_material_group(material)
+            row.update(
+                material=material, unit_code=line.unit_code, material_group=family,
+                customs=declaration_fields(declaration, profiles.get(family)),
+                customs_input=declaration.model_dump(mode="json", exclude={"shipment_line_id"}) if declaration else {},
+            )
+        goods.append(row)
+    if overseas and len({row["currency"] for row in goods}) != 1:
+        raise AppException("默认出口模板要求同一成交币种，请将不同币种的货品分别出货", 422)
+    return goods
+
+
 def render_snapshot(shipment, rows: list[ShipmentDocumentSource], body):
     if shipment.status_code == "cancelled":
         raise AppException("已取消出货单不能生成新单据", 409)
@@ -120,42 +161,8 @@ def render_snapshot(shipment, rows: list[ShipmentDocumentSource], body):
             items.append({"line_no": line_no, "quantity": str(entry.quantity), "net_weight_kg": str(entry.net_weight_kg)})
         boxes.append(dict(**box.model_dump(mode="json", exclude={"lines"}), items=items))
 
-    goods = []
-    for index, source_row in enumerate(rows, 1):
-        line, sale, order = source_row.line, source_row.sale, source_row.order
-        if body.trade_mode == "export" and packed_qty[line.id] != line.quantity:
-            raise AppException(f"{line.work_order_no_snapshot} 的装箱数量合计须等于本次出货数量 {line.quantity}", 422)
-        if body.trade_mode == "export" and not (sale and order):
-            raise AppException(f"{line.work_order_no_snapshot} 缺少来源客户订单及成交币种，不能生成出口金额", 422)
-        order_currency = getattr(shipment, "order_currency_snapshot", None)
-        if order_currency:
-            price, currency, price_basis = line.unit_price, order_currency, "订单未税价"
-        elif sale and order:
-            price, currency, price_basis = sale.unit_price, order.currency, "订单未税价"
-        else:
-            price, currency, price_basis = line.unit_price, "CNY", "出货含税价"
-        declaration = customs.get(line.id)
-        source = order_goods(sale, order)
-        row = dict(
-            line_no=index, work_order_no=line.work_order_no_snapshot,
-            item_no=line.product_item_no_snapshot, item_name=line.product_item_name_snapshot,
-            **source,
-            unit=sale.unit_name_snapshot if sale else line.unit_code,
-            quantity=str(line.quantity), price=str(price), currency=currency, price_basis=price_basis,
-            amount=str(amount(line.quantity * price)), net_weight_kg=str(net_kg[line.id]),
-            customs={},
-        )
-        if body.trade_mode == "export":
-            material, _ = shipment_material(source_row, getattr(declaration, "material_name", ""))
-            family = getattr(declaration, "material_group", None) or suggest_material_group(material)
-            row.update(
-                material=material, unit_code=line.unit_code, material_group=family,
-                customs=declaration_fields(declaration, profiles.get(family)),
-                customs_input=declaration.model_dump(mode="json", exclude={"shipment_line_id"}) if declaration else {},
-            )
-        goods.append(row)
-    if body.trade_mode == "export" and len({row["currency"] for row in goods}) != 1:
-        raise AppException("默认出口模板要求同一成交币种，请将不同币种的货品分别出货", 422)
+    goods = shipment_goods(shipment, rows, overseas=body.trade_mode == "export", packed_qty=packed_qty,
+                           net_kg=net_kg, customs=customs, profiles=profiles)
     kinds = ["domestic_invoice", "domestic_contract"] if body.trade_mode == "domestic" else ["packing_list", "customs_draft", "commercial_invoice"]
     snapshot = dict(
         shipment_no=shipment.shipment_no, business_date=shipment.business_date.isoformat(),
@@ -221,6 +228,47 @@ async def document_set(identifier, user):
             latest_snapshot=latest.render_snapshot if latest else None,
             source_goods=source_goods,
             invoices=[invoice_details(row) for row in await repo.shipment_invoices(session, shipment)])
+
+async def export_snapshot(identifier, kind, user):
+    """明细导出只取当前版本的装箱记录，客户联系人不写入单据历史。"""
+    async with get_session_context() as session:
+        shipment = await authorized_shipment(session, identifier, user)
+        if shipment.status_code == "cancelled":
+            raise AppException("已取消出货单不能导出", 409)
+        revisions = await repo.shipment_document_revisions(session, shipment, limit=1)
+        latest = revisions[0] if revisions else None
+        current = (latest and latest.shipment_version_no_snapshot == shipment.version_no
+                   and "packing_list" in latest.render_snapshot["kinds"])
+        if current:
+            snapshot = latest.render_snapshot
+        else:
+            if kind == "packing_list":
+                raise AppException("请先在出货单据中填写实际装箱资料并生成当前版本的单据", 422)
+            rows = await repo.shipment_document_lines(session, shipment)
+            if not rows:
+                raise AppException("出货单没有货品明细", 422)
+            goods = shipment_goods(shipment, rows, overseas=True, packed_qty=None,
+                                   net_kg=defaultdict(Decimal), customs={}, profiles={})
+            snapshot = dict(goods=goods, boxes=[], header={})
+        if kind == "packing_list" and not snapshot["boxes"]:
+            raise AppException("未填写实际装箱资料，不能导出装箱单", 422)
+
+        contact, seller = await archive_service.shipment_contacts(session, shipment, user)
+        header = snapshot["header"]
+        details = ExportDetails(**(header.get("export_details") or {})).model_dump(mode="json")
+        details.update(
+            invoice_no=details["invoice_no"] or shipment.shipment_no,
+            seller_contact=seller.get("contact_name") or "", seller_phone=seller.get("contact_phone") or "",
+            buyer_contact=(contact and contact.contact_name) or "",
+            buyer_phone=(contact and contact.contact_info) or "",
+        )
+        return dict(
+            shipment_no=shipment.shipment_no, business_date=shipment.business_date.isoformat(),
+            header=dict(buyer_name=(contact and contact.company_name) or shipment.customer_name_snapshot,
+                        buyer_address=(contact and contact.company_address) or "",
+                        export_details=details),
+            goods=snapshot["goods"], boxes=snapshot["boxes"],
+        )
 
 
 async def make_documents(identifier, body, user, *, preview=False):

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const ts = createRequire(
-  new URL("../../../../web/package.json", import.meta.url),
+  new URL("../../../core/web/package.json", import.meta.url),
 )("typescript");
 function fixture() {
   const timers = new Map();
@@ -81,6 +81,23 @@ function fixture() {
   };
   return { state, quote, record, timers, poller, tick };
 }
+
+test("自动任务独立轮询，不替换人工草稿和历史加工核价记录", async () => {
+  const f = fixture();
+  const line = f.quote.lines[0];
+  line.cnc_records = [f.record("completed")];
+  line.recognition = {id:"auto",status_code:"queued"};
+  f.state.response = async () => ({
+    lines: [{id:"line", unit_price:999, recognition:{id:"auto", status_code:"completed", quick_data:{weight_kg:5}}}]
+  });
+  f.poller.sync();
+  await f.tick();
+  assert.equal(line.recognition.quick_data.weight_kg, 5);
+  assert.equal(line.weight_kg, 2);
+  assert.equal(line.unit_price, 12.5);
+  assert.equal(line.cnc_records[0].id,"record");
+  assert.equal(f.timers.size, 0);
+});
 
 test("queued/running/terminal states refresh without changing unsaved values or version", async () => {
   const f = fixture();

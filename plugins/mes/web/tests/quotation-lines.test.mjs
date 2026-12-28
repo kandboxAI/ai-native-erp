@@ -51,13 +51,13 @@ test("材料库按币种和计价单位带出可编辑的参考单价", () => {
 });
 
 test("批量填充保留已有参数，不把密度和价格套给其他材料", () => {
-  const row = {material:"钢",form:{density:7.8,minutes:10}};
+  const row = {material:"钢",form:{density:7.8}};
   const common = {material:"铝",form:{density:2.7,price_per_kg:20,minutes:8,hourly_rate:120}};
   manual.fillRow(row,common,false);
-  assert.deepEqual(row.form,{density:7.8,minutes:10,hourly_rate:120});
+  assert.deepEqual(row.form,{density:7.8});
   manual.fillRow(row,common,true);
   assert.equal(row.material,"铝");
-  assert.deepEqual(row.form,common.form);
+  assert.deepEqual(row.form,{density:2.7,price_per_kg:20});
   const line = {quantity_tiers:[{unit_price:null},{unit_price:12}]};
   const changes = manual.manualChanges(line,row.form,row.material,22);
   assert.equal(changes.quantity_tiers[0].unit_price,22);
@@ -240,4 +240,59 @@ test("missing or invalid AI quote cannot fall back to an existing manual price",
   )[0];
   assert.equal(missing.state, "blocked");
   assert.equal(missing.message, "请填写汇率");
+});
+
+
+test("按数量匹配分档工序费，保留零值、忽略空白，合计精确至分", () => {
+  const line = {
+    quantity: 100, quantity_tiers: [{ quantity: 250, unit_price: 999 }, { quantity: 1000 }],
+    manual_cost: { mode: "process", rows: [
+      { quantity: "100", costs: { casting: "200.10", surface: "0.20" } },
+      { quantity: "1000", costs: { casting: "100" } },
+      { quantity: "250", costs: { casting: "150" } },
+    ] },
+  };
+  const rows = manual.processRows(line);
+  assert.equal(manual.unitCost(rows[0]), 200.3);
+  assert.equal(manual.unitCost(rows[0], 10000), 300.3);
+  assert.equal(manual.toolingShare(1.01, 2), 0.51);
+  assert.equal(manual.toolingShare(1.01, 3), 0.34);
+  rows[1].costs.cnc3 = 10;
+  rows[2].costs.surface = null;
+  const inputs = manual.processInputs(rows);
+  const changes = manual.manualChanges(line, inputs, "铸铝", 200.3);
+  assert.equal(changes.quantity_tiers.map(t => t.unit_price).join(), "160,100");
+  assert.equal(changes.quantity_tiers[0].engineering_unit_price, 160);
+  assert.equal("surface" in inputs.rows[2].costs, false);
+  assert.equal(line.quantity_tiers[0].unit_price, 999);
+  rows[2].costs.casting = null;
+  assert.equal(manual.processInputs(rows), undefined);
+  rows[2].costs.casting = 0;
+  assert.equal(manual.unitCost(rows[2]), 0);
+});
+
+test("从 Excel 粘贴铸造报价，兼容空白和千分位，超限或错误金额拒绝整块", () => {
+  const matrix = manual.pastedCosts("200\t10,000.00\t3.5\r\n150\t\t0\r\n", 2, 3);
+  assert.equal(matrix[0].join(), "200,10000,3.5");
+  assert.equal(matrix[1][1], undefined);
+  assert.equal(matrix[1][2], 0);
+  assert.throws(() => manual.pastedCosts("3\t4", 1, 1), /范围/);
+  assert.throws(() => manual.pastedCosts("100\n-1", 2, 1), /第 2 行/);
+  assert.throws(() => manual.pastedCosts("3.252", 1, 1), /两位小数/);
+});
+
+test("共用核价参数按原始重量算料、四舍五入到分，手填零值不能覆盖材料费", () => {
+  const common = manual.commonCosts({shape:"round",length_mm:100,diameter_mm:20,density:8,price_per_kg:10,minutes:1,hourly_rate:0.3});
+  assert.deepEqual({...common},{weight:0.251327,material:2.51});
+  const row = {quantity:100, costs:{cnc3:3}};
+  assert.equal(manual.unitCost(row,10000,common),105.51);
+  const old = {manual_cost:{mode:"process",rows:[{quantity:100,costs:{material:0,cnc3:3}}]},quantity:100};
+  assert.ok(manual.hasLegacyPricing(old));
+  assert.equal(manual.displayedMaterial(old,100,common,true),"0.00");
+  assert.equal(manual.displayedMaterial(old,100,common,false),"2.51");
+  assert.equal(manual.processRows(old)[0].costs.material,undefined);
+  row.costs.material = 0;
+  assert.equal(manual.unitCost(row,10000,common),105.51);
+  assert.equal(manual.processInputs([row],0,{minutes:1,hourly_rate:100}).parameters,undefined);
+  assert.equal(manual.processInputs([{quantity:100,costs:{}}],0,{minutes:1,hourly_rate:100}),undefined);
 });

@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, Index, Numeric, Text, text
+from sqlalchemy import CheckConstraint, DateTime, Index, Numeric, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 from app.framework.db.models import (bool_field, id_field, org_field, created_at_field, updated_at_field,
@@ -163,6 +163,27 @@ class MesQuotationCnc(QuotationFields, table=True):
     line_id: UUID = Field(foreign_key="mes_quotation_line.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "来源货品"})
     part_id: UUID = Field(foreign_key="mes_cnc_part.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "真实加工询价零件"})
     source_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "文件、数量和制造要求摘要；用于采用前检查来源是否变化"})
+
+
+class MesQuotationRecognition(QuotationFields, table=True):
+    __tablename__ = "mes_quotation_recognition"
+    __table_args__ = (
+        Index("uk_mes_quotation_recognition_active_source", "line_id", "source_hash", unique=True,
+            postgresql_where=text("deleted_at IS NULL AND status_code IN ('queued','running')")),
+        Index("idx_mes_quotation_recognition_line_id_created_at", "line_id", "created_at"),
+        Index("idx_mes_quotation_recognition_status_code_created_at", "status_code", "created_at"),
+        {"comment": "一行代表询价货品的一次异步快速识别，建议独立于人工核价及审批版本。"})
+    line_id: UUID = Field(foreign_key="mes_quotation_line.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属询价货品"})
+    auth_user_id: UUID = Field(foreign_key="public.auth_user.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "发起人认证账号，用于执行时重新验证租户权限"})
+    source_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "主图纸、主模型及制造要求摘要，用于去重和失效检查"})
+    status_code: str = Field(default="queued", max_length=20, sa_column_kwargs={"comment": "字典 mes_cnc_job_status；快速识别状态"})
+    stage: str = Field(default="等待识别", max_length=200, sa_column_kwargs={"comment": "识别进度或脱敏错误提示"})
+    is_automatic: bool = Field(sa_column_kwargs={"comment": "是否由提交工程报价触发"})
+    is_cloud_allowed: bool = Field(sa_column_kwargs={"comment": "入队时是否允许将二维主图发送至文档和模型服务"})
+    lease_expires_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"comment": "后台执行租约到期时间，超时后不自动重发付费请求"})
+    quick_data: dict = Field(default_factory=dict, sa_type=JSONB,
+        sa_column_kwargs={"comment": "快速识别建议白名单，含材料、尺寸毫米、重量千克、面积平方毫米及处理要求，不存原文和单价"})
 
 
 class MesQuotationEvent(SQLModel, table=True):

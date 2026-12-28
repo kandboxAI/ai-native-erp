@@ -11,6 +11,7 @@ const props = defineProps<{
   library: MaterialOption[];
   loading: boolean;
   disabled?: boolean;
+  nameOnly?: boolean;
 }>();
 const material = defineModel<string>({ required: true });
 const adding = ref(false),
@@ -32,6 +33,7 @@ function select(option: MaterialOption) {
   material.value = option.name;
   const defaults = materialDefaults(option, props.currency, props.exchangeRate);
   Object.assign(props.form, defaults);
+  if (props.nameOnly || (option.price_per_kg == null && option.price_unit === "kg")) return;
   if (
     defaults.cny_price_per_kg &&
     !props.exchangeRate &&
@@ -60,7 +62,7 @@ function open() {
   adding.value = true;
 }
 async function save() {
-  if (saving.value || !name.value.trim() || !density.value || !price.value)
+  if (saving.value || !name.value.trim())
     return;
   saving.value = true;
   try {
@@ -88,6 +90,8 @@ async function save() {
   <div class="material-input">
     <el-autocomplete
       v-model="material"
+      :title="material || undefined"
+      aria-label="材料名称或牌号"
       @input="
         form.density = undefined;
         form.cny_price_per_kg = undefined;
@@ -100,31 +104,29 @@ async function save() {
       clearable
       :placeholder="loading ? '材料加载中，可手动输入' : '搜索或输入材料'"
       :debounce="100"
-      fit-input-width
+      :popper-style="{ width: 'min(440px, calc(100vw - 32px))' }"
       placement="bottom-start"
       @select="(item) => select(item as MaterialOption)"
     >
       <template #default="{ item }">
         <div class="material-option">
-          <div>
+          <div class="material-title">
             <strong>{{ item.name }}</strong>
-            <span v-if="item.condition"> · {{ item.condition }}</span>
+            <span v-if="item.condition">{{ item.condition }}</span>
           </div>
-          <div class="material-cost">
-            {{ item.density ?? "—" }} g/cm³ ·
-            {{
-              item.price_unit === "mm"
-                ? "按毫米计价"
-                : (item.price_per_kg ?? "—") + " 元/kg"
-            }}
-            <span v-if="item.converted_price">
-              ≈ {{ item.converted_price }} {{ item.currency }}/kg
+          <div v-if="!nameOnly" class="material-cost">
+            <span>密度 {{ item.density ?? "—" }} g/cm³</span>
+            <span class="material-price">
+              <span>{{ item.price_unit === "mm" ? "按毫米计价" : (item.price_per_kg ?? "—") + " 元/kg" }}</span>
+              <strong v-if="item.converted_price != null">
+                ≈ {{ item.converted_price }} {{ item.currency }}/kg
+              </strong>
             </span>
           </div>
         </div>
       </template>
     </el-autocomplete>
-    <el-button v-if="!disabled && !loading" type="primary" link @click="open"
+    <el-button v-if="!disabled && !loading && !nameOnly" type="primary" link @click="open"
       >新增</el-button
     >
   </div>
@@ -142,24 +144,25 @@ async function save() {
       <el-form-item label="材料名称 / 牌号" required
         ><el-input v-model="name" maxlength="120"
       /></el-form-item>
-      <el-form-item label="密度 (g/cm³)" required
-        ><el-input-number v-model="density" :precision="6" :min="0" :max="100"
+      <el-form-item label="密度 (g/cm³)"
+        ><el-input-number v-model="density" placeholder="选填" :precision="6" :min="0" :max="100"
       /></el-form-item>
-      <el-form-item label="材料库参考单价 (人民币元/kg)" required
+      <el-form-item label="材料库参考单价 (人民币元/kg)"
         ><el-input-number
           v-model="price"
+          placeholder="选填"
           :precision="2"
           :min="0"
           :max="100000000"
       /></el-form-item>
-      保存后立即加入组织共享报价规则，取消本次核价也会保留。
+      采购件可只填材料名称。保存后加入组织共享材料库，取消核价也会保留。
     </el-form>
     <template #footer
       ><div class="erp-form-actions">
         <el-button :disabled="saving" @click="adding = false">取消</el-button
         ><el-button
           type="primary"
-          :disabled="!name.trim() || !density || !price"
+          :disabled="!name.trim()"
           :loading="saving"
           @click="save"
           >保存并选用</el-button
@@ -179,14 +182,38 @@ async function save() {
   flex: 1;
   min-width: 0;
 }
+.material-input :deep(.el-input__wrapper) {
+  padding-inline: 7px;
+}
 .material-option {
-  padding: 7px 0;
+  padding: 8px 0;
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.material-title,
+.material-cost,
+.material-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+.material-title strong {
+  color: var(--el-text-color-primary);
 }
 .material-cost {
+  margin-top: 3px;
+  justify-content: space-between;
   font-size: 12px;
   color: var(--el-text-color-regular);
+}
+.material-cost > span:first-child,
+.material-price > * {
+  white-space: nowrap;
+}
+.material-price strong {
+  color: var(--el-color-primary);
 }
 </style>

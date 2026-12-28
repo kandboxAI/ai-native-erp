@@ -1,8 +1,10 @@
 import type { CncProgress, Quote } from "./api";
 
 export const CNC_POLL_INTERVAL = 4000;
+export const pendingRecognition = (quote: Quote) =>
+  quote.lines.some(line => ["queued", "running"].includes(line.recognition?.status_code ?? ""));
 export const hasPendingCnc = (quote: Quote) =>
-  quote.lines.some((line) =>
+  pendingRecognition(quote) || quote.lines.some((line) =>
     line.cnc_records?.some((record) =>
       ["queued", "running"].includes(record.status_code),
     ),
@@ -66,12 +68,12 @@ export function createCncProgressPoller(options: {
     try {
       const result = await options.fetch(target.quote.id);
       if (!current()) return;
-      const records = new Map(
-        result.lines.map((line) => [line.id, line.cnc_records]),
-      );
-      for (const line of target.quote.lines) {
-        if (line.id && records.has(line.id))
-          line.cnc_records = records.get(line.id);
+      const records = new Map(target.quote.lines.map(line => [line.id, line]));
+      for (const item of result.lines) {
+        const line = records.get(item.id);
+        if (!line) continue;
+        if (item.cnc_records) line.cnc_records = item.cnc_records;
+        if ("recognition" in item) line.recognition = item.recognition;
       }
       options.notify("");
     } catch (error) {

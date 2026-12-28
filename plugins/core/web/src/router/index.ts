@@ -6,18 +6,19 @@ import { buildHierarchyTree } from "@/utils/tree";
 import remainingRouter from "./modules/remaining";
 import { resolveRouteTag } from "./routeTag";
 import { isBusinessRoutePath } from "./businessRoutePaths";
+import { useUserStoreHook } from "@/store/modules/user";
 import { useMultiTagsStoreHook } from "@/store/modules/multiTags";
 import { usePermissionStoreHook } from "@/store/modules/permission";
 import {
   isUrl,
   openLink,
   cloneDeep,
-  isAllEmpty,
   storageLocal
 } from "@pureadmin/utils";
 import {
   ascending,
   initRouter,
+  resetRouteInitialization,
   isOneOfArray,
   getHistoryMode,
   handleAliveRoute,
@@ -33,8 +34,7 @@ import {
 import {
   type DataInfo,
   isLoginSessionActive,
-  userKey,
-  removeToken
+  userKey
 } from "@/utils/auth";
 
 /** 自动导入全部静态路由，无需再手动引入！匹配 src/router/modules 目录（任何嵌套级别）中具有 .ts 扩展名的所有文件，除了 remaining.ts 文件
@@ -106,14 +106,11 @@ export function resetLoadedPaths() {
 /** 重置路由 */
 export function resetRouter() {
   // 先撤下旧菜单，再移除命名路由，避免侧边栏解析已失效的路由名称。
+  resetRouteInitialization();
   usePermissionStoreHook().clearAllCachePage();
   router.clearRoutes();
-  for (const route of initConstantRoutes.concat(...(remainingRouter as any))) {
-    router.addRoute(route);
-  }
-  router.options.routes = formatTwoStageRoutes(
-    formatFlatteningRoutes(buildHierarchyTree(ascending(routes.flat(Infinity))))
-  );
+  router.options.routes = cloneDeep(initConstantRoutes).concat(...(remainingRouter as any));
+  for (const route of router.options.routes) router.addRoute(route);
   resetLoadedPaths();
 }
 
@@ -122,11 +119,25 @@ const whiteList = ["/login"];
 
 const { VITE_HIDE_HOME } = import.meta.env;
 
-router.beforeEach((to: ToRouteType, _from) => {
+router.beforeEach(async (to: ToRouteType, _from) => {
   to.meta.loaded = loadedPaths.has(to.path);
 
   if (!to.meta.loaded) {
     NProgress.start();
+  }
+
+  if (isLoginSessionActive() && to.path !== "/login" && to.path !== "/server-error") {
+    const ready = await initRouter();
+    if (!isLoginSessionActive()) {
+      useUserStoreHook().clearSession();
+      return { path: "/login" };
+    }
+    if (!to.matched.length || to.name === "PageNotFound") {
+      if (!ready) return { path: "/server-error" };
+      // Vue Router 在运行守卫前已匹配过一次。注册完成后重新解析原地址，保留待办参数与锚点。
+      const matched = router.resolve(to.fullPath);
+      if (matched.name !== to.name) return to.fullPath;
+    }
   }
 
   if (to.meta?.keepAlive) {
@@ -168,41 +179,19 @@ router.beforeEach((to: ToRouteType, _from) => {
     if (VITE_HIDE_HOME === "true" && to.fullPath === "/welcome") {
       return { path: "/error/404" };
     }
-    if (_from?.name) {
-      // name为超链接
-      if (externalLink) {
-        openLink(to?.name as string);
-        NProgress.done();
-        return false;
-      } else {
-        return toCorrectRoute();
-      }
-    } else {
-      // 刷新
-      if (
-        usePermissionStoreHook().wholeMenus.length === 0 &&
-        to.path !== "/login"
-      ) {
-        initRouter().then((router: Router) => {
-          // 确保动态路由完全加入路由列表并且不影响静态路由（注意：动态路由刷新时router.beforeEach可能会触发两次，第一次触发动态路由还未完全添加，第二次动态路由才完全添加到路由列表，如果需要在router.beforeEach做一些判断可以在to.name存在的条件下去判断，这样就只会触发一次）
-          if (isAllEmpty(to.name)) router.push(to.fullPath);
-        });
-      }
-      return toCorrectRoute();
+    if (_from.name && externalLink) {
+      openLink(to?.name as string);
+      NProgress.done();
+      return false;
     }
-  } else {
-    if (to.path !== "/login") {
-      if (whiteList.indexOf(to.path) !== -1) {
-        return true;
-      } else {
-        removeToken();
-        return { path: "/login" };
-      }
-    } else {
-      return true;
-    }
+    return toCorrectRoute();
   }
+  if (to.path === "/login") return true;
+  useUserStoreHook().clearSession();
+  return { path: "/login" };
 });
+
+router.onError(() => NProgress.done());
 
 router.afterEach((to, _from, failure) => {
   if (!failure && isLoginSessionActive()) {

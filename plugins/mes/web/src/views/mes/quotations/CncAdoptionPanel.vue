@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { actionMessage } from "@/utils/message";
+import { lineEditable } from "./validation";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage, type TableInstance } from "element-plus";
 import ListPagination from "@/components/ListPagination/index.vue";
@@ -28,6 +29,7 @@ const props = defineProps<{
   persist: () => Promise<Quote>;
 }>();
 const emit = defineEmits<{
+  manual: [line: QuoteLine];
   open: [partId: string];
   update: [quote: Quote];
   busy: [value: boolean];
@@ -292,10 +294,10 @@ async function submit() {
     <header class="cnc-header">
       <div>
         <h3>加工核价记录与人工采用</h3>
-        <p>工程认可 AI 核价后可单项或批量采用，最终报价提交老板审核。</p>
+        <p>快速识别结果自动带入人工核价工作台。历史工艺报价仍可单项或批量采用。</p>
       </div>
       <el-button
-        v-if="editable"
+        v-if="editable && quote.lines.some(line => line.cnc_records?.length && !line.cnc_records[0].is_quick)"
         type="primary"
         :disabled="disabled || working || !selectedIds.length"
         @click="preview()"
@@ -416,6 +418,7 @@ async function submit() {
           <el-tag v-if="row.cnc_records[0].is_stale" type="warning"
             >来源已变化</el-tag
           >
+          <el-tag v-else-if="row.cnc_records[0].is_quick" type="info">快速识别</el-tag>
           <el-tag v-else-if="row.adopted_cnc_quote_id" type="success"
             >已采用核价</el-tag
           ><span v-else class="cnc-muted">尚未采用</span>
@@ -433,10 +436,13 @@ async function submit() {
             type="primary"
             :disabled="disabled || working"
             @click="emit('open', row.cnc_records[0].part_id)"
-            >查看详情 / 核算</el-button
+            >{{ row.cnc_records[0].is_quick ? "识别详情" : "查看详情 / 核算" }}</el-button
           >
+          <el-button v-if="editable && row.cnc_records[0].is_quick" link type="primary"
+            :disabled="disabled || working || !row.cnc_records[0].quick_data || !lineEditable(row as QuoteLine)"
+            @click="emit('manual', row as QuoteLine)">人工核价</el-button>
           <el-button
-            v-if="editable"
+            v-else-if="editable"
             link
             type="success"
             :disabled="

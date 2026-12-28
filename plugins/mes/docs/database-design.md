@@ -30,6 +30,8 @@ python scripts/erp.py dev sync --plugin mes --schema t_actual
 
 ## 询价报价
 
+`mes_quotation_line.manual_cost` 内的 `additional_materials` 是单次核价内部的材料参数快照，按名称、单位、单件用量、默认采购单价及可选数量档覆盖价保存。旧快照缺省为空。各行按用量乘对应单价四舍五入到分后汇总，不作为独立货品、对客附加项目或采购记录。未增加表或字段。
+
 `mes_quotation.manual_exchange_rate` 为可空 numeric(18,8)，记录本版询价人工核价共用的人民币兑价（1 单位询价币种对应的人民币金额）。旧记录保持空值，切换币种时清空。人工核价明细的 `manual_cost.cny_price_per_kg` 可选，保存选材时人民币公斤价，供重新换算使用。升级仅需为询价表增加上述汇率列。
 
 销售询价状态字典 `mes_quotation_status` 增加 `final_review`（待复审）和 `voided`（已作废）。`review` 为待初审，`quoted` 为审核完成。初审后复审通过、退回初审和作废分别记录为 `mes_quotation_event.action_key` 的 `final_approve`、`final_reject`、`void`，沿用事件的操作人、时间、版本和备注字段。
