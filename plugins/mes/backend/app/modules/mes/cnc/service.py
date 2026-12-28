@@ -29,7 +29,7 @@ from .observability import event, error_metadata
 from .pricing import calculate_quote, IncompleteQuote
 from .process_catalog import is_stock_cutting, process_catalog
 from .repository import repository as repo, LIST, MANAGE, ANALYZE, APPROVE, RULES
-from .rules import RuleConfig, archive_rules, apply_rules, apply_stock_rule, preserve_sources, same_value, model_dimensions
+from .rules import ManualFieldsEdit, RuleConfig, archive_rules, apply_rules, apply_stock_rule, preserve_sources, same_value, model_dimensions
 from .schemas import Specs, Operation, AnalysisRequest
 from .weight import estimate_weight
 from ..process_matching import matching_catalog, analysis_matches,canonical_operations, validate_rule_bindings, archive_category
@@ -546,16 +546,30 @@ class CncService:
             catalogue = await matching_catalog(session, row.org_id, user, RULES if body else LIST, lock=body is not None)
             if body:
                 check_version(row, body.version_no)
-                validate_rule_bindings(body.config, catalogue)
-                archives = {str(p["id"]): p for p in catalogue}
-                for group in (body.config.processes, body.config.external_processes):
-                    for rule in group:
-                        rule.name = archives[str(rule.process_id)]["process_name"]
-                for rule in body.config.processes:
-                    rule.process_type_code = archive_category(rule.name)
-                await repo.save_rules(session, row, body.config, user)
+                manual_only = isinstance(body, ManualFieldsEdit)
+                incoming = body if manual_only else body.config
+                if "fixed_lead_days" not in incoming.model_fields_set:
+                    incoming.fixed_lead_days = config.fixed_lead_days
+                fields = incoming.manual_fields
+                if not manual_only and "manual_fields" not in body.config.model_fields_set:
+                    body.config.manual_fields = config.manual_fields
+                elif {f.id for f in config.manual_fields} - {f.id for f in fields}:
+                    raise AppException("已保存的人工核价字段不能删除，请改为停用", 422)
+                if manual_only:
+                    config.fixed_lead_days = body.fixed_lead_days
+                    config.manual_fields = fields
+                    await repo.save_rules(session, row, config, user, manual_only=True)
+                else:
+                    validate_rule_bindings(body.config, catalogue)
+                    archives = {str(p["id"]): p for p in catalogue}
+                    for group in (body.config.processes, body.config.external_processes):
+                        for rule in group:
+                            rule.name = archives[str(rule.process_id)]["process_name"]
+                    for rule in body.config.processes:
+                        rule.process_type_code = archive_category(rule.name)
+                    await repo.save_rules(session, row, body.config, user)
+                    config = body.config
                 row.version_no += 1
-                config = body.config
             await session.commit()
             return {
                 "version_no": row.version_no,

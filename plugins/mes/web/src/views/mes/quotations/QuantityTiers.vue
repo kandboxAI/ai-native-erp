@@ -95,7 +95,7 @@ function change(
           ><el-input-number
             v-if="price"
             :model-value="row.unit_price"
-            :disabled="$index === 0 && !!line.manual_cost"
+            :disabled="!!line.manual_cost && ($index === 0 || 'mode' in line.manual_cost)"
             :min="0"
             :max="100000000"
             :precision="2"

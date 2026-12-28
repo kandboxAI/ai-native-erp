@@ -18,7 +18,7 @@ const directory = fileURLToPath(
 );
 const output = await build({
   stdin: {
-    contents: `export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
+    contents: `export {tierAmount} from "./manualCost";export * as costSheet from "./costSheet";export {default as PartRows} from ${JSON.stringify(path.join(directory, "MaterialRows.vue"))};export {default as CostGrid} from ${JSON.stringify(path.join(directory, "ProcessCostGrid.vue"))};export {default as DrawingWindow} from ${JSON.stringify(path.join(directory, "CostDrawingWindow.vue"))};export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
     resolveDir: directory,
   },
   bundle: true,
@@ -71,7 +71,7 @@ const output = await build({
         }));
         builder.onLoad({ filter: /\.vue$/ }, (args) => {
           if (
-            !/\/(QuotationPage|BatchManualCost|CncAdoptionPanel|quoting\/index)\.vue$/.test(
+            !/\/(QuotationPage|BatchManualCost|ProcessCostGrid|MaterialRows|CostDrawingWindow|CncAdoptionPanel|quoting\/index)\.vue$/.test(
               args.path.replaceAll("\\", "/"),
             )
           )
@@ -97,8 +97,8 @@ new Function("require", "module", "exports", output.outputFiles[0].text)(
   module,
   module.exports,
 );
-const { Desk, Page, Panel, Workbench } = module.exports;
-Desk.render = Page.render = Panel.render = Workbench.render = () => null;
+const { Desk, Page, Panel, Workbench, DrawingWindow, CostGrid } = module.exports;
+module.exports.PartRows.render = CostGrid.render = DrawingWindow.render = Desk.render = Page.render = Panel.render = Workbench.render = () => null;
 const renderer = createRenderer({
   createElement: (tag) => ({ tag, children: [] }),
   createText: (text) => ({ text }),
@@ -421,22 +421,29 @@ async function fixture(configure = () => {}) {
       if (f.rateWait) await f.rateWait;
       if (!f.autoRate) throw new Error("参考汇率暂不可用，请人工填写");
       data = f.autoRate;
+    } else if (url.includes("/manual-history/")) {
+      data = f.manualHistory ?? null;
     } else if (url.includes("/manual-materials")) {
-      data = [];
+      data = f.manualSettings ?? [];
     } else if (url.endsWith("/manual-cost/batch-preview")) {
-      data = options.data.map(() => ({unit_price:"12.80"}));
+      data = options.data.map(cost => ({unit_price: cost.mode === "process"
+        ? (Object.values(cost.rows[0].costs).reduce((a,b) => a+b, 0) + (cost.tooling_amount || 0) / cost.rows[0].quantity).toFixed(2) : "12.80"}));
     } else if (url.endsWith("/engineering")) {
       if (f.failSave) throw Error("保存失败");
       if (options.data.manual_exchange_rate != null)
         f.server.manual_exchange_rate = options.data.manual_exchange_rate;
-      for (const line of options.data.lines)
-        Object.assign(
-          f.server.lines.find((row) => row.id === line.id),
-          line,
-        );
+      for (const line of options.data.lines) {
+        const saved = f.server.lines.find((row) => row.id === line.id);
+        const tiers = line.quantity_tiers.map(t => ({
+          ...saved.quantity_tiers?.find(existing => existing.id === t.id), ...t,
+        }));
+        Object.assign(saved, line, {quantity_tiers: tiers});
+      }
       f.server.version_no++;
       f.server.status_code = "pricing";
-      data = f.server;
+      data = options.data.is_workstation_save ? {
+        ...f.server, lines: f.server.lines.filter(line => options.data.lines.some(change => change.id === line.id)),
+      } : f.server;
     } else if (url.endsWith("/adopt-batch")) {
       assert.equal(options.data.version_no, f.server.version_no);
       const items = options.data.lines.map((line) => {
@@ -1582,7 +1589,7 @@ test("核价共用汇率，手填后确认换算，保留无来源价格，支�
     desk.editRate(8);
     await desk.save("all");
     assert.equal(f.page.draft.manual_exchange_rate,8);
-    desk.common = {material:"AL6061",form:{density:2.7,price_per_kg:20,minutes:6,hourly_rate:100}};
+    desk.common = {material:"AL6061",form:{density:2.7,price_per_kg:20}};
     desk.fill();
     for (const row of desk.rows)
       Object.assign(row.form,{length_mm:100,width_mm:50,height_mm:10});
@@ -1595,7 +1602,7 @@ test("核价共用汇率，手填后确认换算，保留无来源价格，支�
     await desk.reprice();
     assert.deepEqual(desk.rows.map(r=>r.form.price_per_kg),[3.5,3,20]);
     await desk.save("all");
-    assert.equal(f.server.lines[0].manual_cost.cny_price_per_kg,28);
+    assert.equal(f.server.lines[0].manual_cost.parameters.cny_price_per_kg,28);
     const again = renderer.createApp(Desk,{...props,savedRate:f.page.draft.manual_exchange_rate});
     const reopened = again.mount({children:[]}).$.setupState;
     try {
@@ -1627,16 +1634,17 @@ test("工作台保存成功才前进，保留未完成行和其他报价，连�
     Object.assign(desk.current.form,{length_mm:100,width_mm:50,height_mm:10});
     desk.current.line.weight_kg = 0.1;
     desk.rows[1].line.weight_kg = 0.2;
+    desk.rows[2].form.length_mm = 80; // 仅录入长、未完成算料，批量保存应跳过
     globalThis.__quotationFixture.failSave = true;
     await desk.save("next");
     assert.equal(desk.index,0);
-    assert.equal(desk.current.form.minutes,6);
+    assert.equal(desk.current.form.minutes,undefined);
     assert.equal(f.page.draft.lines[0].quoted_material,"");
     globalThis.__quotationFixture.failSave = false;
     await desk.save("next");
     assert.equal(desk.index,1);
     assert.equal(desk.current.line.weight_kg,0.2);
-    assert.equal(f.server.lines[0].unit_price,12.8);
+    assert.equal(f.server.lines[0].unit_price,2.7);
     assert.equal(f.server.lines[10].engineering_note,"原有编辑");
     assert.equal(f.server.lines[1].weight_kg,null);
     desk.copyLast();
@@ -1665,6 +1673,685 @@ test("工作台保存成功才前进，保留未完成行和其他报价，连�
     assert.equal(desk.current.line.weight_kg, 0.4);
   } finally {
     app.unmount();
+    f.cleanup();
+  }
+});
+
+
+test("分档工序核价重开后保留开模总额，各档分别分摊", async () => {
+  const f = await fixture();
+  const lines = f.page.draft.lines.slice(0,1);
+  Object.assign(lines[0], { quantity: 100, quantity_tiers: [
+    {id:"t1",quantity:250}, {id:"t2",quantity:1000}
+  ], additional_items:[{item_code:"tooling",is_requested:true,engineering_amount:10000}] });
+  f.server.lines[0].quantity = 100;
+  f.server.lines[0].quantity_tiers = lines[0].quantity_tiers.map(t => ({...t}));
+  const app = renderer.createApp(Desk, {
+    lines, quoteId:"quote", currency:"EUR", disabled:false, persist:f.page.saveWorkstation,
+  });
+  const desk = app.mount({ children: [] }).$.setupState;
+  try {
+    desk.open(lines);
+    desk.current.material = "铸铝";
+    desk.current.line.weight_kg = 0.2;
+    desk.current.breakdown.forEach((r,i) => {
+      r.costs.casting = [200,150,100][i];
+      r.costs.surface = 2;
+    });
+    await desk.save("next");
+    const saved = f.server.lines[0];
+    assert.equal(saved.unit_price, 302);
+    assert.equal(saved.manual_cost.tooling_amount, 10000);
+    assert.deepEqual(saved.quantity_tiers.map(t => t.unit_price), [192,112]);
+    assert.equal(saved.fees[0].amount, 10000);
+    assert.equal(desk.current.tooling, 10000);
+    assert.equal(desk.current.breakdown[1].costs.casting, 150);
+    assert.equal(desk.dirty[0], false);
+    desk.open([{ ...desk.current.line, tooling_in_unit_price: true }]);
+    assert.deepEqual(desk.current.line.quantity_tiers.map(t => t.unit_price), [192, 112]);
+    assert.equal(desk.current.breakdown[1].costs.casting, 150);
+  } finally {
+    app.unmount();
+    f.cleanup();
+  }
+});
+
+test("历史铸造备注不限制费用录入，旧毛坯和分档快照均可打开", async () => {
+  const f = await fixture(({ server }) => {
+    Object.assign(server.lines[0], {
+      drawing_no: "04 005336 102 008", description: "Deckel", note: "砂型铸造；模具价格",
+      quantity: 100, quantity_tiers: [{ quantity: 250 }, { quantity: 1000 }], unit_price: null,
+      historical_reference: {
+        quote_no: "BJ-HISTORY", revision: 1, drawing_revision: "A", is_compatible: true,
+        quantity: "100", currency: "EUR", unit_price: "109.80", quoted_material: "AL6061-T6板", weight_kg: "2",
+      },
+    });
+    Object.assign(server.lines[1], { note: "砂型铸造", manual_cost: { shape: "block" } });
+    Object.assign(server.lines[2], { note: "砂型铸造", manual_cost: { mode: "process", rows: [] } });
+  });
+  const lines = f.page.draft.lines.slice(0, 3);
+  const app = renderer.createApp(Desk, {
+    lines, quoteId: "quote", currency: "EUR", disabled: false, persist: f.page.saveWorkstation,
+  });
+  const desk = app.mount({ children: [] }).$.setupState;
+  try {
+    assert.equal(lines[0].unit_price, 109.8);
+    assert.match(lines[0].engineering_note, /BJ-HISTORY/);
+    desk.open(lines);
+    assert.deepEqual(desk.current.breakdown.map(row => row.quantity), [100, 250, 1000]);
+    assert.equal(desk.current.breakdown[0].costs.casting, undefined);
+    assert.equal(desk.dirty[0], false);
+    desk.current.breakdown.forEach(r => { r.costs.surface = 6; });
+    assert.equal(desk.result.unit_price, "6.00");
+    assert.ok(desk.inputs);
+    desk.open(lines, lines[1].id);
+    assert.equal(desk.current.form.shape, "block");
+    desk.open(lines, lines[2].id);
+    assert.equal(desk.current.form.shape, "block");
+    desk.open(lines, lines[0].id);
+    assert.equal(lines[0].unit_price, 109.8);
+  } finally {
+    app.unmount();
+    f.cleanup();
+  }
+});
+
+test("铸造件可不填毛坯和净重，按档保存，只更新当前货品且不再请求试算", async () => {
+  const f = await fixture();
+  const lines = f.page.draft.lines.slice(0, 2);
+  Object.assign(lines[0], { note: "砂型铸造", quantity: 100, unit_price: null, quantity_tiers: [
+    { id: "q2", quantity: 250 }, { id: "q3", quantity: 1000 },
+  ] });
+  Object.assign(f.server.lines[0], { note: "砂型铸造", quantity: 100, quantity_tiers: lines[0].quantity_tiers });
+  const app = renderer.createApp(Desk, {
+    lines, quoteId: "quote", currency: "CNY", disabled: false, persist: f.page.saveWorkstation,
+  });
+  const desk = app.mount({ children: [] }).$.setupState;
+  try {
+    desk.open(lines);
+    desk.current.material = "铸铝";
+    desk.updateTooling(10000);
+    desk.current.breakdown[0].costs.finishing = 5;
+    assert.equal(desk.inputs, undefined);
+    desk.current.breakdown.forEach((row, index) => {
+      row.costs.casting = [200, 150, 100][index];
+      row.costs.surface = 2;
+    });
+    desk.current.breakdown[1].tooling_amount = 5000;
+    desk.current.breakdown[2].tooling_amount = 0;
+    assert.equal(desk.result.unit_price, "307.00");
+    await desk.save("next");
+    assert.equal(desk.index, 1);
+    assert.equal(f.page.draft.lines.length, 120);
+    const payload = f.calls.find(call => call.url.endsWith("/engineering")).data;
+    assert.equal(payload.lines.length, 1);
+    assert.equal(payload.lines[0].manual_cost.mode, "process");
+    assert.equal(payload.lines[0].weight_kg, null);
+    assert.deepEqual(payload.lines[0].quantity_tiers.map(t => t.unit_price), [172, 102]);
+    assert.equal(f.calls.some(c => c.url.includes("manual-cost/")), false);
+    assert.equal(desk.rows[0].breakdown[2].tooling_amount, 0);
+  } finally {
+    app.unmount();
+    f.cleanup();
+  }
+});
+
+test("核价图纸窗口按需打开、复用，跟随货品并在离开工作台时关闭", async () => {
+  const props = reactive({ quoteId: "Q", line: { drawing_no: "A" } });
+  const messages = [];
+  globalThis.__quotationFixture = { messages };
+  const windows = [];
+  let blocked = true;
+  globalThis.window = Object.assign(new EventTarget(), {
+    open() {
+      if (blocked) return null;
+      const popup = Object.assign(new EventTarget(), {
+        focus() {},
+        close() { this.closed = true; },
+      });
+      const doc = Object.assign(new EventTarget(), {
+        defaultView: popup,
+        documentElement: {},
+        body: { style: {}, appendChild: node => node },
+        createElement: () => ({ ownerDocument: doc }),
+      });
+      popup.document = doc;
+      windows.push(popup);
+      return popup;
+    },
+  });
+  globalThis.document = { documentElement: {}, querySelectorAll: () => [] };
+  const app = renderer.createApp({ render: () => h(DrawingWindow, { ...props, ref: "viewer" }) });
+  try {
+    const vm = app.mount({ children: [] });
+    const viewer = vm.$refs.viewer;
+    assert.equal(windows.length, 0);
+    viewer.open();
+    assert.match(messages[0], /被拦截/);
+    blocked = false;
+    viewer.open();
+    await flush();
+    assert.match(windows[0].document.title, /^A /);
+    props.line = { drawing_no: "B" };
+    await flush();
+    viewer.open();
+    assert.equal(windows.length, 1);
+    assert.match(windows[0].document.title, /^B /);
+    windows[0].dispatchEvent(new Event("pagehide"));
+    viewer.open();
+    assert.equal(windows.length, 2);
+    props.quoteId = "Q2";
+    await flush();
+    assert.equal(windows[1].closed, true);
+    viewer.open();
+  } finally {
+    app.unmount();
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.__quotationFixture;
+  }
+  assert.equal(windows[2].closed, true);
+});
+
+test("客户核价表 M–AL 固定顺序，AG、AH 粘贴外发加工与开模费，工序费用不重复计价", () => {
+  const rows = reactive([100, 250, 1000].map(quantity => ({ quantity, costs: {} })));
+  let tooling;
+  const app = renderer.createApp(CostGrid, {
+    rows, form: {}, common: {labor:80}, line: {}, currency: "CNY", unit: "件",
+    "onUpdate:tooling": value => { tooling = value; },
+  });
+  const grid = app.mount({ children: [] }).$.setupState;
+  try {
+    assert.deepEqual(grid.visibleOps.map(([, label]) => label),
+      "表面处理 热处理 铣床 CNC三轴 CNC四轴 CNC五轴 卧加 龙门 普车 数车 车铣复合 平磨 圆磨 大水磨 珩磨 坐标磨 W/C 钳工 EDM 深孔钻 外发加工 开模费 工装 刻字 第三方检测 检测".split(" "));
+    const paste = (col, text) => grid.paste({ clipboardData: { getData: () => text }, preventDefault() {} }, 0, col);
+    paste(20, "200\t10000\n150\t10000\n100\t10000");
+    assert.deepEqual(rows.map(r => r.costs.casting), [200, 150, 100]);
+    assert.equal(tooling, 10000);
+    assert.equal(rows[0].tooling_amount, undefined);
+    assert.equal(rows[1].tooling_amount, 10000);
+    assert.equal(grid.visibleHeaders.findIndex(([key]) => key === "material"), 11);
+    paste(0, "2\t3\t4");
+    rows[0].costs.finishing = 1.25;
+    assert.equal(rows[0].costs.material, undefined);
+    assert.equal(grid.operationCost(rows[0]), "10.25");
+  } finally {
+    app.unmount();
+  }
+});
+
+test("添加材料时按主货品创建独立分档价，可搜索材料别名", async () => {
+  const items = reactive([]);
+  const app = renderer.createApp(module.exports.PartRows, {
+    items, rows:[100,250,1000].map(quantity => ({quantity,costs:{}})), cols:41, unit:"件", currency:"CNY",
+    library:[{name:"CLS-M4-2",aliases:["螺母"],condition:""}]
+  });
+  const editor = app.mount({children:[]}).$.setupState;
+  try {
+    await editor.add();
+    await editor.add();
+    assert.equal(items.length,2);
+    assert.equal(items[0].usage,1);
+    assert.deepEqual(items[0].tier_prices.map(p=>p.quantity),[250,1000]);
+    items[0].tier_prices[0].unit_price=0;
+    assert.equal(items[1].tier_prices[0].unit_price,undefined);
+    editor.search("螺母", values=>assert.equal(values[0].name,"CLS-M4-2"));
+  } finally {app.unmount();}
+});
+
+test("附加材料按单件用量和档位价格核算，保存后保留默认价、零价与档位覆盖", async () => {
+  const f = await fixture();
+  const lines = f.page.draft.lines.slice(0,1);
+  const tiers = [{id:"a",quantity:250},{id:"b",quantity:1000}];
+  for (const line of [lines[0],f.server.lines[0]]) Object.assign(line, {quantity:100,quantity_tiers:tiers});
+  const app = renderer.createApp(Desk, {lines,quoteId:"quote",currency:"CNY",disabled:false,persist:f.page.saveWorkstation});
+  const desk = app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines);
+    await flush();
+    desk.current.material = "AL5052-H32";
+    desk.current.line.weight_kg = 0.3;
+    desk.current.breakdown.forEach(r => r.costs.cnc3 = 10);
+    desk.updateTooling(10000);
+    desk.current.materials.push({name:"CLS-M4-2",usage:9,unit_name:"个",
+      tier_prices:[{quantity:250,unit_price:0.4},{quantity:1000,unit_price:0}]});
+    assert.match(desk.error,/附加材料/);
+    desk.current.materials[0].unit_price = 0.5;
+    desk.continuous = true;
+    desk.current.materials.push({name:"CLS-M3-2",usage:2,unit_name:"个",unit_price:0.3,
+      tier_prices:[{quantity:250},{quantity:1000}]});
+    assert.equal(desk.result.unit_price,"115.10");
+    await flush();
+    await desk.save("all");
+    const saved = f.server.lines[0];
+    assert.deepEqual(saved.quantity_tiers.map(t=>t.unit_price),[54.2,20.6]);
+    assert.equal(saved.manual_cost.additional_materials[1].tier_prices.length,0);
+    desk.open(f.page.draft.lines.slice(0,1));
+    assert.equal(desk.current.materials[0].tier_prices[1].unit_price,0);
+    assert.equal(desk.current.materials[1].tier_prices[0].unit_price,undefined);
+    assert.equal(desk.result.unit_price,"115.10");
+    desk.current.materials.splice(0,1);
+    assert.equal(desk.result.unit_price,"110.60");
+  } finally {app.unmount();f.cleanup();}
+});
+
+test("统一核价按需合并材料和分档费用，隐藏列后保存再打开不丢失", async () => {
+  const f = await fixture();
+  const lines = f.page.draft.lines.slice(0,1);
+  Object.assign(lines[0], { quantity: 100, quantity_tiers: [{ id:"t", quantity:250 }] });
+  Object.assign(f.server.lines[0], { quantity:100, quantity_tiers:[{ id:"t", quantity:250 }] });
+  const app = renderer.createApp(Desk, { lines, quoteId:"quote", currency:"CNY", disabled:false, persist:f.page.saveWorkstation });
+  const desk = app.mount({ children:[] }).$.setupState;
+  try {
+    desk.open(lines);
+    desk.current.material = "铝";
+    desk.current.line.weight_kg = 0.1;
+    Object.assign(desk.current.form, { length_mm:100, width_mm:50, height_mm:10, density:2.7, price_per_kg:20 });
+    desk.current.breakdown[0].costs = { casting:200, surface:2, cnc3:3 };
+    desk.current.breakdown[1].costs = { casting:150, material:0 };
+    desk.updateTooling(10000);
+    desk.hiddenColumns = ["cnc3", "surface"];
+    assert.equal(desk.result.unit_price, "307.70");
+    await desk.save("next");
+    assert.equal(f.server.lines[0].quantity_tiers[0].unit_price, 192.7);
+    assert.equal(f.server.lines[0].manual_cost.parameters.minutes, undefined);
+    assert.equal(f.server.lines[0].manual_cost.parameters.hourly_rate, undefined);
+    desk.open(f.page.draft.lines.slice(0,1));
+    assert.equal(desk.result.unit_price, "307.70");
+    assert.equal(desk.current.breakdown[1].costs.material, undefined);
+    assert.equal(desk.current.form.density, 2.7);
+    assert.equal(desk.dirty[0], false);
+  } finally { app.unmount(); f.cleanup(); }
+});
+
+test("历史核价保留原价，复制参数和重新核价不带入原工时费", async () => {
+  const f = await fixture();
+  const lines = f.page.draft.lines.slice(0,2);
+  Object.assign(lines[0], {
+    quoted_material:"铝", weight_kg:0.1, unit_price:170, engineering_unit_price:170,
+    manual_cost:{mode:"process", parameters:{shape:"block", minutes:60, hourly_rate:80},
+      rows:[{quantity:lines[0].quantity, costs:{cnc3:80, surface:10}}]},
+    quantity_tiers:[]
+  });
+  let sent;
+  const app = renderer.createApp(Desk, {
+    lines, quoteId:"quote", currency:"CNY", disabled:false,
+    persist:async updates => (sent = JSON.parse(JSON.stringify(updates)))
+  });
+  const desk = app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines);
+    assert.equal(desk.result.unit_price,"170.00");
+    desk.jump(1);
+    desk.copyLast();
+    assert.equal(desk.current.form.minutes,undefined);
+    assert.equal(desk.current.form.hourly_rate,undefined);
+    desk.jump(0);
+    desk.current.line.weight_kg = 0.2;
+    await desk.save("all");
+    assert.equal(sent[0].unit_price,170);
+    assert.equal(sent[0].manual_cost.parameters.minutes,60);
+    desk.current.repriceLegacy = true;
+    assert.equal(desk.result.unit_price,"90.00");
+    await desk.save("all");
+    assert.equal(sent[0].unit_price,90);
+    assert.equal(sent[0].manual_cost.parameters,undefined);
+    assert.equal(lines[0].manual_cost.parameters.minutes,60);
+  } finally { app.unmount(); f.cleanup(); }
+});
+
+test("100 项连续报价与单项报价共用草稿、进度和筛选，跨货品粘贴后批量保存", async () => {
+  const f = await fixture();
+  const lines = Array.from({length:100}, (_, i) => ({
+    ...f.page.draft.lines[0], id:String(i), drawing_no:"JT-" + (i + 1), quoted_material:"铝",
+    quantity:100, quantity_tiers:i === 0 ? [{id:"a",quantity:250},{id:"b",quantity:1000}] : [],
+    additional_items:i === 0 ? [{item_code:"tooling",is_requested:true}] : [],
+    weight_kg:0.5, unit_price:null, manual_cost:null
+  }));
+  let saved;
+  const app = renderer.createApp(Desk, {
+    lines, quoteId:"quote", currency:"CNY", disabled:false,
+    persist:async updates => (saved = JSON.parse(JSON.stringify(updates)))
+  });
+  const desk = app.mount({children:[]}).$.setupState;
+  const {headers, pasteSheet} = module.exports.costSheet;
+  try {
+    desk.open(lines);
+    assert.equal(desk.continuous,false);
+    assert.equal(desk.filtered.length,100);
+    desk.continuous = true;
+    desk.hiddenColumns = ["cnc4"];
+    const entries = desk.targets.flatMap(draft => draft.breakdown.map((_,tier)=>({draft,tier})));
+    assert.equal(entries.length,102);
+    const cols = headers.filter(([k])=>!desk.hiddenColumns.includes(k));
+    const at = key=>cols.slice(cols.findIndex(([k])=>k===key));
+    assert.equal(pasteSheet("200\t10000\n150\n100\n80\t3000",entries,at("casting")),6);
+    pasteSheet("2\t8",entries,at("cnc3"));
+    assert.equal(desk.current.breakdown[0].costs.cnc5,8);
+    assert.equal(desk.current.breakdown[0].costs.cnc4,undefined);
+    assert.equal(desk.result.unit_price,"310.00");
+    desk.activate(desk.targets[1]);
+    desk.continuous = false;
+    await flush();
+    assert.equal(desk.index,1);
+    assert.equal(desk.result.unit_price,"110.00");
+    desk.search="JT-100";
+    await flush();
+    assert.equal(desk.index,99);
+    await desk.save("all");
+    assert.deepEqual(saved.map(r=>r.unit_price),[310,110]);
+    assert.deepEqual(saved[0].quantity_tiers.map(t=>t.unit_price),[190,110]);
+    assert.equal(saved[0].additional_items[0].engineering_amount,10000);
+    assert.equal(desk.completed,2);
+    desk.search="";
+    desk.pending=true;
+    await flush();
+    assert.equal(desk.filtered.length,98);
+    assert.equal(desk.index,99);
+  } finally { app.unmount(); f.cleanup(); }
+});
+
+test("连续粘贴先校验整块，保护只读列、材料共用参数和空格", () => {
+  const {headers, pasteSheet} = module.exports.costSheet;
+  const at = key=>headers.slice(headers.findIndex(([k])=>k===key));
+  assert.equal(headers.length,41);
+  assert.deepEqual(headers.slice(0,12).map(h=>h[1]),"名称 图号 数量 材料 长 宽 高 密度 材料价格 零件净重 原料重量 材料费用".split(" "));
+  assert.deepEqual(headers.slice(-3).map(h=>h[1]),["工序费用","单件价格","总价"]);
+  assert.equal(module.exports.tierAmount(310,100),"31000.00");
+  assert.equal(module.exports.tierAmount(1.01,0.5),"0.51");
+  assert.equal(module.exports.tierAmount(undefined,10),"—");
+  const draft = { material:"旧材料", line:{drawing_no:"A"}, form:{shape:"round",density:7.8},
+    breakdown:[{quantity:10,costs:{cnc3:9}},{quantity:20,costs:{}}] };
+  const rows = [0,1].map(tier=>({draft,tier}));
+  assert.throws(()=>pasteSheet("0",rows,at("material")),/只读/);
+  pasteSheet("2.123456",rows,at("net"));
+  assert.equal(draft.line.weight_kg,2.123456);
+  assert.throws(()=>pasteSheet("2\n3",rows,at("net")),/只读/);
+  assert.throws(()=>pasteSheet("5\n-3",rows,at("cnc3")),/非负|数值/);
+  assert.throws(()=>pasteSheet("2\t3",rows,at("quantity")),/只读/);
+  assert.throws(()=>pasteSheet("10\t20\t30",rows,at("length_mm")),/只读/);
+  assert.throws(()=>pasteSheet("10\n20",rows,at("length_mm")),/只读/);
+  assert.throws(()=>pasteSheet("1\n2\n3",rows,at("cnc3")),/超出/);
+  assert.throws(()=>pasteSheet("1.001",rows,at("cnc3")),/小数/);
+  assert.equal(draft.form.length_mm,undefined);
+  assert.equal(draft.breakdown[0].costs.material,undefined);
+  assert.equal(draft.breakdown[0].costs.cnc3,9);
+  pasteSheet("铝\t100\t30",rows,at("name"));
+  assert.equal(draft.material,"铝");
+  assert.equal(draft.form.diameter_mm,30);
+  assert.equal(draft.form.density,undefined);
+  pasteSheet("\t0\n1,234.56",rows,at("cnc3"));
+  assert.deepEqual(draft.breakdown.map(r=>r.costs),[{cnc3:9,cnc4:0},{cnc3:1234.56}]);
+});
+
+test("两种报价模式共用组织字段、粘贴顺序和分摊方式，参考列只留存不计价", async () => {
+  const f = await fixture();
+  const fields = ["fee_laser", "fee_hidden", "fee_setup", "fee_ref", "tooling"].map((id,i) => ({
+    id, name:["激光","抛光","调机","对比","开模费"][i], color:"#123456",
+    pricing:["unit","unit","spread","reference","spread"][i],
+    category:i===2 || i===4 ? "separate" : "process", is_active:true, default_visible:i!==1
+  }));
+  globalThis.__quotationFixture.manualSettings = {materials:[], fields_snapshot:fields, is_frozen:false};
+  const lines = [{...f.page.draft.lines[0], quoted_material:"铝", quantity:100,
+    quantity_tiers:[{id:"a",quantity:250}], additional_items:[], weight_kg:0.5, unit_price:null, manual_cost:null}];
+  let saved;
+  const app = renderer.createApp(Desk, {
+    lines, quoteId:"quote", currency:"CNY", disabled:false,
+    persist:async updates => (saved = JSON.parse(JSON.stringify(updates)))
+  });
+  const desk = app.mount({children:[]}).$.setupState;
+  const {sheetHeaders, pasteSheet, operationCost} = module.exports.costSheet;
+  try {
+    desk.open(lines);
+    await flush();
+    assert.deepEqual([...desk.hiddenColumns],["fee_hidden"]);
+    const draft = desk.current;
+    const cols = sheetHeaders(fields.map(v => [v.id,v.name,v.color])).filter(([k]) => !desk.hiddenColumns.includes(k));
+    const entries = draft.breakdown.map((_,tier) => ({draft,tier}));
+    draft.breakdown[0].costs.fee_ref = 345;
+    assert.match(desk.error,/参考列不计价/);
+    assert.equal(desk.inputs,undefined);
+    desk.continuous = true;
+    pasteSheet("20\t1000\t700\t10000\n15\t1000\t800\t10000",entries,cols.slice(cols.findIndex(([key]) => key === "fee_laser")));
+    assert.equal(operationCost(draft.breakdown[0],draft.fields),"20.00");
+    assert.equal(desk.result.unit_price,"130.00");
+    desk.continuous = false;
+    await desk.save("all");
+    assert.equal(saved[0].unit_price,130);
+    assert.equal(saved[0].quantity_tiers[0].unit_price,59);
+    assert.equal(saved[0].manual_cost.rows[1].costs.fee_ref,800);
+    assert.deepEqual(saved[0].manual_cost.fields_snapshot,fields);
+    globalThis.__quotationFixture.manualSettings.is_frozen = true;
+    saved[0].manual_cost.rows[0].costs.fee_hidden = 1;
+    desk.open(saved);
+    await flush();
+    assert.equal(desk.frozen,true);
+    assert.equal(desk.hiddenColumns.length,0);
+    assert.equal(desk.result.unit_price,"131.00");
+  } finally { app.unmount(); f.cleanup(); }
+});
+
+test("跨货品粘贴按整步撤销、重做，草稿与个人布局恢复且不覆盖新版", async () => {
+  const f = await fixture();
+  const cache = new Map();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {configurable:true,value:{
+    getItem:k=>cache.get(k), setItem:(k,v)=>cache.set(k,v), removeItem:k=>cache.delete(k)
+  }});
+  const lines = [1,2].map(n=>({...f.page.draft.lines[0], id:"L"+n, quoted_material:"铝",
+    quantity:100, quantity_tiers:[], additional_items:[], manual_cost:null, unit_price:null, weight_kg:1,
+    files:[{name:"不缓存图纸.pdf"}]}));
+  let app, desk;
+  async function mount(versionNo=1, orgId="org") {
+    app?.unmount();
+    app = renderer.createApp(Desk,{lines,orgId,quoteId:"quote",versionNo,currency:"CNY",
+      disabled:false,persist:async changes=>JSON.parse(JSON.stringify(changes))});
+    desk=app.mount({children:[]}).$.setupState;
+    desk.open(lines);
+    await flush();
+  }
+  try {
+    await mount();
+    desk.continuous=true;
+    desk.widths={cnc3:188};
+    desk.hiddenColumns=["cnc4"];
+    const {headers,pasteSheet}=module.exports.costSheet;
+    pasteSheet("8\n15",desk.rows.map(draft=>({draft,tier:0})),headers.slice(headers.findIndex(([k])=>k==="cnc3")));
+    await flush();
+    assert.equal(desk.canUndo,true);
+    desk.journal.replay();
+    assert.deepEqual(desk.dirty,[false,false]);
+    desk.journal.replay(true);
+    assert.deepEqual(desk.rows.map(r=>r.breakdown[0].costs.cnc3),[8,15]);
+    await mount(1,"other");
+    assert.equal(desk.pendingDraft,false);
+    assert.equal(desk.continuous,false);
+    assert.ok(!Array.from(cache.values()).join().includes("不缓存图纸"));
+    await mount();
+    assert.equal(desk.pendingDraft,true);
+    desk.journal.recover(true);
+    assert.equal(desk.widths.cnc3,188);
+    assert.deepEqual(desk.hiddenColumns,["cnc4"]);
+    assert.equal(desk.continuous,true);
+    assert.deepEqual(desk.rows.map(r=>r.breakdown[0].costs.cnc3),[8,15]);
+    await desk.save("all");
+    assert.equal(desk.canUndo,false);
+    await mount();
+    assert.equal(desk.pendingDraft,false);
+    desk.current.breakdown[0].costs.cnc3=42;
+    await flush();
+    await mount(2);
+    assert.equal(desk.pendingDraft,false);
+    assert.equal(desk.current.breakdown[0].costs.cnc3,undefined);
+  } finally {
+    app?.unmount();
+    if(original) Object.defineProperty(globalThis,"localStorage",original);
+    else delete globalThis.localStorage;
+    f.cleanup();
+  }
+});
+
+test("自动识别只回填空白货品，已开填的行保留手工值，失败不阻塞", async () => {
+  const f = await fixture();
+  const lines = reactive(["first","second","third"].map(id => ({
+    ...f.page.draft.lines[0], id, quantity:100, customer_material:"客户材料",
+    quoted_material:"", unit_price:null, manual_cost:null, weight_kg:null, additional_items:[],
+    historical_route_line_id:undefined, adopted_cnc_quote_id:undefined, quantity_tiers:[],
+    recognition:{id, status_code:"queued"}
+  })));
+  globalThis.__quotationFixture.manualSettings = {fields_snapshot:null,materials:[]};
+  const app=renderer.createApp(Desk,{lines,quoteId:"quote",currency:"CNY",disabled:false,persist:async()=>[]});
+  const desk=app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines,"first");
+    await flush();
+    assert.equal(desk.recognitionSummary.queued,3);
+    desk.current.material="手填铝";
+    desk.current.breakdown[0].costs.cnc3=20;
+    const data = {material:"铜", area_mm2:9000, weight_kg:5};
+    for (const line of lines.slice(0,2))
+      line.recognition={id:line.id,status_code:"completed",quick_data:data};
+    lines[2].recognition={id:"third",status_code:"failed"};
+    await flush();
+    assert.equal(desk.recognitionSummary.completed,2);
+    assert.equal(desk.recognitionSummary.failed[0].id,"third");
+    assert.equal(desk.current.material,"手填铝");
+    assert.equal(desk.current.line.weight_kg,null);
+    assert.equal(desk.current.breakdown[0].costs.cnc3,20);
+    assert.equal(desk.rows[1].line.weight_kg,5);
+    assert.equal(desk.rows[1].material,"铜");
+    assert.equal(desk.dirty[1], false);
+    assert.equal(desk.rows[1].form.surface_area_mm2,9000);
+    desk.acceptSuggestions(desk.current);
+    assert.equal(desk.current.material,"手填铝");
+    assert.equal(desk.current.line.weight_kg,5);
+  } finally { app.unmount(); f.app?.unmount(); }
+});
+
+test("快速识别完成后补齐核价参数，跨数量档按面积计费且保留手填值", async () => {
+  const f = await fixture();
+  const lines = reactive([{...f.page.draft.lines[0], id:"fast", quantity:100, customer_material:"客户原要求",
+    quoted_material:"", manual_cost:null, unit_price:null, weight_kg:null, adopted_cnc_quote_id:undefined,
+    historical_route_line_id:undefined, quantity_tiers:[{quantity:250}], additional_items:[],
+    cnc_records:[{id:"record",is_quick:true,status_code:"running"}]}]);
+  globalThis.__quotationFixture.manualSettings = {fields_snapshot:null,materials:[
+    {name:"AL6061",aliases:["6061"],density:2.7,price_unit:"kg",price_per_kg:20}]};
+  const app=renderer.createApp(Desk,{lines,quoteId:"quote",currency:"CNY",disabled:false,persist:async()=>[]});
+  const desk=app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines,"fast");
+    await flush();
+    const row = desk.current;
+    row.breakdown[1].costs.surface = 0;
+    row.breakdown[0].costs.cnc3 = 10;
+    const record = {id:"record",is_quick:true,status_code:"completed",quick_data:{
+      material:"6061",treatment:"喷涂",volume_mm3:100000,area_mm2:144684.734304,
+      bounds:[40,20,10],stock_mm:[45,25,15]}};
+    lines[0].cnc_records = [{...record,is_stale:true}];
+    await flush();
+    assert.equal(row.material,"");
+    lines[0].cnc_records = [record];
+    await flush();
+    assert.equal(row.material,"6061");
+    assert.equal(row.form.length_mm,45);
+    assert.equal(row.line.weight_kg,0.27);
+    assert.equal(row.form.surface_area_mm2,144684.734304);
+    assert.match(desk.quickInfo,/喷涂/);
+    row.form.surface_rate_per_m2 = 100;
+    assert.equal(desk.commonAmount.surface,14.47);
+    assert.equal(desk.result.unit_price,"25.38");
+    assert.equal(desk.inputs.rows[1].costs.surface,0);
+    assert.equal(desk.inputs.parameters.surface_rate_per_m2,100);
+    row.form.surface_area_mm2=50000;
+    row.material="自选材料";
+    lines[0].cnc_records = [{...record}];
+    await flush();
+    assert.equal(row.material,"自选材料");
+    assert.equal(desk.result.unit_price,"15.91");
+    assert.equal(lines[0].weight_kg,null);
+    assert.equal(row.line.customer_material,"客户原要求");
+  } finally { app.unmount(); f.cleanup(); }
+});
+
+test("铸件识别后不自动算毛坯费，补选密度联动净重，手填净重后不再联动", async () => {
+  const f = await fixture();
+  const lines = [{...f.page.draft.lines[0], id:"casting", quantity:100, customer_material:"铸铝",
+    quoted_material:"", manual_cost:null, unit_price:null, weight_kg:null, adopted_cnc_quote_id:undefined,
+    historical_route_line_id:undefined, quantity_tiers:[], note:"砂型铸造",
+    cnc_records:[{id:"stp",is_quick:true,status_code:"completed",quick_data:{
+      volume_mm3:344026.883689, area_mm2:144684.734304, stock_mm:[150,155,155]}}]}];
+  globalThis.__quotationFixture.manualSettings = {fields_snapshot:null,materials:[]};
+  const app=renderer.createApp(Desk,{lines,quoteId:"quote",currency:"EUR",disabled:false,savedRate:7,persist:async()=>[]});
+  const desk=app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines);
+    await flush();
+    const row=desk.current;
+    assert.equal(row.form.length_mm,undefined);
+    assert.equal(row.line.weight_kg,null);
+    row.form.density=2.7;
+    await flush();
+    assert.equal(row.line.weight_kg,0.928873);
+    row.line.weight_kg=1.1;
+    row.form.density=2.8;
+    row.breakdown[0].costs.casting=200;
+    row.form.surface_rate_per_m2=100;
+    await flush();
+    assert.equal(row.line.weight_kg,1.1);
+    assert.equal(desk.result.unit_price,"214.47");
+  } finally { app.unmount(); f.cleanup(); }
+});
+
+test("复用历史工序按数量匹配，主档变化、分摊及参考列明细不重复计费", async () => {
+  const f = await fixture();
+  const lines=[{...f.page.draft.lines[0],id:"L",drawing_revision:"A",unit_name:"件",quantity:250,
+    quantity_tiers:[{quantity:100},{quantity:500}],weight_kg:0.5,
+    additional_items:[{item_code:"tooling",is_requested:true}],manual_cost:null,unit_price:null}];
+  const fields=[{id:"fee_ref",name:"参考",pricing:"reference"},{id:"fee_setup",name:"调机",pricing:"spread"},
+    {id:"casting",pricing:"unit",name:"铸造费"},{id:"tooling",pricing:"spread"}];
+  const source={quote_no:"BJ1",revision:1,quoted_material:"铸铝",unit_name:"件",drawing_revision:"A",currency:"CNY",
+    manual_cost:{mode:"process",fields_snapshot:fields,tooling_amount:"10000",rows:[
+      {quantity:"100",costs:{casting:"200",fee_ref:999,fee_setup:500}},
+      {quantity:"250",tooling_amount:2500,costs:{casting:"150"}}
+    ]}};
+  globalThis.__quotationFixture.manualSettings={fields_snapshot:fields,materials:[]};
+  globalThis.__quotationFixture.manualHistory=source;
+  const app=renderer.createApp(Desk,{lines,quoteId:"quote",currency:"CNY",disabled:false,persist:async()=>[]});
+  const desk=app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines);
+    await flush();
+    await desk.reuseHistory();
+    assert.equal(desk.result.unit_price,"160.00");
+    assert.equal(desk.current.line.weight_kg,0.5);
+    assert.equal(desk.current.line.additional_items[0].engineering_amount,2500);
+    const {costDetails}=module.exports.costSheet;
+    const parts=costDetails(desk.current.breakdown[2],2500,{},fields);
+    assert.deepEqual(parts.map(p=>p.amount),["200.00","1.00","20.00"]);
+    assert.equal(parts.at(-1).formula,"10000.00 ÷ 500");
+    desk.journal.replay();
+    assert.equal(desk.current.breakdown[0].costs.casting,undefined);
+  } finally {app.unmount();f.cleanup();}
+});
+
+test("初审按主数量带入预计交期，保留已有交期，允许调整后提交", async () => {
+  const f = await fixture(state => {
+    state.principal.permissions = ["mes:quotation:list", "mes:quotation:approve"];
+    state.route.query.mode = "review";
+    state.server.status_code = "review";
+    state.server.can_approve = true;
+    state.server.lines.forEach((line,i) => Object.assign(line, {
+      unit_price:20, engineering_unit_price:20, quoted_material:"AL6082", status_code:"review",
+      lead_days:i ? 14 : null, lead_estimates:[{quantity:"99999",days:42},{quantity:String(line.quantity),days:19}]
+    }));
+  });
+  try {
+    assert.equal(f.page.draft.lines[0].lead_days,19);
+    assert.equal(f.page.draft.lines[1].lead_days,14);
+    f.page.draft.lines[0].lead_days = 21;
+    await f.page.action("approve");
+    assert.equal(f.server.lines[0].lead_days,21);
+  } finally {
     f.cleanup();
   }
 });

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ManualFieldRules from "./ManualFieldRules.vue";
+import type { ManualField } from "../../quotations/api";
 import ListPagination from "@/components/ListPagination/index.vue";
 import ActionButton from "@/components/ActionButton/index.vue";
 import { computed, ref, watch } from "vue";
@@ -96,7 +98,13 @@ const numbers = [
   "minimum_unit"
 ];
 
-async function show() {
+let originalRules = "";
+function otherRules() {
+  const { materials, processes, external_processes, is_auto_apply, stock_allowance } = config.value;
+  return JSON.stringify([materials, processes, external_processes, is_auto_apply, stock_allowance, wordInputs.value]);
+}
+async function show(initialTab?: string) {
+  if (initialTab) tab.value = initialTab;
   loading.value = true;
   try {
     rules.value = await request(rulesPath());
@@ -115,6 +123,7 @@ async function show() {
       }
     }
     numeric(rules.value!);
+    originalRules = otherRules();
     dirty.value = false;
     pendingProcesses.value = [];
     open.value = true;
@@ -168,22 +177,47 @@ function move(rows: RecordData[], index: number, delta: number) {
   [rows[index], rows[target]] = [rows[target], rows[index]];
   dirty.value = true;
 }
+const fixedPeriods = [
+  ["purchase", "采购材料"], ["surface", "表面处理"], ["heat", "热处理"]
+] as const;
 async function save() {
-  for (const row of config.value.materials)
-    row.aliases = words(wordInputs.value[row.id] || "");
-  for (const row of config.value.processes)
-    row.keywords = words(wordInputs.value[row.id] || "");
-  for (const row of config.value.external_processes)
-    row.keywords = words(wordInputs.value[row.id] || "");
-  for (const kind of ["materials", "processes", "external_processes"]) {
-    for (const row of config.value[kind]) {
-      if (
-        !row.name.trim() ||
-        (kind === "materials" && !row.aliases.length) ||
-        (["processes", "external_processes"].includes(kind) && !row.process_id)
-      ) {
-        ElMessage.warning("请填写材料名称和匹配条件，工序规则必须选择正式工艺");
-        return;
+  const periods = config.value.fixed_lead_days;
+  if (periods && fixedPeriods.some(([key]) => !Number.isInteger(periods[key]) || periods[key] < 0 || periods[key] > 3650)) {
+    tab.value = "manual";
+    ElMessage.warning("固定工期请填写 0 到 3650 之间的整数天数");
+    return;
+  }
+  const names = new Set(["名称", "图号", "材料", "长", "宽", "高", "密度", "材料价格", "料重", "零件净重", "原料重量", "总价", "材料费用",
+    "数量", "工序费用", "单件价格", "回厂精加工", "其他费用"]);
+  for (const [i, field] of ((config.value.manual_fields || []) as ManualField[]).entries()) {
+    field.name = field.name.trim();
+    const key = field.name.replace(/\s/g, "").toLowerCase();
+    if (!key || names.has(key)) {
+      tab.value = "manual";
+      ElMessage.warning("第 " + (i + 1) + " 项人工核价字段名称" + (key ? "重复" : "不能为空"));
+      return;
+    }
+    names.add(key);
+  }
+  const manualOnly = tab.value === "manual" && originalRules === otherRules();
+  if (manualOnly && !config.value.manual_fields) return;
+  if (!manualOnly) {
+    for (const row of config.value.materials)
+      row.aliases = words(wordInputs.value[row.id] || "");
+    for (const row of config.value.processes)
+      row.keywords = words(wordInputs.value[row.id] || "");
+    for (const row of config.value.external_processes)
+      row.keywords = words(wordInputs.value[row.id] || "");
+    for (const kind of ["materials", "processes", "external_processes"]) {
+      for (const row of config.value[kind]) {
+        if (
+          !row.name.trim() ||
+          (kind === "materials" && !row.aliases.length) ||
+          (["processes", "external_processes"].includes(kind) && !row.process_id)
+        ) {
+          ElMessage.warning("请填写材料名称和匹配条件，工序规则必须选择正式工艺");
+          return;
+        }
       }
     }
   }
@@ -192,14 +226,16 @@ async function save() {
     await request(
       rulesPath(),
       jsonOptions(
-        { version_no: rules.value!.version_no, config: config.value },
+        manualOnly
+          ? { version_no: rules.value!.version_no, manual_fields: config.value.manual_fields, fixed_lead_days: periods }
+          : { version_no: rules.value!.version_no, config: config.value },
         "PUT"
       )
     );
     dirty.value = false;
     open.value = false;
     emit("saved");
-    ElMessage.success("报价规则已保存，将用于后续解析；已有零件可点击补齐参数");
+    ElMessage.success(tab.value === "manual" ? "核价字段已保存，首次核价时生效" : "报价规则已保存，将用于后续解析；已有零件可点击补齐参数");
   } catch (error) {
     ElMessage.error((error as Error).message);
   } finally {
@@ -212,7 +248,7 @@ async function save() {
   <el-dialog
     v-model="open"
     title="报价规则"
-    width="min(960px, 95vw)"
+    :width="tab === 'manual' ? 'min(1080px, 96vw)' : 'min(960px, 95vw)'"
     :close-on-click-modal="false"
     :close-on-press-escape="false"
     :show-close="!dirty"
@@ -223,10 +259,10 @@ async function save() {
       @input="dirty = true"
       @change="dirty = true"
     >
-      <p class="field-help">
+      <p v-if="tab !== 'manual'" class="field-help">
         工序规则只能从现有工艺档案添加。只补空白参数，历史报价及已有数值保留。
       </p>
-      <el-checkbox v-model="config.is_auto_apply"
+      <el-checkbox v-if="tab !== 'manual'" v-model="config.is_auto_apply"
         >解析完成后自动补齐材料与工序参数</el-checkbox
       >
       <div
@@ -566,17 +602,30 @@ async function save() {
             当前按长方体毛坯核算，仍需核对采购规格。
           </p>
         </el-tab-pane>
+        <el-tab-pane label="人工核价字段配置" name="manual" lazy>
+          <section v-if="config.fixed_lead_days" class="fixed-periods">
+            <strong>固定工期（自然日）</strong>
+            <label v-for="[key, label] in fixedPeriods" :key="key">
+              {{ label }}
+              <el-input-number v-model="config.fixed_lead_days[key]" :aria-label="label + '固定工期'"
+                :min="0" :max="3650" :precision="0" size="small" @change="dirty = true" /> 天
+            </label>
+            <div class="field-help">主料和附加材料共计一次采购工期。各项按需累加，填 0 表示不计天数。已填的最终交期保持不变。</div>
+          </section>
+          <ManualFieldRules v-if="config.manual_fields" :key="rules.version_no" :fields="config.manual_fields" @change="dirty = true" />
+          <el-alert v-else type="warning" title="请先更新报价服务，再配置人工核价字段" :closable="false" />
+        </el-tab-pane>
       </el-tabs>
     </div>
-    <template #footer
-      ><span v-if="dirty" class="field-help">有未保存修改</span
-      ><el-button :disabled="loading" @click="open = false">{{
-        dirty ? "放弃修改" : "关闭"
-      }}</el-button
-      ><el-button type="primary" :loading="loading" @click="save"
-        >保存规则</el-button
-      ></template
-    >
+    <template #footer>
+      <div class="erp-form-actions">
+        <span v-if="dirty" class="field-help">有未保存修改</span>
+        <el-button :disabled="loading" @click="open = false">
+          {{ dirty ? "放弃修改" : "关闭" }}
+        </el-button>
+        <el-button type="primary" :loading="loading" @click="save">保存规则</el-button>
+      </div>
+    </template>
   </el-dialog>
 </template>
 
@@ -645,4 +694,16 @@ async function save() {
     grid-template-columns: 1fr;
   }
 }
+.fixed-periods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  align-items: center;
+  padding: 14px;
+  margin-bottom: 16px;
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
+}
+.fixed-periods label { display: flex; align-items: center; gap: 8px; }
+.fixed-periods .field-help { flex-basis: 100%; }
 </style>

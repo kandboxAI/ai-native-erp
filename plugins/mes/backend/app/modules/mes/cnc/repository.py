@@ -16,7 +16,8 @@ from .models import (
     CncRuleSet,
     CncRuleEntry,
 )
-from .rules import RuleConfig
+from ..manual_fields import default_fields, upgrade_sheet_fields
+from .rules import FixedLeadDays, RuleConfig
 from .schemas import Specs, Operation
 
 LIST = "mes:quote:list"
@@ -24,7 +25,8 @@ MANAGE = "mes:quote:manage"
 ANALYZE = "mes:quote:analyze"
 APPROVE = "mes:quote:approve"
 RULES = "mes:quote:rules"
-RULE_CATEGORIES = ("materials", "processes", "external_processes")
+FIXED_LEAD_RULE = "sheet.lead_time"
+RULE_CATEGORIES = ("materials", "processes", "external_processes", "manual_fields")
 
 
 class CncRepository:
@@ -226,6 +228,10 @@ class CncRepository:
             "external_processes": [],
         }
         for entry in entries:
+            # 固定工期属于人工核价规则，独立保存，不参与费用列排序或计价快照。
+            if entry.category_code == "manual_fields" and entry.rule_no == FIXED_LEAD_RULE:
+                config["fixed_lead_days"] = entry.definition
+                continue
             definition = {
                 **entry.definition,
                 "id": entry.rule_no,
@@ -234,20 +240,35 @@ class CncRepository:
             }
             if entry.category_code in {"processes", "external_processes"}:
                 definition["process_id"] = entry.process_id
-            config[entry.category_code].append(definition)
+            if entry.category_code == "manual_fields":
+                definition["id"] = entry.rule_no.removeprefix("sheet.")
+            config.setdefault(entry.category_code, []).append(definition)
+        if "manual_fields" in config:
+            config["manual_fields"] = upgrade_sheet_fields(config["manual_fields"])
         return row, RuleConfig.model_validate(config)
 
-    async def save_rules(self, session, row, config, user):
-        # 只替换仍使用的三类规则；旧模板由环境迁移清理，避免触碰尚存的明细外键。
+    async def save_rules(self, session, row, config, user, *, manual_only=False):
+        categories = ("manual_fields",) if manual_only else RULE_CATEGORIES
+        # 只替换仍使用的规则；旧模板由环境迁移清理，避免触碰尚存的明细外键。
         await session.execute(
             delete(CncRuleEntry).where(
                 CncRuleEntry.rule_set_id == row.id,
-                CncRuleEntry.category_code.in_(RULE_CATEGORIES),
+                CncRuleEntry.category_code.in_(categories),
             )
         )
-        row.is_auto_apply, row.stock_allowance = config.is_auto_apply, config.stock_allowance
+        if not manual_only:
+            row.is_auto_apply, row.stock_allowance = config.is_auto_apply, config.stock_allowance
         row.updated_by = user.user_id
-        for category in RULE_CATEGORIES:
+        if config.fixed_lead_days != FixedLeadDays():
+            session.add(CncRuleEntry(
+                rule_set_id=row.id, org_id=row.org_id, rule_no=FIXED_LEAD_RULE,
+                category_code="manual_fields", name="固定工期（自然日）",
+                definition=config.fixed_lead_days.model_dump(mode="json"),
+                created_by=user.user_id, updated_by=user.user_id,
+            ))
+        for category in categories:
+            if category == "manual_fields" and config.manual_fields == default_fields():
+                continue
             for index, item in enumerate(getattr(config, category)):
                 self.append_rule(session, row, category, item, index, user)
 
@@ -257,7 +278,7 @@ class CncRepository:
         session.add(CncRuleEntry(
             rule_set_id=row.id,
             org_id=row.org_id,
-            rule_no=item.id,
+            rule_no="sheet." + item.id if category == "manual_fields" else item.id,
             category_code=category,
             name=item.name,
             is_active=item.is_active,

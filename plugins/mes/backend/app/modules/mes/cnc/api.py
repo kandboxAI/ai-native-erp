@@ -13,10 +13,10 @@ from app.core.response import success_response
 from app.core.exceptions import AppException
 from ..drawing_formats import drawing_limits_mb
 from .config import settings
-from .native_cad import converter, dwg_converter
+from .native_cad import converter, dwg_converter, hoops_reader
 from .pricing import IncompleteQuote
 from .repository import LIST, MANAGE, ANALYZE, APPROVE, RULES
-from .rules import ApplyRules, NewQuoteProcess, RulesEdit
+from .rules import ApplyRules, ManualFieldsEdit, NewQuoteProcess, RulesEdit
 from .schemas import PartEdit, AnalysisRequest, AdoptDraft, Approval, MaterialSelectionRequest
 from .service import service
 
@@ -35,7 +35,8 @@ async def health(user=Depends(require_permissions([LIST]))):
             "ocr": config.paddleocr_model,
             "dwg_configured": dwg_converter(config) is not None,
             "native_cad_configured": converter(config) is not None,
-            "cad_available": importlib.util.find_spec("OCP") is not None,
+            "hoops_reader_configured": hoops_reader(config) is not None,
+            "cad_available": hoops_reader(config) is not None or importlib.util.find_spec("OCP") is not None,
         }
     )
 
@@ -131,7 +132,7 @@ async def rules(org_id: UUID | None = None, user=Depends(require_permissions([LI
 
 @router.put("/quote-rules")
 async def save_rules(
-    body: RulesEdit, org_id: UUID | None = None, user=Depends(require_permissions([LIST, RULES]))
+    body: RulesEdit | ManualFieldsEdit, org_id: UUID | None = None, user=Depends(require_permissions([LIST, RULES]))
 ):
     return success_response(await service.rules(user, body, org_id))
 

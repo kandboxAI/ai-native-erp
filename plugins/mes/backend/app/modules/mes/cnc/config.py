@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,7 +26,11 @@ class Settings(BaseSettings):
     ocr_resource_max_mb: int = Field(default=20, ge=1, le=512)
     ocr_document_max_mb: int = Field(default=128, ge=1, le=512)
     max_concurrent_jobs: int = Field(default=1, ge=1, le=16)
+    quotation_auto_recognition: Literal["off", "local", "cloud"] = "local"
     analysis_timeout_seconds: int = Field(default=240, ge=10, le=3600)
+    cad_engine: Literal["auto", "legacy"] = "auto"
+    hoops_reader_path: str = ""
+    hoops_exchange_path: str = ""
     exchanger_path: str = ""
     opensw_python: str = ""
     dwg2dxf_path: str = ""

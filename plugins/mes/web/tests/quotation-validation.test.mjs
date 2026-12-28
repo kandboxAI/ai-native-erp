@@ -209,12 +209,47 @@ test("approval rejects cleared, invalid engineering prices or review rates befor
 });
 
 
-test("单件净重为正数才可提交，分批提交只计算已填净重的货品", () => {
+test("二维图纸可暂缺净重，零值无效，补充附件中的三维模型仍要求净重", () => {
+  const body = quote();
+  const line = body.lines[0];
+  line.files = [{kind: "model", name: "A.png"}, {kind: "model", name: "A.dxf"}];
+  line.weight_kg = null;
+  validateEngineering(body);
+  line.weight_kg = 0;
+  assert.throws(() => validateEngineering(body), /单件净重/);
+  line.weight_kg = null;
+  line.files.push({kind: "model", name: "A.STP", role_key: "extra"});
+  assert.throws(() => validateEngineering(body), /单件净重/);
+});
+
+test("有模型时单件净重为正数才可提交，分批提交只计算已填净重的货品", () => {
   for (const weight_kg of [null, undefined, 0, -1, NaN]) {
     const body = quote();
+    body.lines[0].files = [{ kind: "model", name: "part.step", role_key: "model" }];
     body.lines[0].weight_kg = weight_kg;
     assert.throws(() => validateEngineering(body), /P1.*单件净重/);
     body.lines.push({ ...goods(), drawing_no: "P2", weight_kg: 0.000001 });
     assert.deepEqual({ ...engineeringSubmitCounts(body) }, { readyCount: 1, remainCount: 1 });
   }
+});
+
+test("含开模费的单价参与审核，业务补充仍可单独计运费", () => {
+  const line = {
+    id: "l1", engineering_unit_price: 300, first_review_rate: 1.2,
+    tooling_in_unit_price: true,
+    quantity_tiers: [{ engineering_unit_price: 190 }],
+    additional_items: [
+      { item_code: "tooling", is_requested: true, engineering_amount: 10000, amount: null },
+      { item_code: "freight", amount: 15 },
+    ],
+  };
+  approvalExports.applyCustomerPrices(line);
+  assert.equal(line.unit_price, 360);
+  assert.equal(line.quantity_tiers[0].unit_price, 228);
+  assert.equal(line.additional_items[0].amount, null);
+  const result = approvalExports.finalReviewSubmission({
+    lines: [line], additional_item_options: [{ item_code: "freight" }],
+  });
+  assert.equal(result.additional_items.length, 1);
+  assert.equal(result.additional_items[0].item_code, "freight");
 });

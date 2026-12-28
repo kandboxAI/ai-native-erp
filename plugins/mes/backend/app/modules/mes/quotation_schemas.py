@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .manual_fields import CustomKey, FieldList, validate_fields
+
 Money = Annotated[Decimal, Field(ge=0, le=100000000, max_digits=18, decimal_places=2, allow_inf_nan=False)]
 Quantity = Annotated[Decimal, Field(gt=0, le=1000000, max_digits=18, decimal_places=3, allow_inf_nan=False)]
 Weight = Annotated[Decimal, Field(ge=0, le=1000000, decimal_places=6, allow_inf_nan=False)]
@@ -83,8 +85,8 @@ Dimension = Annotated[Decimal, Field(gt=0, le=1000000, decimal_places=3, allow_i
 
 class ManualMaterial(StrictBody):
     name: str = Field(min_length=1, max_length=120)
-    density: Decimal = Field(gt=0, le=100, decimal_places=6, allow_inf_nan=False)
-    price_per_kg: Decimal = Field(gt=0, le=100000000, decimal_places=2, allow_inf_nan=False)
+    density: Decimal | None = Field(default=None, gt=0, le=100, decimal_places=6, allow_inf_nan=False)
+    price_per_kg: Decimal | None = Field(default=None, gt=0, le=100000000, decimal_places=2, allow_inf_nan=False)
 
 
 class ManualCost(StrictBody):
@@ -109,8 +111,111 @@ class ManualCost(StrictBody):
         return self
 
 
+ProcessCostKey = Literal[
+    "milling", "gantry", "lathe", "round_grind", "honing", "engraving", "third_inspection",
+    "material", "casting", "finishing", "surface", "heat", "cnc3", "cnc4", "cnc5", "horizontal",
+    "turning", "mill_turn", "flat_grind", "water_grind", "jig_grind", "wire", "bench",
+    "edm", "deep_drill", "fixture", "inspection", "other",
+]
+
+
+class CostParameters(StrictBody):
+    """共用毛坯参数。工时与费率只供旧版快照回读和原样提交。"""
+    surface_area_mm2: Decimal | None = Field(default=None, gt=0, le=10**12, decimal_places=6, allow_inf_nan=False)
+    surface_rate_per_m2: Decimal | None = Field(default=None, ge=0, le=10**8, decimal_places=6, allow_inf_nan=False)
+    shape: Literal["block", "round"] = "block"
+    length_mm: Dimension | None = None
+    width_mm: Dimension | None = None
+    height_mm: Dimension | None = None
+    diameter_mm: Dimension | None = None
+    density: Decimal | None = Field(default=None, gt=0, le=100, decimal_places=6, allow_inf_nan=False)
+    price_per_kg: Money | None = None
+    cny_price_per_kg: Decimal | None = Field(default=None, gt=0, le=100000000, decimal_places=6, allow_inf_nan=False)
+    # 兼容批量送审时随原单提交的历史参数，不能用于新增计价。
+    minutes: Decimal | None = Field(default=None, ge=0, le=1000000, decimal_places=3, allow_inf_nan=False)
+    hourly_rate: Money | None = None
+
+    @property
+    def has_stock(self):
+        return self.length_mm is not None and self.density is not None and (
+            self.diameter_mm is not None if self.shape == "round" else
+            self.width_mm is not None and self.height_mm is not None)
+
+    @model_validator(mode="after")
+    def check_parameters(self):
+        if self.surface_rate_per_m2 is not None and self.surface_area_mm2 is None:
+            raise ValueError("按面积计价请填写单件计费面积")
+        if self.shape == "round" and (self.width_mm is not None or self.height_mm is not None):
+            raise ValueError("圆棒只填写直径和长度")
+        if self.shape == "block" and self.diameter_mm is not None:
+            raise ValueError("方料只填写长宽高")
+        if (self.minutes is None) != (self.hourly_rate is None):
+            raise ValueError("历史工时和费率不完整，请重新核价")
+        return self
+
+
+class ProcessCostTier(StrictBody):
+    quantity: Quantity
+    tooling_amount: Money | None = None
+    costs: dict[ProcessCostKey | CustomKey, Money] = Field(max_length=103)
+
+
+class MaterialTierPrice(StrictBody):
+    quantity: Quantity
+    unit_price: Money
+
+
+class AdditionalMaterial(StrictBody):
+    """一件主货品消耗的采购材料，价格使用询价币种。"""
+    name: str = Field(min_length=1, max_length=128)
+    unit_name: str = Field(min_length=1, max_length=16)
+    usage: Quantity
+    unit_price: Money
+    tier_prices: list[MaterialTierPrice] = Field(default_factory=list, max_length=4)
+
+
+class ProcessCost(StrictBody):
+    """各档单件费用共用一笔开模总额，按各自的询价数量独立分摊。"""
+    mode: Literal["process", "casting"]
+    tooling_amount: Money | None = None
+    fields_snapshot: FieldList | None = None
+    parameters: CostParameters | None = None
+    additional_materials: list[AdditionalMaterial] = Field(default_factory=list, max_length=100)
+    rows: list[ProcessCostTier] = Field(min_length=1, max_length=5)
+
+    @model_validator(mode="after")
+    def unique_quantities(self):
+        if self.fields_snapshot is not None:
+            validate_fields(self.fields_snapshot, snapshot=True)
+        if len({r.quantity for r in self.rows}) != len(self.rows):
+            raise ValueError("工序核价数量档不能重复")
+        optional_tiers = {r.quantity for r in self.rows[1:]}
+        for item in self.additional_materials:
+            quantities = {p.quantity for p in item.tier_prices}
+            if len(quantities) != len(item.tier_prices) or not quantities <= optional_tiers:
+                raise ValueError("附加材料的分档单价必须对应已有的非主数量档，且不能重复")
+        if self.rows[0].tooling_amount is not None:
+            raise ValueError("主档开模费请填写在共用开模费总额中")
+        params = self.parameters
+        have_material = params and params.has_stock and params.price_per_kg is not None
+        if params and any(v is not None for v in (params.length_mm, params.width_mm,
+                                                  params.height_mm, params.diameter_mm)):
+            if not have_material and any("material" not in row.costs for row in self.rows):
+                raise ValueError("请补齐毛坯尺寸、密度及材料价格，无需算料请清空毛坯尺寸")
+        have_surface = params and params.surface_rate_per_m2 is not None
+        if have_surface and self.fields_snapshot is not None and not any(
+            f.id == "surface" and f.pricing == "unit" for f in self.fields_snapshot
+        ):
+            raise ValueError("按面积计价需要启用按件计费的表面处理列")
+        if not self.additional_materials and not have_surface and not have_material and not (params and params.minutes is not None) and any(not row.costs for row in self.rows):
+            raise ValueError("每档至少填写一项单件费用，免费填 0")
+        if self.mode == "casting" and any("casting" not in row.costs for row in self.rows):
+            raise ValueError("铸造件每档都需填写供应商铸造单价")
+        return self
+
+
 class EngineeringLine(StrictBody):
-    manual_cost: ManualCost | None = None
+    manual_cost: ManualCost | ProcessCost | None = None
     fees: list[EngineeringFee] | None = Field(default=None, max_length=30)
     id: UUID
     historical_route_line_id: UUID | None = None
@@ -124,7 +229,14 @@ class EngineeringLine(StrictBody):
 class EngineeringBody(StrictBody):
     manual_exchange_rate: ExchangeRate | None = None
     version_no: int = Field(ge=1)
-    lines: list[EngineeringLine] = Field(min_length=1, max_length=500)
+    is_workstation_save: bool = False
+    lines: list[EngineeringLine] = Field(max_length=500)
+
+    @model_validator(mode="after")
+    def check_changes(self):
+        if not self.lines and not (self.is_workstation_save and self.manual_exchange_rate is not None):
+            raise ValueError("请至少提交一项货品或工作台汇率")
+        return self
 
 
 class QuotationCommand(StrictBody):
@@ -177,6 +289,10 @@ class QuotationFinalApprovalBody(QuotationCommand):
 class QuotationCncBody(QuotationCommand):
     cloud_allowed: bool = False
     is_retry: bool = False
+
+
+class QuotationRecognitionBody(QuotationCncBody):
+    line_ids: list[UUID] = Field(min_length=1, max_length=500)
 
 
 class QuotationAdoptBody(QuotationCommand):

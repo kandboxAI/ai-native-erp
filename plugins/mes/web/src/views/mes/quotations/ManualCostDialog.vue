@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProcessCostGrid from "./ProcessCostGrid.vue";
 import CostDrawingPreview from "./CostDrawingPreview.vue";
 import { computed, ref, watch } from "vue";
 import { request, type ManualCost, type QuoteLine } from "./api";
@@ -6,6 +7,11 @@ import { request, type ManualCost, type QuoteLine } from "./api";
 import ManualMaterial from "./ManualMaterial.vue";
 import {
   costInputs,
+  commonCosts,
+  materialLines,
+  hasLegacyPricing,
+  hasTimedSnapshot,
+  processRows,
   costForm,
   manualChanges,
   type MaterialOption,
@@ -25,6 +31,7 @@ const visible = ref(false);
 const material = ref("");
 const weight = ref<number | null>(null);
 const form = ref<Partial<ManualCost>>({});
+const common = computed(() => commonCosts(form.value, materialLines(props.line.manual_cost, processRows(props.line))));
 const result = ref<{
   blank_kg: string;
   material: string;
@@ -117,7 +124,15 @@ function apply() {
     :close-on-click-modal="false"
     :title="'人工核价 · ' + line.drawing_no"
   >
-    <div class="manual-workspace">
+    <template v-if="line.manual_cost && 'mode' in line.manual_cost">
+      <p>报价采用材料　{{ line.quoted_material }}　·　单件净重 {{ line.weight_kg ?? "—" }} kg</p>
+      <p v-if="form.surface_area_mm2">单件计费面积 {{ form.surface_area_mm2 }} mm²
+        <template v-if="form.surface_rate_per_m2 != null"> · {{ form.surface_rate_per_m2 }} {{ currency }}/m² · 自动表面处理费 {{ common.surface?.toFixed(2) }} {{ currency }}/件，各档手填优先</template>
+      </p>
+      <p v-if="hasTimedSnapshot(line)">历史单价含原工时费，原记录为 {{ form.minutes }} 分钟/件，{{ form.hourly_rate }} {{ currency }}/小时。</p>
+      <ProcessCostGrid :fields="line.manual_cost.fields_snapshot" :use-stored-prices="hasLegacyPricing(line)" :line="line" :form="form" :common="common" :tooling="Number(line.manual_cost.tooling_amount || 0)" :rows="processRows(line)" :currency="currency" :unit="line.unit_name" readonly />
+    </template>
+    <div v-else class="manual-workspace">
       <CostDrawingPreview :line="line" :quote-id="quoteId" />
       <div>
         <el-form
@@ -203,22 +218,7 @@ function apply() {
               :controls="false"
               placeholder="提交前必填，按成品填写"
           /></el-form-item>
-          <el-form-item label="预计加工工时 (分钟/件)" required
-            ><el-input-number
-              v-model="form.minutes"
-              :precision="3"
-              :min="0"
-              :max="1000000"
-              :controls="false"
-          /></el-form-item>
-          <el-form-item :label="'加工费率 (' + currency + '/小时)'" required
-            ><el-input-number
-              v-model="form.hourly_rate"
-              :precision="2"
-              :min="0"
-              :max="100000000"
-              :controls="false"
-          /></el-form-item>
+          <p v-if="hasTimedSnapshot(line)">历史记录为 {{ form.minutes }} 分钟/件，{{ form.hourly_rate }} {{ currency }}/小时。</p>
         </el-form>
         <div class="cost-summary" aria-live="polite">
           <template v-if="result">
@@ -238,7 +238,7 @@ function apply() {
           <template v-else>{{
             inputs
               ? "正在计算…"
-              : "请填写正数尺寸和密度，并补齐材料单价、加工工时及费率。"
+              : "历史核价参数不完整。"
           }}</template>
         </div>
         <p v-if="editable">
@@ -255,7 +255,7 @@ function apply() {
     <template #footer>
       <div class="erp-form-actions">
         <el-button
-          v-if="editable && line.manual_cost"
+          v-if="editable && line.manual_cost && !line.tooling_in_unit_price"
           link
           :disabled="disabled"
           @click="

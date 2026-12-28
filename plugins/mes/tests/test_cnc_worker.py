@@ -1,14 +1,17 @@
 """本地解析进程的宿主目录与失败传播；不访问数据库或云服务。"""
+import asyncio
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.core.config import BASE_DIR
-from app.modules.mes.cnc import worker
+from app.modules.mes.cnc import analysis, worker
 
 
 def test_parser_uses_host_backend_directory_after_plugin_relocation(tmp_path, monkeypatch):
@@ -88,3 +91,69 @@ def test_real_parser_handles_pdf_and_step_from_an_unrelated_working_directory(tm
     assert result["geometry"]["volume_mm3"] == pytest.approx(6000)
     assert (output / result["geometry"]["mesh"]).is_file()
     assert result["warnings"] == []
+
+
+@pytest.mark.parametrize("mode", ["normal", "retry", "wrong_size", "still_open", "no_sdk"])
+def test_step_retry_is_limited_to_one_declared_solid(tmp_path, monkeypatch, mode):
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    def box(path, length):
+        writer = STEPControl_Writer()
+        assert writer.Transfer(BRepPrimAPI_MakeBox(length, 20, 30).Shape(), STEPControl_AsIs) == IFSelect_RetDone
+        assert writer.Write(str(path)) == IFSelect_RetDone
+
+    source = tmp_path / "original.step"
+    box(source, 10)
+    if mode != "normal":
+        # 从声明为闭壳的六面体中去掉一个面引用，复现读取器只返回壳的情况。
+        data, count = re.subn(r"(CLOSED_SHELL\s*\(\s*'[^']*'\s*,\s*\()\s*#\d+\s*,",
+                              r"\1", source.read_text("ascii"))
+        assert count == 1
+        source.write_text(data, encoding="ascii")
+    original = source.read_bytes()
+    cfg = SimpleNamespace(hoops_exchange_path="" if mode == "no_sdk" else sys.executable,
+                          analysis_timeout_seconds=60)
+    calls = []
+
+    def convert(args, **options):
+        calls.append(args)
+        target = Path(args[2])
+        assert Path(args[1]) == source and target != source
+        if mode == "still_open":
+            target.write_bytes(original)
+        else:
+            box(target, 11 if mode == "wrong_size" else 10)
+
+    async def invoke(job, fn, *args, **kwargs):
+        if fn is worker.parse_local:
+            try:
+                analysis.run(args[0])
+            except ValueError as exc:
+                raise subprocess.CalledProcessError(1, "parser") from exc
+            return json.loads((tmp_path / "result.json").read_text("utf8"))
+        return fn(*args)
+
+    monkeypatch.setattr(worker, "mark", AsyncMock())
+    monkeypatch.setattr(worker, "run_cancellable", invoke)
+    monkeypatch.setattr(subprocess, "run", convert)
+    item = dict(kind="step", name="零件.stp", id="part", path=str(source))
+    job = worker.parse_inputs("job", dict(output=str(tmp_path), files=[item]), tmp_path, cfg)
+    if mode in {"wrong_size", "still_open", "no_sdk"}:
+        with pytest.raises(worker.ConversionError, match="STEP"):
+            asyncio.run(job)
+    else:
+        result = asyncio.run(job)
+        assert "step_retry" not in result
+        geometry = result["geometry"]
+        assert geometry["volume_mm3"] == pytest.approx(6000)
+        assert geometry["area_mm2"] == pytest.approx(2200)
+        assert (tmp_path / geometry["mesh"]).is_file()
+        if mode == "retry":
+            assert geometry["source"] == "normalized_step"
+            assert geometry["converter"] == "hoops_exchange"
+            assert "HOOPS Exchange" in result["warnings"][0]
+    assert len(calls) == (0 if mode in {"normal", "no_sdk"} else 1)
+    assert source.read_bytes() == original

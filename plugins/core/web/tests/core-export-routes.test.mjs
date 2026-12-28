@@ -424,3 +424,117 @@ test("首次访问没有界面缓存时标签栏默认显示，并尊重已有�
     assert.equal(tags.multiTags.value.length, 2);
   }
 });
+
+// 用内存路由运行真实注册逻辑和导航守卫，只替换 Vite 的视图发现与外部接口。
+function sessionRouter(fetchMenus) {
+  const index = {}, utils = {};
+  const component = { name: "TestPage" };
+  const home = {
+    name: "Home", path: "/", component, meta: { rank: 0 },
+    children: [{ name: "PlatformWorkbench", path: "/workbench", component, meta: {} }]
+  };
+  let session = { userId: "first", sessionExpires: 1000 };
+  const permissions = { flatteningRoutes: [], handleWholeMenus() {}, clearAllCachePage() {} };
+  const user = {
+    refreshCurrentUser: async () => {},
+    clearSession: () => index.resetRouter()
+  };
+  const modules = {
+    "./index": index, "./utils": utils, "./routeTag": routeTags,
+    "./modules/remaining": { default: ["login", "access-denied", "server-error"].map(name =>
+      ({ path: "/" + name, name, component, meta: {} })) },
+    "./businessRoutePaths": { isBusinessRoutePath: path => path.startsWith("/system/") },
+    "virtual:deployed-views": { default: { "/src/views/system/users/index.vue": () => Promise.resolve(component) } },
+    "vue-router": { createRouter, createWebHashHistory: createMemoryHistory },
+    "@/utils/tree": { buildHierarchyTree: value => value },
+    "@/config": { getConfig: () => ({}) },
+    "@/utils/progress": { default: { start() {}, done() {} } },
+    "@/plugins/i18n": { transformI18n: text => text },
+    "@/layout/types": { routerArrays: [] },
+    "@/store/modules/permission": { usePermissionStoreHook: () => permissions },
+    "@/store/modules/user": { useUserStoreHook: () => user },
+    "@/store/modules/multiTags": { useMultiTagsStoreHook: () => ({ handleTags() {} }) },
+    "@/utils/auth": { isLoginSessionActive: () => !!session, getToken: () => session },
+    "@/api/routes": { getAsyncRoutes: fetchMenus },
+    "@pureadmin/utils": { isUrl: () => false, isAllEmpty: v => v == null,
+      cloneDeep: structuredClone, storageLocal: () => ({ getItem: () => ({ permissions: [] }) }) }
+  };
+  for (const [file, target] of [["utils", utils], ["index", index]]) {
+    const source = readFileSync(new URL("../src/router/" + file + ".ts", import.meta.url), "utf8")
+      .replaceAll("import.meta", "vite");
+    const js = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: false, target: ts.ScriptTarget.ES2022 }
+    }).outputText;
+    runInNewContext(js, {
+      exports: target, require: id => modules[id] ?? {}, document: {},
+      vite: { env: {}, glob: () => ({ home: { default: home } }) }
+    });
+  }
+  return { ...index, ...utils, login: value => { session = value; } };
+}
+
+const authorizedMenu = () => ({
+  code: 0, data: exports.buildAsyncRoutes([menu("People", { path: "/system/people" })])
+});
+
+test("工作台等待授权菜单，首次导航命中布局下的业务页并保留待办参数", async () => {
+  let release, calls = 0;
+  const pending = new Promise(resolve => { release = resolve; });
+  const { router, initRouter } = sessionRouter(() => { calls++; return pending; });
+  const opening = router.push("/workbench");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  assert.notEqual(router.currentRoute.value.path, "/workbench");
+  const concurrent = initRouter();
+  release(authorizedMenu());
+  await Promise.all([opening, concurrent]);
+  const home = router.currentRoute.value.matched[0];
+  await router.push("/system/people?todo_id=17#edit");
+  assert.equal(router.currentRoute.value.matched[0], home);
+  assert.equal(router.currentRoute.value.name, "People");
+  assert.equal(router.currentRoute.value.fullPath, "/system/people?todo_id=17#edit");
+  assert.equal(calls, 1);
+});
+
+test("过期重新登录不会沿用上个账号的动态页面，未授权地址仍被拦截", async () => {
+  let response = authorizedMenu();
+  const { router, login } = sessionRouter(async () => response);
+  await router.push("/system/people?tab=profile");
+  assert.equal(router.currentRoute.value.name, "People");
+  login(null);
+  await router.push("/workbench");
+  assert.equal(router.currentRoute.value.path, "/login");
+  assert.equal(router.hasRoute("People"), false);
+  response = { code: 0, data: [] };
+  login({ userId: "second", sessionExpires: 2000 });
+  await router.push("/workbench");
+  await router.push("/system/people");
+  assert.equal(router.currentRoute.value.path, "/access-denied");
+});
+
+test("过期前发出的菜单请求晚到不会恢复旧账号授权", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const app = sessionRouter(() => pending);
+  const loading = app.initRouter();
+  await new Promise(resolve => setImmediate(resolve));
+  app.resetRouter();
+  app.login({ userId: "second", sessionExpires: 2000 });
+  release(authorizedMenu());
+  assert.equal(await loading, false);
+  assert.equal(app.router.hasRoute("People"), false);
+});
+
+test("菜单暂时不可用时仍能进入工作台，首次打开业务页重新获取菜单", async () => {
+  let calls = 0;
+  const { router } = sessionRouter(async () => {
+    if (++calls === 1) throw new Error("临时网络错误");
+    return authorizedMenu();
+  });
+  await router.push("/workbench");
+  assert.equal(router.currentRoute.value.name, "PlatformWorkbench");
+  await router.push("/system/people?from=favorites");
+  assert.equal(router.currentRoute.value.name, "People");
+  assert.equal(router.currentRoute.value.query.from, "favorites");
+  assert.equal(calls, 2);
+});

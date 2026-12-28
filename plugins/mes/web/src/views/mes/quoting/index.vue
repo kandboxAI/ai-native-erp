@@ -210,6 +210,12 @@ function moveOperation(index: number, offset: -1 | 1) {
   form.value!.operations = reordered;
 }
 const analysis = computed(() => part.value?.analysis || {});
+const quickMode = computed(() => analysis.value.mode === "quick");
+const quickLabels: Record<string, string> = {
+  length_mm: "净长 (mm)", width_mm: "净宽 (mm)", height_mm: "净高 (mm)",
+  weight_kg: "单件净重 (kg)", area_mm2: "表面积 (mm²)", heat_treatment: "热处理",
+  material: "材料", treatment: "表面处理", hardness: "硬度", tolerance: "公差",
+};
 const uncoveredRequirements = computed<string[]>(() =>
   Array.isArray(analysis.value.ai?.uncovered_requirements)
     ? [...new Set<string>(analysis.value.ai.uncovered_requirements)]
@@ -297,6 +303,14 @@ watch(
   },
 );
 const geometry = computed(() => analysis.value.geometry);
+const geometryReader = computed(() => {
+  const model = geometry.value;
+  if (!model || model.source === "mesh") return "";
+  if (model.source === "hoops_direct") return "HOOPS Exchange 直读";
+  if (model.converter === "hoops_exchange") return "HOOPS 转换 · Open CASCADE";
+  if (model.converter === "opensw") return "OpenSW · Open CASCADE";
+  return "Open CASCADE";
+});
 const weightEstimate = computed(() => part.value?.weight_estimate);
 const weightInputsChanged = computed(() => {
   if (!form.value || !part.value) return false;
@@ -484,6 +498,7 @@ const analysisIssue = computed(() => {
   if (job.status_code === "failed")
     return "本次解析任务已中断，请查看解析结果后重新生成。";
   if (job.status_code !== "completed") return "";
+  if (quickMode.value) return "";
   const ai = analysis.value.ai;
   if (!ai) return "本次任务未生成制造要求与工艺，请查看解析结果后重新生成。";
   if (ai.planning_status === "failed")
@@ -504,6 +519,7 @@ const analysisIssue = computed(() => {
 });
 const taskStage = computed(() => {
   const job = part.value?.job;
+  if (quickMode.value && job) return job.stage || "快速识别";
   if (!job) return "图纸已上传，等待生成报价";
   if (job.status_code === "queued") return "等待生成报价";
   if (job.status_code === "cancelled") return "报价已终止，可重新生成";
@@ -1602,16 +1618,19 @@ onBeforeUnmount(() => {
               :disabled="archiveOnly || !cloudReady || running || busy"
               @click="analyze"
               >{{
-                analysis.artifact_job ? "重新生成报价" : "生成报价"
+                quickMode ? "另行生成完整工艺报价" : analysis.artifact_job ? "重新生成报价" : "生成报价"
               }}</el-button
             >
             </div>
           </div>
-          <p v-if="hasNative && hasStep" class="analysis-flow field-help">
+          <p v-if="quickMode" class="analysis-flow field-help">
+            询价快速识别仅提供核价参数。请返回询价报价，在人工核价工作台复核并填写费用。
+          </p>
+          <p v-else-if="hasNative && hasStep" class="analysis-flow field-help">
             几何数据来自配套 STEP，请确认与原件版本一致。
           </p>
           <p v-else-if="hasNative && nativeConfigured" class="analysis-flow field-help">
-            原生零件通过本地转换器生成 STEP，请核对保存的配置、单位和净尺寸。
+            {{ health?.hoops_reader_configured ? "优先使用 HOOPS Exchange 直接读取原生零件。" : "原生零件通过本地转换器生成 STEP。" }}请核对保存的配置、单位和净尺寸。
           </p>
           <p v-else-if="hasMesh" class="analysis-flow field-help">
             网格尺寸、面积和体积为近似值。STL、PLY 按毫米计算，3MF 按文件单位换算，请核对尺寸后再采用报价。
@@ -1628,7 +1647,7 @@ onBeforeUnmount(() => {
           </p>
           <p v-if="checkingServices" class="field-help">正在准备报价服务…</p>
           <el-alert
-            v-else-if="!cloudReady"
+            v-else-if="!cloudReady && !quickMode"
             class="analysis-service-notice"
             :title="servicesError ? '报价服务暂不可用' : '暂不能自动生成报价'"
             :type="servicesError ? 'error' : 'warning'"
@@ -1744,8 +1763,9 @@ onBeforeUnmount(() => {
             ><button @click="selectedEvidence = null">关闭</button>
           </div>
           <div v-if="geometry" class="geometry-summary">
+            <el-tag v-if="geometryReader" size="small">{{ geometryReader }}</el-tag>
             <span
-              >{{ geometry.preview_only ? "预览包围盒" : "包围盒" }}
+              >{{ geometry.preview_only ? "预览包围盒" : geometry.source === "hoops_direct" ? "包围盒（约）" : "包围盒" }}
               <b
                 >{{
                   (geometry.preview_only ? geometry.preview_bounds : geometry.bounds)
@@ -1761,6 +1781,8 @@ onBeforeUnmount(() => {
             <template v-else>
               <span>净体积 <b>{{ (geometry.volume_mm3 / 1000).toFixed(3) }} cm³</b></span>
               <span>表面积 <b>{{ (geometry.area_mm2 / 100).toFixed(2) }} cm²</b></span>
+              <span v-if="analysis.cad_material?.name">模型材料（参考）<b>{{ analysis.cad_material.name }}</b></span>
+              <span v-if="analysis.cad_material?.density_kg_m3">模型密度（参考）<b>{{ analysis.cad_material.density_kg_m3 }} kg/m³</b></span>
             </template>
           </div>
           <div v-if="analysisNotes.length" class="analysis-notes">
@@ -2766,8 +2788,10 @@ onBeforeUnmount(() => {
                         class="fact-row"
                       >
                         <button @click="focusFact(fact)">
+                          <template v-if="quickMode">{{ quickLabels[fact.key] || "图纸要求" }}　</template>
                           {{ fact.value }}</button
                         ><el-button
+                          v-if="!quickMode"
                           size="small"
                           link
                           type="primary"
@@ -3096,7 +3120,7 @@ onBeforeUnmount(() => {
                 : "后端未返回完整的转换状态，请检查服务版本并重启后端。"
             }}</span
             ><span v-else>{{ nativeConfigured
-              ? "可直接上传单实体 SLDPRT、受支持的 NX PRT、X_T 或 X_B。"
+              ? "可直接上传单实体 SLDPRT、受支持的 PRT、X_T 或 X_B。"
               : "原生 CAD 转换不可用，可加传配套 STEP 或依据 PDF 生成参考报价。"
             }}{{ dwgConfigured ? "支持直接上传 DWG。" : "DWG 需先转 DXF。" }}</span
             ><span>支持 STEP、IGES、封闭 STL / PLY（按毫米）和 3MF。二维图纸支持 PDF、JPG、PNG、DXF，同时上传 PDF 时优先识别 PDF。</span

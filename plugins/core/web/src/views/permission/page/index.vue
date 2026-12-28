@@ -4,7 +4,7 @@ import { initRouter } from "@/router/utils";
 import { storageLocal } from "@pureadmin/utils";
 import { type CSSProperties, ref, computed } from "vue";
 import { useUserStoreHook } from "@/store/modules/user";
-import { usePermissionStoreHook } from "@/store/modules/permission";
+import { resetRouter } from "@/router";
 
 defineOptions({
   name: "PermissionPage"
@@ -35,7 +35,7 @@ function onChange() {
     .loginByUsername({ username: username.value, password: "admin123" })
     .then(() => {
       storageLocal().removeItem("async-routes");
-      usePermissionStoreHook().clearAllCachePage();
+      resetRouter();
       initRouter();
     })
     .catch(err => {

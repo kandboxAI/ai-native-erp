@@ -31,47 +31,76 @@ def test_native_plan_without_converter():
     assert not analysis_plan({"native"}, local, config(sys.executable))["use_ocr"]
 
 
+@pytest.mark.parametrize("engine", ["exchanger", "hoops_exchange"])
 @pytest.mark.parametrize("ext", ["SLDPRT", "prt"])
-def test_native_conversion_contract(tmp_path, monkeypatch, ext):
+def test_native_conversion_contract(tmp_path, monkeypatch, ext, engine):
     pytest.importorskip("OCP")
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 
     item = record(tmp_path, ext)
+    cfg = config(sys.executable)
+    if engine == "hoops_exchange":
+        cfg.hoops_exchange_path = sys.executable
+        cfg.opensw_python = sys.executable
+    monkeypatch.setenv("MES_CNC_AI_API_KEY", "not-for-converter")
     assert native_cad.input_kind("source", item["name"]) == "native"
 
     def convert(args, **options):
-        assert args[1:4] == ["-i", item["path"], "-e"]
+        if engine == "hoops_exchange":
+            assert args == [sys.executable, item["path"], str(tmp_path / "fixture.step")]
+        else:
+            assert args[1:4] == ["-i", item["path"], "-e"]
         assert options["timeout"] == 45 and not options.get("shell")
         assert "MES_CNC_AI_API_KEY" not in options["env"]
         writer = STEPControl_Writer()
         assert writer.Transfer(BRepPrimAPI_MakeBox(10, 20, 30).Shape(), STEPControl_AsIs) == IFSelect_RetDone
-        assert writer.Write(args[4]) == IFSelect_RetDone
+        assert writer.Write(args[-1]) == IFSelect_RetDone
 
     monkeypatch.setattr(subprocess, "run", convert)
-    assert native_cad.prepare_geometry([item], config(sys.executable)) == "native"
+    assert native_cad.prepare_geometry([item], cfg) == "native"
+    assert item["converter"] == engine
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps(dict(output=str(tmp_path), files=[item])), encoding="utf8")
     analysis.run(manifest)
     result = json.loads((tmp_path / "result.json").read_text("utf8"))
     assert result["geometry"]["source"] == "converted_step"
     assert result["geometry"]["volume_mm3"] == pytest.approx(6000)
+    assert result["geometry"]["area_mm2"] == pytest.approx(2200)
+    if engine == "hoops_exchange":
+        assert result["geometry"]["converter"] == engine
     assert Path(item["path"]).read_bytes() == b"fixture"
 
 
+@pytest.mark.parametrize("engine", ["exchanger", "hoops_exchange"])
 @pytest.mark.parametrize("failure", ["timeout", "invalid", "exit", "missing"])
-def test_failed_conversion_stops_even_with_pdf(monkeypatch, tmp_path, failure):
+def test_failed_conversion_stops_even_with_pdf(monkeypatch, tmp_path, failure, engine):
+    cfg = config(sys.executable)
+    if engine == "hoops_exchange":
+        cfg.hoops_exchange_path = sys.executable
+
     def convert(args, **options):
         if failure == "timeout":
             raise subprocess.TimeoutExpired(args, 45)
         if failure == "exit":
             raise subprocess.CalledProcessError(2, args)
         if failure == "invalid":
-            Path(args[4]).write_bytes(b"invalid")
+            Path(args[-1]).write_bytes(b"invalid")
     monkeypatch.setattr(subprocess, "run", convert)
     with pytest.raises(native_cad.ConversionError):
-        native_cad.prepare_geometry([record(tmp_path, "prt"), {"kind": "pdf"}], config(sys.executable))
+        native_cad.prepare_geometry([record(tmp_path, "prt"), {"kind": "pdf"}], cfg)
+
+
+def test_hoops_missing_executable_requires_paired_step(tmp_path):
+    cfg = config(sys.executable)
+    cfg.hoops_exchange_path = str(tmp_path / "missing.exe")
+    item = record(tmp_path, "x_t")
+    assert native_cad.converter(cfg) is None
+    with pytest.raises(native_cad.ConversionError, match="HOOPS Exchange"):
+        native_cad.prepare_geometry([item, {"kind": "pdf"}], cfg)
+    step = {"kind": "step", "id": "paired", "name": "零件.step"}
+    assert native_cad.prepare_geometry([item, step], cfg) == "paired"
 
 
 def test_paired_step_priority_and_revision_name(tmp_path):

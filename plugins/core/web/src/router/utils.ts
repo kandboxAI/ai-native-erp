@@ -18,7 +18,7 @@ import {
 } from "@pureadmin/utils";
 import { getConfig } from "@/config";
 import { buildHierarchyTree } from "@/utils/tree";
-import { asyncRoutesKey, userKey, type DataInfo } from "@/utils/auth";
+import { asyncRoutesKey, getToken, userKey, type DataInfo } from "@/utils/auth";
 import { type menuType, routerArrays } from "@/layout/types";
 import { useMultiTagsStoreHook } from "@/store/modules/multiTags";
 import { usePermissionStoreHook } from "@/store/modules/permission";
@@ -164,37 +164,21 @@ function addPathMatch() {
 
 /** 处理动态路由（后端返回的路由） */
 function handleAsyncRoutes(routeList) {
-  if (routeList.length === 0) {
-    usePermissionStoreHook().handleWholeMenus(routeList);
-  } else {
-    formatFlatteningRoutes(addAsyncRoutes(routeList)).map(
-      (v: RouteRecordRaw) => {
-        // 防止重复添加路由
-        if (
-          router.options.routes[0].children.findIndex(
-            value => value.path === v.path
-          ) !== -1
-        ) {
-          return;
-        } else {
-          const { children: _children, ...flatRoute } = v;
-          // 切记将路由push到routes后还需要使用addRoute，这样路由才能正常跳转
-          router.options.routes[0].children.push(flatRoute as RouteRecordRaw);
-          // 最终路由进行升序
-          ascending(router.options.routes[0].children);
-          if (!router.hasRoute(flatRoute?.name))
-            router.addRoute(flatRoute as RouteRecordRaw);
-          const flattenRouters: any = router
-            .getRoutes()
-            .find(n => n.path === "/");
-          // 保持router.options.routes[0].children与path为"/"的children一致，防止数据不一致导致异常
-          flattenRouters.children = router.options.routes[0].children;
-          router.addRoute(flattenRouters);
-        }
-      }
-    );
-    usePermissionStoreHook().handleWholeMenus(routeList);
+  // 始终挂到同一个布局下。重建 Home 会让已匹配的工作台与业务页面指向不同的父记录。
+  const home = router.options.routes.find(route => route.name === "Home");
+  const children = home.children;
+  const paths = new Set(children.map(child => child.path));
+  for (const route of formatFlatteningRoutes(addAsyncRoutes(routeList))) {
+    if (paths.has(route.path) || (route.name && router.hasRoute(route.name)))
+      continue;
+    const { children: _children, ...flat } = route;
+    const child = flat as RouteRecordRaw;
+    router.addRoute(home.name, child);
+    children.push(child);
+    paths.add(child.path);
   }
+  ascending(children);
+  usePermissionStoreHook().handleWholeMenus(routeList);
   // 固定入口以当前定义为准，升级时也刷新旧缓存中的名称与顺序。
   const fixedTags = [
     ...routerArrays,
@@ -214,46 +198,59 @@ function handleAsyncRoutes(routeList) {
   addPathMatch();
 }
 
-/** 初始化路由（`new Promise` 写法防止在异步请求中造成无限循环）*/
-async function initRouter() {
-  // 菜单与页面操作权限都使用当前租户的服务端授权；不沿用旧登录缓存。
-  // 请求失败时 store 已清空操作权限，菜单仍按现有降级流程处理。
-  await useUserStoreHook()
-    .refreshCurrentUser()
-    .catch(() => undefined);
-  if (getConfig()?.CachingAsyncRoutes) {
-    // 开启动态路由缓存本地localStorage
-    const key = asyncRoutesKey;
-    const asyncRouteList = storageLocal().getItem(key) as any;
-    if (asyncRouteList && asyncRouteList?.length > 0) {
-      return new Promise(resolve => {
-        handleAsyncRoutes(asyncRouteList);
-        resolve(router);
-      });
-    } else {
-      return new Promise(resolve => {
-        getAsyncRoutes().then(({ code, data }) => {
-          if (code === 0) {
-            handleAsyncRoutes(cloneDeep(data));
-            storageLocal().setItem(key, data);
-            resolve(router);
-          } else {
-            resolve(router);
-          }
-        });
-      });
-    }
-  } else {
-    return new Promise(resolve => {
-      getAsyncRoutes()
-        .then(({ code, data }) => {
-          handleAsyncRoutes(code === 0 ? cloneDeep(data) : []);
-        })
-        // 菜单接口失败时仍要初始化静态路由的固定页签（首页、工作台）
-        .catch(() => handleAsyncRoutes([]))
-        .finally(() => resolve(router));
-    });
+// 同次登录的并发导航共享初始化。退出时让旧请求失效，防止迟到的菜单覆盖新账号。
+let generation = 0;
+let initialization: Promise<boolean> | undefined;
+
+export function resetRouteInitialization() {
+  generation++;
+  initialization = undefined;
+}
+
+function initRouter(): Promise<boolean> {
+  if (initialization) return initialization;
+  const version = generation;
+  const session = getToken();
+  function current() {
+    const token = getToken();
+    return version === generation && !!session && !!token &&
+      token.userId === session.userId &&
+      token.sessionExpires === session.sessionExpires &&
+      (!!session.userId || token.accessToken === session.accessToken);
   }
+
+  async function load() {
+    // 用户权限刷新失败时沿用用户仓库的清空策略，不使用旧权限。
+    await useUserStoreHook().refreshCurrentUser().catch(() => undefined);
+    if (!current()) return false;
+    const cache = getConfig()?.CachingAsyncRoutes;
+    const cached = cache && storageLocal().getItem<RouteRecordRaw[]>(asyncRoutesKey);
+    if (Array.isArray(cached) && cached.length) {
+      handleAsyncRoutes(cached);
+      return true;
+    }
+    const result = await getAsyncRoutes().catch(() => null);
+    if (!current()) return false;
+    if (!result || result.code !== 0) {
+      // 保留静态工作台，再次打开业务入口时重新请求菜单。
+      handleAsyncRoutes([]);
+      return false;
+    }
+    handleAsyncRoutes(cloneDeep(result.data));
+    if (cache) storageLocal().setItem(asyncRoutesKey, result.data);
+    return true;
+  }
+  initialization = load().then(
+    ready => {
+      if (!ready && version === generation) initialization = undefined;
+      return ready;
+    },
+    error => {
+      if (version === generation) initialization = undefined;
+      throw error;
+    }
+  );
+  return initialization;
 }
 
 /**
@@ -361,7 +358,7 @@ function resolveAsyncView(route: RouteRecordRaw, modulesRoutesKeys: string[]) {
 
 /** 过滤后端传来的动态路由 重新生成规范路由 */
 function addAsyncRoutes(arrRoutes: Array<RouteRecordRaw>) {
-  if (!arrRoutes || !arrRoutes.length) return;
+  if (!arrRoutes?.length) return [];
   const modulesRoutesKeys = Object.keys(modulesRoutes);
   for (let index = arrRoutes.length - 1; index >= 0; index -= 1) {
     const v = arrRoutes[index];

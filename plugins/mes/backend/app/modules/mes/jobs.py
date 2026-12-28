@@ -7,6 +7,7 @@ JOBS=[PeriodicJob("mes.outsource.due", 3600, remind), PeriodicJob("mes.exception
 
 from .cnc.worker import run_pending
 from .cnc.config import settings
+from .quotation_recognition import run_recognition
 
 
 def cnc_jobs(max_concurrent_jobs: int) -> list[PeriodicJob]:
@@ -17,3 +18,4 @@ def cnc_jobs(max_concurrent_jobs: int) -> list[PeriodicJob]:
 
 
 JOBS.extend(cnc_jobs(settings().max_concurrent_jobs))
+JOBS.append(PeriodicJob("mes.quotation.recognition", 1, run_recognition))

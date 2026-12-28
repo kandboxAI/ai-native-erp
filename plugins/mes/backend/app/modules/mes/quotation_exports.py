@@ -227,6 +227,8 @@ def workbook(data, *, contact_name="", contact_phone=""):
     charges = defaultdict(dict)
     for line in lines:
         for item in line.get("requested_items", []):
+            if line.get("tooling_in_unit_price") and item["item_code"] == "tooling":
+                continue
             charges[str(line["id"])][item["item_code"]] = item
     for item in adjustments.get("additional_items", []):
         if item.get("line_id"):

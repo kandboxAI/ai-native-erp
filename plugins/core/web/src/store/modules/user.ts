@@ -152,14 +152,19 @@ export const useUserStore = defineStore("pure-user", {
       setToken(result.data);
       return result;
     },
-    /** 前端登出（不调用接口） */
-    logOut() {
+    /** 过期跳转和主动退出共用清理逻辑，守卫内不能再发起第二次导航。 */
+    clearSession() {
+      this.avatar = "";
+      this.nickname = "";
       this.username = "";
       this.roles = [];
       this.permissions = [];
       removeToken();
       useMultiTagsStoreHook().handleTags("equal", [...routerArrays]);
       resetRouter();
+    },
+    logOut() {
+      this.clearSession();
       router.push("/login");
     },
     /** 刷新`token` */

@@ -14,8 +14,29 @@ class ConversionError(RuntimeError):
     pass
 
 
-def converter(config) -> Path | None:
-    path = Path(config.exchanger_path or getattr(config, "opensw_python", ""))
+def hoops_enabled(config) -> bool:
+    return getattr(config, "cad_engine", "auto") == "auto"
+
+
+def hoops_reader(config) -> Path | None:
+    if hoops_enabled(config):
+        return _executable(Path(getattr(config, "hoops_reader_path", "")))
+    return None
+
+
+def _configured_converter(config) -> tuple[str, Path]:
+    # 已尝试直读时，优先使用不依赖同一授权的备用转换器。
+    path = getattr(config, "hoops_exchange_path", "")
+    exchanger = getattr(config, "exchanger_path", "")
+    has_legacy = exchanger or getattr(config, "opensw_python", "")
+    if hoops_enabled(config) and path and not (getattr(config, "hoops_reader_path", "") and has_legacy):
+        return "hoops_exchange", Path(path)
+    if exchanger:
+        return "exchanger", Path(exchanger)
+    return "opensw", Path(getattr(config, "opensw_python", ""))
+
+
+def _executable(path: Path) -> Path | None:
     if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
         return None
     if os.name == "nt" and path.suffix.lower() != ".exe":
@@ -23,12 +44,14 @@ def converter(config) -> Path | None:
     return path
 
 
+def converter(config) -> Path | None:
+    return hoops_reader(config) or _executable(_configured_converter(config)[1])
+
+
 def dwg_converter(config) -> Path | None:
     default = Path(sys.prefix) / "libredwg" / ("dwg2dxf.exe" if os.name == "nt" else "dwg2dxf")
     path = Path(config.dwg2dxf_path) if config.dwg2dxf_path else default
-    if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
-        return None
-    return path if os.name != "nt" or path.suffix.lower() == ".exe" else None
+    return _executable(path)
 
 
 def extension(name: str) -> str:
@@ -122,18 +145,40 @@ def prepare_geometry(records: list[dict], config) -> str | None:
     if paired:
         paired["geometry_source"] = "paired_step"
         return paired["id"]
-    exe = converter(config)
+    engine, path = _configured_converter(config)
+    exe = _executable(path)
     if not exe:
+        if engine == "hoops_exchange":
+            raise ConversionError("HOOPS Exchange 转换程序不可用，请检查本机配置或提供配套 STEP")
         if any(r["kind"] == "pdf" for r in records):
             return None
         raise ConversionError("未配置本地 CAD 转换器，请提供配套 STEP")
     source = Path(native["path"])
     target = source.with_suffix(".step")
+    digest = _convert_to_step(source, target, engine, exe, config.analysis_timeout_seconds)
+    native.update(converter=engine, geometry_source="converted_step", step_path=str(target), step_sha256=digest)
+    return native["id"]
+
+
+def normalize_step(item: dict, bounds: list[float], config) -> dict:
+    """只重写任务内的副本，保持原始 STEP 及其附件标识不变。"""
+    exe = _executable(Path(getattr(config, "hoops_exchange_path", ""))) if hoops_enabled(config) else None
+    if not exe:
+        raise ConversionError("STEP 仅识别到曲面壳，未配置可用的 HOOPS Exchange，请重新导出闭合实体。")
+    source = Path(item["path"])
+    target = source.with_suffix(".normalized.step")
+    digest = _convert_to_step(source, target, "hoops_exchange", exe, config.analysis_timeout_seconds)
+    return dict(item, converter="hoops_exchange", geometry_source="normalized_step",
+                step_path=str(target), step_sha256=digest, original_bounds=bounds)
+
+
+def _convert_to_step(source: Path, target: Path, engine: str, exe: Path, timeout: int) -> str:
     # 转换目标必须由本次任务生成。
     if target.exists() or target.is_symlink():
         raise ConversionError("转换目标已存在，请重新创建解析任务")
-    use_opensw = not config.exchanger_path
-    if use_opensw:
+    if engine == "hoops_exchange":
+        command = [str(exe), str(source.resolve()), str(target.resolve())]
+    elif engine == "opensw":
         adapter = Path(__file__).resolve().with_name("opensw_adapter.py")
         command = [str(exe), "-I", str(adapter), source.name, target.name, str(upload_limit(source.name))]
     else:
@@ -143,7 +188,7 @@ def prepare_geometry(records: list[dict], config) -> str | None:
             command,
             cwd=source.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             env=tool_environment(),
-            stderr=subprocess.DEVNULL, check=True, timeout=config.analysis_timeout_seconds,
+            stderr=subprocess.DEVNULL, check=True, timeout=timeout,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         if target.is_symlink() or not target.is_file() or not 0 < target.stat().st_size <= 200 * 1024**2:
@@ -156,8 +201,7 @@ def prepare_geometry(records: list[dict], config) -> str | None:
     except subprocess.TimeoutExpired as error:
         raise ConversionError("本地 CAD 转换超时，请提供配套 STEP") from error
     except (OSError, subprocess.CalledProcessError) as error:
-        if use_opensw:
+        if engine == "opensw":
             raise ConversionError("本地 CAD 转换失败，文件版本或实体结构暂不支持，请提供配套 STEP") from error
         raise ConversionError("本地 CAD 转换失败，请核对文件版本、转换器授权或提供配套 STEP") from error
-    native.update(converter="opensw" if use_opensw else "exchanger", geometry_source="converted_step", step_path=str(target), step_sha256=digest)
-    return native["id"]
+    return digest

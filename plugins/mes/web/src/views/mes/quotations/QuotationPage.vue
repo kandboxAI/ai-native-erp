@@ -4,6 +4,7 @@ import { actionMessage } from "@/utils/message";
 import QuotationImports from "./QuotationImports.vue";
 import CncAdoptionPanel from "./CncAdoptionPanel.vue";
 import QuantityTiers from "./QuantityTiers.vue";
+import QuoteRules from "../quoting/components/QuoteRules.vue";
 import BatchManualCost from "./BatchManualCost.vue";
 import EngineeringFees from "./EngineeringFees.vue";
 import ManualCostDialog from "./ManualCostDialog.vue";
@@ -39,10 +40,11 @@ import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import { hasPerms } from "@/utils/auth";
 import { useUserStoreHook } from "@/store/modules/user";
 import { notifyTodosChanged } from "@/utils/todoRefresh";
-import { createCncProgressPoller, hasPendingCnc } from "./progress";
+import { createCncProgressPoller, hasPendingCnc, pendingRecognition } from "./progress";
 import {
   validateRequirements,
   validateEngineering,
+  requiresWeight,
   validateApproval,
   validateFinalApproval,
   lineEditable,
@@ -72,6 +74,11 @@ let active = true;
 const rows = ref<Quote[]>([]),
   draft = ref<Quote>();
 const reviewOriginal = ref<Quote>();
+// 仅比较工程可写字段，保留进工作台前在明细页录入的修改。
+let priceBaseline = new Map<string | undefined, string>();
+function rememberPrices(quote: Quote) {
+  priceBaseline = new Map(engineering(quote).lines.map(line => [line.id, JSON.stringify(line)]));
+}
 const priceAdjustmentReason = ref("");
 const applyRate = ref<number | null>(null);
 const reviewPriceChanged = computed(() => {
@@ -315,7 +322,8 @@ const legacyAdditionalItems = computed(() =>
 );
 const batchAdditionalItemLines = computed(() =>
   (batchAdditionalItem.value.scope === "filtered" ? filteredLines.value : draft.value?.lines || [])
-    .filter(line => line.status_code === "sales_adjustment"),
+    .filter(line => line.status_code === "sales_adjustment" &&
+      !(line.tooling_in_unit_price && batchAdditionalItem.value.itemCode === "tooling")),
 );
 const canApplyBatchAdditionalItem = computed(() => {
   const { itemCode, amount } = batchAdditionalItem.value;
@@ -368,6 +376,7 @@ function applyRateToLines() {
     refreshCustomerPrices(line, stage === "final_review");
   }
 }
+const ruleEditor = ref<InstanceType<typeof QuoteRules>>();
 const workstation = ref<InstanceType<typeof BatchManualCost>>();
 const manualLines = computed(() => {
   const ids = new Set(selected.value.map(line => line.id));
@@ -377,8 +386,9 @@ const workstationLines = computed(() =>
   selected.value.length ? manualLines.value : filteredLines.value.filter(canPriceLine),
 );
 function openManualLine(line: QuoteLine) {
+  if (!canPriceLine(line)) return;
   const lines = manualLines.value.includes(line) ? manualLines.value : filteredLines.value.filter(canPriceLine);
-  workstation.value?.open(lines, line.id);
+  workstation.value?.open(lines.includes(line) ? lines : [line], line.id);
 }
 const canCnc = computed(
   () =>
@@ -498,7 +508,12 @@ async function loadPage() {
       reviewOriginal.value = JSON.parse(JSON.stringify(result));
       const requested = String(route.query.mode || "view");
       mode.value = route.query.notice_open ? noticeMode(result, requested) : requested;
+      for (const line of result.lines) {
+        const days = line.lead_estimates?.find(e => Number(e.quantity) === Number(line.quantity))?.days;
+        if (canReviewLine(line) && line.lead_days == null && days && days <= 3650) line.lead_days = days;
+      }
       if (mode.value === "engineering" && hasPerms("mes:quotation:price")) {
+        rememberPrices(result);
         fillHistoricalPrices(result);
         fillHistoricalRoutes(result);
       }
@@ -542,13 +557,33 @@ const progress = createCncProgressPoller({
     document.visibilityState !== "hidden" &&
     route.path === "/mes/quotations" &&
     draft.value?.id &&
-    ["mes:quotation:list", "mes:quotation:price", "mes:quote:list"].every(
-      hasPerms,
-    )
+    ["mes:quotation:list", "mes:quotation:price"].every(hasPerms)
       ? { key: `${generation}:${draft.value.id}`, quote: draft.value }
       : undefined,
   paused: () => busy.value || importBusy.value || adoptionBusy.value,
-  fetch: (id) => request<CncProgress>(`/${id}/cnc-records`),
+  async fetch(id) {
+    const quote = draft.value!;
+    const calls: Promise<CncProgress>[] = [];
+    if (pendingRecognition(quote))
+      calls.push(request<CncProgress>(`/${id}/recognition`).then(result => {
+        // 换图或退回重提后，不把新原件的结果套在仍打开的旧表单上。
+        const tasks = new Map(result.lines.map(item => [item.id, item.recognition]));
+        return { lines: quote.lines.flatMap(line => {
+          if (!line.id || !line.recognition) return [];
+          const task = tasks.get(line.id);
+          const recognition = task?.id === line.recognition.id ? task : {
+            ...line.recognition, status_code: "cancelled", quick_data: null,
+            stage: "识别依据或任务已变化，请保存后刷新",
+          };
+          return [{ id: line.id, recognition }];
+        }) };
+      }));
+    if (hasPerms("mes:quote:list") && quote.lines.some(line =>
+      line.cnc_records?.some(r => ["queued", "running"].includes(r.status_code))))
+      calls.push(request<CncProgress>(`/${id}/cnc-records`));
+    const results = await Promise.all(calls);
+    return { lines: results.flatMap(r => r.lines) };
+  },
   notify: (message) => {
     progressMessage.value = message;
   },
@@ -669,19 +704,32 @@ async function save() {
     });
   ElMessage.success("保存成功");
 }
-async function savePrice(notify = true, changes: QuoteLine[] = [], rate?: number) {
+async function savePrice(notify = true, changes?: QuoteLine[], rate?: number) {
   const token = generation,
     old = draft.value!;
-  const updates = new Map(changes.map(line => [line.id, line]));
+  const updates = new Map(changes?.map(line => [line.id, line]));
   const lines = old.lines.map(line => updates.get(line.id) ?? line);
+  const payload = engineering({ ...old, lines });
+  if (changes) {
+    payload.lines = payload.lines.filter(line => updates.has(line.id) ||
+      priceBaseline.get(line.id) !== JSON.stringify(line));
+  }
   const result = normalize(
     await request<Quote>(`/${old.id}/engineering`, "put", {
-      ...engineering({ ...old, lines }),
+      ...payload,
+      ...(changes && { is_workstation_save: true }),
       ...(rate != null ? { manual_exchange_rate: rate } : {}),
     }),
   );
   if (!active || generation !== token || draft.value?.id !== old.id)
     throw Error("页面已变化，请返回询价后核对保存结果");
+  if (changes) {
+    const saved = new Map(result.lines.map(line => [line.id, line]));
+    result.lines = old.lines.map(line => saved.get(line.id) ?? line);
+  }
+  const recognition = new Map(old.lines.map(line => [line.id, line.recognition]));
+  for (const line of result.lines) line.recognition = recognition.get(line.id);
+  rememberPrices(result);
   draft.value = result;
   if (notify) ElMessage.success("保存成功");
 }
@@ -816,38 +864,35 @@ async function revise() {
   });
   await show(result, "sales");
 }
-async function analyze() {
-  await ElMessageBox.confirm(
-    "将本次选择货品的图纸和必要制造要求提交给已配置的解析、模型服务，继续吗？",
-    "批量 AI 报价",
-    { type: "warning" },
-  );
-  const ids = selected.value.map((line) => line.id!);
-  await savePrice(false);
-  const failures: string[] = [];
-  let success = 0;
-  // Persistent CNC jobs run in the existing backend worker, not a browser timer.
-  for (const id of ids) {
-    try {
-      await request(`/${draft.value!.id}/lines/${id}/cnc`, "post", {
-        version_no: draft.value!.version_no,
-        cloud_allowed: true,
-      });
-      success++;
-    } catch (cause) {
-      failures.push(
-        `${draft.value!.lines.find((line) => line.id === id)?.drawing_no}: ${(cause as Error).message}`,
-      );
-    }
-  }
-  draft.value = normalize(await request<Quote>(`/${draft.value!.id}`));
-  if (failures.length) {
-    actionMessage(
-      [`已创建 ${success} 项核价任务，${failures.length} 项失败。`, ...failures].join("\n"),
-      "warning",
+const recognizing = ref(false);
+async function analyze(lines = manualLines.value) {
+  const quote = draft.value;
+  if (!quote?.id || !canCnc.value || recognizing.value || !lines.length) return;
+  const token = generation;
+  recognizing.value = true;
+  try {
+    await ElMessageBox.confirm(
+      `对选中的 ${lines.length} 项进行快速识别。二维主图将发送至已配置的 OCR 和 AI 服务，三维模型在本地解析。已填写的报价不会被覆盖。继续吗？`,
+      "AI 快速识别", { type: "warning" },
     );
-  } else {
-    actionMessage(`已创建 ${success} 项核价任务`, "success");
+    if (!active || token !== generation || draft.value !== quote) return;
+    const result = await request<CncProgress>(`/${quote.id}/recognition`, "post", {
+      version_no: quote.version_no,
+      cloud_allowed: true,
+      line_ids: lines.map(line => line.id),
+    });
+    if (!active || token !== generation || draft.value?.id !== quote.id) return;
+    const tasks = new Map(result.lines.map(item => [item.id, item.recognition]));
+    for (const line of draft.value.lines)
+      if (line.id && tasks.has(line.id)) line.recognition = tasks.get(line.id);
+    progress.sync();
+    if (tasks.size) ElMessage.success(`已提交 ${tasks.size} 项识别，可继续人工报价`);
+    else ElMessage.warning("选中货品缺少主图纸或主模型，可直接人工报价");
+  } catch (cause) {
+    if (cause !== "cancel" && cause !== "close")
+      ElMessage.warning((cause as Error)?.message || "识别暂不可用，可继续人工报价");
+  } finally {
+    recognizing.value = false;
   }
 }
 async function prepareExport(zip = false) {
@@ -1226,15 +1271,21 @@ async function exportQuote() {
             >
           </QuotationImports>
           <div v-if="price" class="quotation-page-actions">
+            <template v-if="hasPerms('mes:quote:list') && hasPerms('mes:quote:rules')">
+              <el-button :disabled="busy" @click="ruleEditor?.show('manual')">核价字段配置</el-button>
+              <QuoteRules ref="ruleEditor" :org-id="draft.org_id" />
+            </template>
             <BatchManualCost v-if="draft.id" ref="workstation" :key="draft.id" :quote-id="draft.id" :currency="draft.currency"
-              :lines="workstationLines" :disabled="busy" :persist="saveWorkstation"
-              :saved-rate="draft.manual_exchange_rate" />
+              :org-id="draft.org_id" :version-no="draft.version_no"
+              :lines="workstationLines" :source-lines="draft.lines" :disabled="busy" :persist="saveWorkstation"
+              :saved-rate="draft.manual_exchange_rate" :recognizing="recognizing"
+              :can-retry="canCnc" :recognition-message="progressMessage" @retry="analyze" />
             <el-button
               v-if="canCnc"
               type="primary"
-              :disabled="!selected.length"
-              @click="run(analyze)"
-              >AI 报价（{{ selected.length }}）</el-button
+              :disabled="!manualLines.length || recognizing"
+              @click="analyze()"
+              >AI 快速识别（{{ manualLines.length }}）</el-button
             >
           </div>
           <el-button
@@ -1248,10 +1299,10 @@ async function exportQuote() {
           同一图号可点击「增加 / 编辑数量档」填写最多五档，模具费等在「附加项目」选择。已有重复行可勾选后合并。按同名图号配对，每项最多 20 份附件，AI 报价只使用主图纸和主模型。自动报价支持 PDF、图片、DXF、单实体 STEP / IGES 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。
         </p>
         <p v-if="price" class="quotation-muted">
-          请确认报价材料、工程原价和单件净重（必须大于 0 kg），并填写各数量档单价及附加项目的工程金额。已完成的货品可先提交初审，其余货品可继续报价。
+          有三维模型的货品须填写单件净重，无模型可暂留空。已完成报价的货品可先提交初审。
         </p>
         <p v-if="review" class="quotation-muted">
-          初审可调整价格系数和交期。系数同时适用于各数量档和工程核价的附加项目。改价须填写说明，初审通过后由业务发起人补充报价。
+          最终交期默认采用主数量档的预计天数，可手动调整。缺少费率或汇率时请人工确认。系数同时适用于各数量档和工程核价的附加项目。改价须填写说明，初审通过后由业务发起人补充报价。
         </p>
         <p v-if="finalReview" class="quotation-muted">
           复审可填写价格系数。留空则沿用初审系数；填写后按工程原价重新计算对客单价，不必退回初审。
@@ -1375,7 +1426,8 @@ async function exportQuote() {
                 <span>{{ item.item_name_snapshot || feeName(item.item_code) }}</span>
                 <el-button v-if="business || (salesAdjustment && row.status_code === 'sales_adjustment' && !item.is_requested)" link type="danger"
                   :disabled="busy" @click="row.additional_items.splice(index, 1)">移除</el-button>
-                <el-input-number v-if="canPriceLine(row as QuoteLine) && item.is_requested"
+                <span v-if="!business && row.tooling_in_unit_price && item.item_code === 'tooling'">已分摊至单价</span>
+                <el-input-number v-else-if="canPriceLine(row as QuoteLine) && item.is_requested"
                   v-model="item.engineering_amount" :precision="2" :min="0" :max="100000000" :disabled="busy" placeholder="工程金额" />
                 <template v-else-if="salesAdjustment && row.status_code === 'sales_adjustment'">
                   <el-checkbox v-if="item.is_requested" v-model="item.is_fixed_price"
@@ -1389,7 +1441,7 @@ async function exportQuote() {
                 <el-button type="primary" link :disabled="busy">+ 添加附加项目</el-button>
                 <template #dropdown><el-dropdown-menu>
                   <el-dropdown-item v-for="opt in additionalItemOptions" :key="opt.item_code" :command="opt.item_code"
-                    :disabled="row.additional_items?.some((i: {item_code:string}) => i.item_code === opt.item_code)">
+                    :disabled="(row.tooling_in_unit_price && opt.item_code === 'tooling') || row.additional_items?.some((i: {item_code:string}) => i.item_code === opt.item_code)">
                     {{ opt.item_name }}
                   </el-dropdown-item>
                 </el-dropdown-menu></template>
@@ -1509,7 +1561,7 @@ async function exportQuote() {
           >
           <el-table-column
             v-if="draft.status_code !== 'draft'"
-            :label="price ? '* 单件净重（kg）' : '单件净重（kg）'"
+            label="单件净重（kg）"
             min-width="160"
             ><template #default="{ row }"
               ><el-input-number
@@ -1517,7 +1569,7 @@ async function exportQuote() {
                 :disabled="!canPriceLine(row as QuoteLine)"
                 :min="0"
                 :max="1000000"
-                :placeholder="canPriceLine(row as QuoteLine) ? '必填' : '—'"
+                :placeholder="canPriceLine(row as QuoteLine) ? (requiresWeight(row as QuoteLine) ? '必填' : '无模型可留空') : '—'"
                 :precision="6"
                 controls-position="right" /></template
           ></el-table-column>
@@ -1575,6 +1627,15 @@ async function exportQuote() {
           >
           <el-table-column
             v-if="!business"
+            label="预计交期（自然日）" min-width="185">
+            <template #default="{ row }">
+              <div v-for="e in row.lead_estimates" :key="e.quantity">
+                {{ Number(e.quantity) }} {{ row.unit_name }} · {{ e.days == null ? '待补：' + e.missing.join('、') : e.days + ' 天' }}
+              </div>
+              <span v-if="!row.lead_estimates?.length">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="!business"
             label="最终交期（自然日）"
             min-width="150"
             ><template #default="{ row }"
@@ -1728,6 +1789,7 @@ async function exportQuote() {
         @busy="(value) => (adoptionBusy = value)"
         @update="(value) => (draft = value)"
         @open="(partId) => run(() => openCnc(partId))"
+        @manual="openManualLine"
       />
       <section v-if="review || finalReview" class="quotation-panel">
         <el-form label-position="top">

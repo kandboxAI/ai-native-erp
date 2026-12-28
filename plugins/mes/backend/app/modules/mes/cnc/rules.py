@@ -5,8 +5,9 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from ..manual_fields import FieldList, default_fields, validate_fields
 from .material_matching import match_material
 from .process_catalog import ProcessType
 from .schemas import NonNegative, Operation, PartEdit, Positive, Specs
@@ -84,7 +85,27 @@ class ExternalRule(ProductionRule):
         return list(dict.fromkeys(value.strip() for value in values))
 
 
+ManualColumns = Annotated[FieldList, AfterValidator(validate_fields)]
+
+
+LeadDays = Annotated[int, Field(strict=True, ge=0, le=3650)]
+
+
+class FixedLeadDays(RuleModel):
+    purchase: LeadDays = 3
+    surface: LeadDays = 3
+    heat: LeadDays = 3
+
+
+class ManualFieldsEdit(RuleModel):
+    fixed_lead_days: FixedLeadDays = Field(default_factory=FixedLeadDays)
+    version_no: int = Field(ge=1)
+    manual_fields: ManualColumns
+
+
 class RuleConfig(RuleModel):
+    fixed_lead_days: FixedLeadDays = Field(default_factory=FixedLeadDays)
+    manual_fields: ManualColumns = Field(default_factory=default_fields)
     is_auto_apply: bool = True
     stock_allowance: NonNegative | None = None  # 兼容历史配置；当前固定毛坯规则不再使用此值。
     materials: list[MaterialRule] = Field(default_factory=list, max_length=1000)
@@ -98,7 +119,7 @@ class RuleConfig(RuleModel):
             for rules in (self.materials, self.processes, self.external_processes)
             for rule in rules
         ]
-        if len(set(ids)) != len(ids):
+        if len(set(ids)) != len(ids) or any(key.startswith("sheet.") for key in ids):
             raise ValueError("规则标识不能重复")
         bindings = [rule.process_id for group in (self.processes, self.external_processes)
                     for rule in group if rule.is_active and rule.process_id]

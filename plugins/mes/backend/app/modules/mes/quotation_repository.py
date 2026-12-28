@@ -1,4 +1,4 @@
-from sqlalchemy import select, func, or_, and_, delete, case, tuple_
+from sqlalchemy import select, func, or_, and_, delete, case, tuple_, update
 from sqlalchemy.orm import aliased
 from uuid import UUID
 from app.auth.scope_filters import scoped_conditions
@@ -11,6 +11,7 @@ from .archive_models import MesCustomer
 from .archive_repository import customer_document_conditions, customer_scope_conditions
 from .quotation_models import MesQuotationPriceTier as Tier
 from .quotation_models import MesQuotationAdditionalItem as AdditionalItem
+from .quotation_models import MesQuotationRecognition as Recognition
 from .cnc.models import CncQuote
 
 
@@ -126,6 +127,20 @@ class QuotationRepository:
             elif clear_prices:
                 row.unit_price, row.engineering_unit_price, row.calculation_note = None, None, ""
             row.updated_at, row.updated_by = utc_now(), user.user_id
+
+    async def manual_history(self, session, quote, line_id, user):
+        # 历史参数独立按需查询，允许数量档变化，但要求客户、图纸、材料与处理要求一致。
+        target = aliased(Line)
+        statement = (select(Quote, Line)
+            .join(Line, Line.quotation_id == Quote.id)
+            .join(target, and_(target.id == line_id, target.quotation_id == quote.id,
+                               target.deleted_at.is_(None), same_route_requirements(Line, target)))
+            .where(*quotation_read_conditions(user), *scoped_conditions(Quote, user, "mes:quotation:price"),
+                   Quote.id != quote.id, Quote.org_id == quote.org_id, Quote.customer_id == quote.customer_id,
+                   Quote.currency == quote.currency, Quote.status_code == "quoted",
+                   Line.deleted_at.is_(None), Line.org_id == Quote.org_id, Line.manual_cost.is_not(None))
+            .order_by(Quote.updated_at.desc(), Quote.id.desc(), Line.sequence_no).limit(1))
+        return (await session.execute(statement)).first()
 
     async def historical_prices(self, session, user, drawing_no, customer_id, page, size):
         statement = select(Quote, Line).join(Line, Line.quotation_id == Quote.id).where(
@@ -339,8 +354,9 @@ class QuotationRepository:
         ).order_by(AdditionalItem.id)
         return (await session.execute(statement)).scalars().all()
 
-    async def replace_additional_items(self, session, quote, items, names, user, eligible):
-        current = {(row.line_id, row.item_code): row for row in await self.additional_items(session, quote) if row.line_id in eligible}
+    async def replace_additional_items(self, session, quote, items, names, user, eligible, allocated):
+        current = {(row.line_id, row.item_code): row for row in await self.additional_items(session, quote)
+                   if row.line_id in eligible and (row.line_id, row.item_code) not in allocated}
         now = utc_now()
         for item in items:
             row = current.pop((item.line_id, item.item_code), None)
@@ -362,6 +378,51 @@ class QuotationRepository:
         if not line:
             raise AppException("询价货品不存在或无权查看", 404)
         return await self.files(session, line.id)
+
+    async def model_candidates(self, session, line_ids):
+        if not line_ids:
+            return []
+        statement = (select(File).join(Line, Line.id == File.line_id)
+            .where(Line.id.in_(line_ids), Line.deleted_at.is_(None), File.org_id == Line.org_id,
+                   File.deleted_at.is_(None), File.kind == "model"))
+        return (await session.execute(statement)).scalars().all()
+
+    async def recognition_sources(self, session, quote, lines):
+        """调用方已按操作权限取得询价及货品，按组织再次约束附件和任务。"""
+        ids = [line.id for line in lines if line.org_id == quote.org_id and line.quotation_id == quote.id]
+        if not ids:
+            return {}, {}
+        bindings, latest = {}, {}
+        for row in (await session.execute(select(File).where(
+            File.org_id == quote.org_id, File.line_id.in_(ids), File.deleted_at.is_(None),
+            or_(File.role_key.is_(None), File.role_key != "extra")).order_by(File.id))).scalars():
+            bindings.setdefault(row.line_id, []).append(row)
+        for task in (await session.execute(select(Recognition).where(
+            Recognition.org_id == quote.org_id, Recognition.line_id.in_(ids), Recognition.deleted_at.is_(None)
+        ).order_by(Recognition.created_at.desc(), Recognition.id.desc()))).scalars():
+            latest.setdefault(task.line_id, task)
+        return bindings, latest
+
+    async def recognition_line(self, session, job):
+        return (await session.execute(select(Line).where(Line.id == job.line_id,
+            Line.org_id == job.org_id, Line.deleted_at.is_(None)))).scalar_one_or_none()
+
+    async def recognition_job(self, session, identifier, *, lock=False):
+        statement = select(Recognition).where(Recognition.id == identifier, Recognition.deleted_at.is_(None))
+        if lock:
+            statement = statement.with_for_update()
+        return (await session.execute(statement)).scalar_one_or_none()
+
+    async def claim_recognition(self, session):
+        # 只在当前租户领取。升级前跳过，租约中断不得自动再次产生云服务费用。
+        if not (await session.execute(select(func.to_regclass(Recognition.__tablename__)))).scalar_one():
+            return None
+        await session.execute(update(Recognition).where(Recognition.deleted_at.is_(None),
+            Recognition.status_code == "running", Recognition.lease_expires_at < utc_now()
+        ).values(status_code="failed", stage="识别超时，可重试", updated_at=utc_now()))
+        return (await session.execute(select(Recognition).where(Recognition.status_code == "queued",
+            Recognition.deleted_at.is_(None)).order_by(Recognition.created_at, Recognition.id)
+            .with_for_update(skip_locked=True).limit(1))).scalar_one_or_none()
 
     async def files(self, session, line_id):
         return (await session.execute(select(File).where(File.line_id == line_id, File.deleted_at.is_(None)).order_by(File.role_key == "extra", File.id))).scalars().all()
