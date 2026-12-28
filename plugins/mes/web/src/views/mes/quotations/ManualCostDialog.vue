@@ -1,318 +1,117 @@
 <script setup lang="ts">
+import { computed, nextTick, ref, watch } from "vue";
+import type { QuoteLine } from "./api";
+import { savedCostRow, type CostDraft } from "./costSheet";
+import CostDrawingWindow from "./CostDrawingWindow.vue";
 import ProcessCostGrid from "./ProcessCostGrid.vue";
-import CostDrawingPreview from "./CostDrawingPreview.vue";
-import { computed, ref, watch } from "vue";
-import { request, type ManualCost, type QuoteLine } from "./api";
 
-import ManualMaterial from "./ManualMaterial.vue";
-import {
-  costInputs,
-  commonCosts,
-  materialLines,
-  hasLegacyPricing,
-  hasTimedSnapshot,
-  processRows,
-  costForm,
-  manualChanges,
-  type MaterialOption,
-} from "./manualCost";
-import { ElMessage } from "element-plus";
-const library = ref<MaterialOption[]>([]);
-const loadingLibrary = ref(false);
 const props = defineProps<{
   quoteId: string;
-  line: QuoteLine;
   currency: string;
-  editable: boolean;
+  lines: QuoteLine[];
   disabled: boolean;
 }>();
-const emit = defineEmits<{ apply: [changes: Partial<QuoteLine>] }>();
 const visible = ref(false);
-const material = ref("");
-const weight = ref<number | null>(null);
-const form = ref<Partial<ManualCost>>({});
-const common = computed(() => commonCosts(form.value, materialLines(props.line.manual_cost, processRows(props.line))));
-const result = ref<{
-  blank_kg: string;
-  material: string;
-  processing: string;
-  unit_price: string;
-}>();
-const error = ref("");
-const retry = ref(0);
-
-function open() {
-  const line = props.line;
-  material.value = line.quoted_material || line.customer_material;
-  weight.value = line.weight_kg;
-  form.value = costForm(line);
+const continuous = ref(false);
+const search = ref("");
+const selectedId = ref("");
+const hidden = ref<string[]>([]);
+const widths = ref<Record<string, number>>({});
+const sheet = ref<InstanceType<typeof ProcessCostGrid>>();
+const drawing = ref<InstanceType<typeof CostDrawingWindow>>();
+// 仅读取当前询价有权查看的已存记录，避免触发可编辑工作台的自动保存和建议回填。
+const rows = computed(() => visible.value ? props.lines.filter(line => line.manual_cost).map(savedCostRow) : []);
+const filtered = computed(() => {
+  const key = search.value.trim().toLowerCase();
+  return rows.value.filter(row => row.line.drawing_no.toLowerCase().includes(key));
+});
+const index = computed(() => Math.max(0, filtered.value.findIndex(row => row.line.id === selectedId.value)));
+const current = computed(() => filtered.value[index.value]);
+const fields = computed(() => rows.value.find(row => row.fields)?.fields);
+const fees = computed(() => current.value?.line.additional_items?.filter(item =>
+  item.is_requested && !(item.item_code === "tooling" && current.value?.line.tooling_in_unit_price)
+));
+function open(id?: string) {
+  if (props.disabled) return;
+  search.value = "";
+  selectedId.value = id ?? props.lines[0]?.id ?? "";
   visible.value = true;
-  library.value = [];
-  const current = library.value;
-  if (!props.editable) return;
-  loadingLibrary.value = true;
-  request<MaterialOption[]>("/" + props.quoteId + "/manual-materials")
-    .then((items) => {
-      if (library.value === current) library.value = items;
-    })
-    .catch((e) => ElMessage.warning(e.message))
-    .finally(() => (loadingLibrary.value = false));
 }
-const inputs = computed(() => costInputs(form.value));
-
-watch(
-  [visible, inputs, retry],
-  ([show, data], _, onCleanup) => {
-    result.value = undefined;
-    error.value = "";
-    if (!show || !data) return;
-    let current = true;
-    const timer = setTimeout(async () => {
-      try {
-        const value = await request<NonNullable<typeof result.value>>(
-          "/manual-cost/preview",
-          "post",
-          data,
-        );
-        if (current) result.value = value;
-      } catch (e) {
-        if (current)
-          error.value = e instanceof Error ? e.message : "核价失败，请重试";
-      }
-    }, 250);
-    onCleanup(() => {
-      current = false;
-      clearTimeout(timer);
-    });
-  },
-  { flush: "sync" },
-);
-
-function apply() {
-  if (
-    !props.editable ||
-    props.disabled ||
-    !result.value ||
-    !inputs.value ||
-    !material.value.trim()
-  )
-    return;
-  const amount = Number(result.value.unit_price);
-  emit("apply", {
-    ...manualChanges(props.line, inputs.value, material.value, amount),
-    weight_kg: weight.value ?? null,
-  });
-  visible.value = false;
+function select(row?: CostDraft) {
+  if (row) selectedId.value = row.line.id;
 }
+function preview(row: CostDraft) {
+  select(row);
+  drawing.value?.open(!continuous.value);
+}
+function reveal() {
+  nextTick(() => sheet.value?.revealCurrent());
+}
+watch([continuous, search], reveal);
+watch(visible, value => { if (!value) drawing.value?.close(); });
+defineExpose({ open });
 </script>
 
 <template>
-  <el-button link type="primary" :disabled="disabled" @click="open">
-    {{
-      line.manual_cost
-        ? editable
-          ? "编辑人工核价"
-          : "查看人工核价"
-        : "人工核价"
-    }}
-  </el-button>
-  <el-dialog
-    v-model="visible"
-    append-to-body
-    destroy-on-close
-    width="min(1400px, 94vw)"
-    :close-on-click-modal="false"
-    :title="'人工核价 · ' + line.drawing_no"
-  >
-    <template v-if="line.manual_cost && 'mode' in line.manual_cost">
-      <p>报价采用材料　{{ line.quoted_material }}　·　单件净重 {{ line.weight_kg ?? "—" }} kg</p>
-      <p v-if="form.surface_area_mm2">单件计费面积 {{ form.surface_area_mm2 }} mm²
-        <template v-if="form.surface_rate_per_m2 != null"> · {{ form.surface_rate_per_m2 }} {{ currency }}/m² · 自动表面处理费 {{ common.surface?.toFixed(2) }} {{ currency }}/件，各档手填优先</template>
-      </p>
-      <p v-if="hasTimedSnapshot(line)">历史单价含原工时费，原记录为 {{ form.minutes }} 分钟/件，{{ form.hourly_rate }} {{ currency }}/小时。</p>
-      <ProcessCostGrid :fields="line.manual_cost.fields_snapshot" :use-stored-prices="hasLegacyPricing(line)" :line="line" :form="form" :common="common" :tooling="Number(line.manual_cost.tooling_amount || 0)" :rows="processRows(line)" :currency="currency" :unit="line.unit_name" readonly />
-    </template>
-    <div v-else class="manual-workspace">
-      <CostDrawingPreview :line="line" :quote-id="quoteId" />
-      <div>
-        <el-form
-          label-position="top"
-          :disabled="!editable || disabled"
-          class="cost-grid"
-        >
-          <el-form-item label="报价采用材料" required
-            ><ManualMaterial
-              v-model="material"
-              :loading="loadingLibrary"
-              :library="library"
-              :form="form"
-              :currency="currency"
-              :quote-id="quoteId"
-              :disabled="!editable || disabled"
-          /></el-form-item>
-          <el-form-item label="毛坯类型">
-            <el-radio-group v-model="form.shape"
-              ><el-radio-button value="block">方料</el-radio-button
-              ><el-radio-button value="round"
-                >圆棒</el-radio-button
-              ></el-radio-group
-            >
-          </el-form-item>
-          <el-form-item label="毛坯长度 (mm)" required
-            ><el-input-number
-              v-model="form.length_mm"
-              :precision="3"
-              :min="0"
-              :max="1000000"
-              :controls="false"
-          /></el-form-item>
-          <template v-if="form.shape === 'block'">
-            <el-form-item label="毛坯宽度 (mm)" required
-              ><el-input-number
-                v-model="form.width_mm"
-                :precision="3"
-                :min="0"
-                :max="1000000"
-                :controls="false"
-            /></el-form-item>
-            <el-form-item label="毛坯高度 (mm)" required
-              ><el-input-number
-                v-model="form.height_mm"
-                :precision="3"
-                :min="0"
-                :max="1000000"
-                :controls="false"
-            /></el-form-item>
-          </template>
-          <el-form-item v-else label="毛坯直径 (mm)" required
-            ><el-input-number
-              v-model="form.diameter_mm"
-              :precision="3"
-              :min="0"
-              :max="1000000"
-              :controls="false"
-          /></el-form-item>
-          <el-form-item label="材料密度 (g/cm³)" required
-            ><el-input-number
-              v-model="form.density"
-              :precision="6"
-              :min="0"
-              :max="100"
-              :controls="false"
-              placeholder="例如铝合金 2.7"
-          /></el-form-item>
-          <el-form-item :label="'材料单价 (' + currency + '/kg)'" required
-            ><el-input-number
-              v-model="form.price_per_kg"
-              :precision="2"
-              :min="0"
-              :max="100000000"
-              :controls="false"
-          /></el-form-item>
-          <el-form-item label="单件净重 (kg)"
-            ><el-input-number
-              v-model="weight"
-              :precision="6"
-              :min="0"
-              :max="1000000"
-              :controls="false"
-              placeholder="提交前必填，按成品填写"
-          /></el-form-item>
-          <p v-if="hasTimedSnapshot(line)">历史记录为 {{ form.minutes }} 分钟/件，{{ form.hourly_rate }} {{ currency }}/小时。</p>
-        </el-form>
-        <div class="cost-summary" aria-live="polite">
-          <template v-if="result">
-            <div>单件毛坯重 {{ result.blank_kg }} kg</div>
-            材料费 {{ result.material }} + 加工费 {{ result.processing }} =
-            <strong
-              >工程原价 {{ result.unit_price }}
-              {{ currency }}/件（未税）</strong
-            >
-          </template>
-          <template v-else-if="error"
-            >{{ error }}
-            <el-button link type="primary" @click="retry++"
-              >重试</el-button
-            ></template
-          >
-          <template v-else>{{
-            inputs
-              ? "正在计算…"
-              : "历史核价参数不完整。"
-          }}</template>
-        </div>
-        <p v-if="editable">
-          应用后请保存报价进度或提交初审。仅补齐空白数量档，已有档位单价请单独核对。工序在生产工单中配置。
-        </p>
-        <el-alert
-          v-if="line.adopted_cnc_quote_id || line.historical_route_line_id"
-          type="warning"
-          :closable="false"
-          title="应用人工核价将取消当前采用的工艺路线。"
-        />
+  <el-button :disabled="disabled" type="primary" plain @click="open()">查看人工核价（{{ lines.length }}）</el-button>
+  <el-dialog v-model="visible" fullscreen append-to-body destroy-on-close class="saved-cost-desk"
+    aria-label="人工核价工作台（只读）" @opened="reveal">
+    <template #header>
+      <div class="tools">
+        <strong>人工核价工作台</strong>
+        <el-tag type="info">只读</el-tag>
+        <el-radio-group v-model="continuous" size="small" aria-label="查看模式">
+          <el-radio-button :value="false">单项报价</el-radio-button>
+          <el-radio-button :value="true">Excel 连续报价</el-radio-button>
+        </el-radio-group>
+        <el-input v-model="search" clearable placeholder="搜索图号" style="width: 220px" />
+        <span>共 {{ filtered.length }} 项</span>
       </div>
-    </div>
+    </template>
+    <template v-if="current">
+      <div class="tools">
+        <el-select v-if="!continuous" :model-value="current.line.id" aria-label="选择货品"
+          style="width: min(400px, 85vw)" @change="selectedId = $event">
+          <el-option v-for="{ line } in filtered" :key="line.id" :value="line.id"
+            :label="[line.drawing_no, line.drawing_revision, line.description].filter(Boolean).join(' · ')" />
+        </el-select>
+        <el-button link type="primary" @click="preview(current)">{{ current.line.drawing_no }} · 预览图纸 ↗</el-button>
+        <span>点击单件价格查看明细，金额以保存的工程原价为准。</span>
+      </div>
+      <div class="summary">
+        <strong>{{ current.line.description }}</strong>
+        <span v-if="current.line.customer_material">客户材料　{{ current.line.customer_material }}</span>
+        <span v-if="current.line.surface_treatment">表面处理　{{ current.line.surface_treatment }}</span>
+        <span v-if="current.line.heat_treatment">热处理　{{ current.line.heat_treatment }}</span>
+        <span v-if="current.line.note">客户备注　{{ current.line.note }}</span>
+        <span v-if="current.form.length_mm">{{ current.form.shape === 'round' ? '圆棒（宽列为直径）' : '方料' }}</span>
+        <span v-if="current.form.surface_area_mm2">计费面积 {{ current.form.surface_area_mm2 }} mm² · {{ current.form.surface_rate_per_m2 ?? '—' }} {{ currency }}/m²</span>
+        <span v-if="current.form.minutes != null">历史工时 {{ current.form.minutes }} 分钟/件 · {{ current.form.hourly_rate }} {{ currency }}/小时</span>
+        <span v-for="item in fees" :key="item.item_code">{{ item.item_name_snapshot || (item.item_code === 'tooling' ? '模具费' : item.item_code) }}（另计） {{ item.engineering_amount?.toFixed(2) ?? '—' }} {{ currency }}</span>
+      </div>
+      <ProcessCostGrid ref="sheet" readonly :line="current.line" :rows="current.breakdown"
+        :drafts="continuous ? filtered : [current]" :fields="fields" :form="current.form"
+        :currency="currency" :unit="current.line.unit_name" :tooling="current.tooling"
+        v-model:hidden="hidden" v-model:widths="widths" @activate="select" @preview="preview" />
+      <div v-if="current.line.engineering_note" class="summary">工程内部说明　{{ current.line.engineering_note }}</div>
+    </template>
+    <el-empty v-else description="没有匹配的货品" />
+    <CostDrawingWindow ref="drawing" :quote-id="quoteId" :line="current?.line" />
     <template #footer>
       <div class="erp-form-actions">
-        <el-button
-          v-if="editable && line.manual_cost && !line.tooling_in_unit_price"
-          link
-          :disabled="disabled"
-          @click="
-            emit('apply', { manual_cost: null });
-            visible = false;
-          "
-          >保留价格，改为直接填价</el-button
-        >
-        <el-button @click="visible = false">{{
-          editable ? "取消" : "关闭"
-        }}</el-button>
-        <el-button
-          v-if="editable"
-          type="primary"
-          :disabled="disabled || !result || !material.trim()"
-          @click="apply"
-          >应用核价</el-button
-        >
+        <span v-if="current">{{ index + 1 }} / {{ filtered.length }}</span>
+        <el-button :disabled="!index" @click="select(filtered[index - 1]); reveal()">上一项</el-button>
+        <el-button :disabled="index + 1 >= filtered.length" @click="select(filtered[index + 1]); reveal()">下一项</el-button>
+        <el-button type="primary" @click="visible = false">关闭</el-button>
       </div>
     </template>
   </el-dialog>
 </template>
 
 <style scoped>
-.manual-workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
-}
-.manual-workspace > div {
-  min-width: 0;
-}
-@media (max-width: 900px) {
-  .manual-workspace {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.cost-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
-  column-gap: 20px;
-}
-.cost-grid .el-input-number {
-  width: 100%;
-}
-.cost-summary {
-  padding: 12px;
-  background: var(--el-fill-color-light);
-  line-height: 1.8;
-}
-.cost-summary strong {
-  color: var(--el-color-primary);
-}
-p {
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-  margin-top: 10px;
-}
+:global(.saved-cost-desk.el-dialog) { display: flex; flex-direction: column; }
+:global(.saved-cost-desk > .el-dialog__body) { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: auto; }
+.tools, .summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; }
+.summary { margin-top: 10px; padding: 10px 14px; background: var(--el-fill-color-light); overflow-wrap: anywhere; max-height: 16vh; overflow: auto; flex-shrink: 0; }
+.tools span, .summary { font-size: 13px; color: var(--el-text-color-regular); }
 </style>

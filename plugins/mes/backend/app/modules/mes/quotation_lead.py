@@ -1,4 +1,4 @@
-"""人工核价交期估算。只给出建议，不写入最终交期或改变报价。"""
+"""按数量档估算自然日交期。主档供工程报价保存，初审可调整。"""
 from decimal import Decimal
 from fractions import Fraction
 from math import ceil
@@ -33,13 +33,17 @@ def treatment(value):
 def estimate_lead(line, currency, exchange_rate, rates, periods: FixedLeadDays | None = None):
     periods = periods or FixedLeadDays()
     cost = line.manual_cost or {}
-    if cost.get("mode") not in {"process", "casting"}:
-        return []
+    rows = cost.get("rows") or []
+    if not rows:
+        if line.unit_price is None or not (line.quoted_material or "").strip():
+            return []
+        # 直接填价和早期工时核价只有主档可供推算，不能把总价当成加工费。
+        rows = [dict(quantity=str(line.quantity), costs={})]
     fields = {f["id"]: f for f in cost.get("fields_snapshot") or [f.model_dump() for f in default_fields()]}
     params = cost.get("parameters") or {}
     fx = Fraction(1) if currency == "CNY" else Fraction(str(exchange_rate or 0))
     estimates = []
-    for row in cost["rows"]:
+    for row in rows:
         qty = Fraction(row["quantity"])
         costs = row["costs"]
         fixed = {}
@@ -51,6 +55,11 @@ def estimate_lead(line, currency, exchange_rate, rates, periods: FixedLeadDays |
         if treatment(line.heat_treatment) or Decimal(costs.get("heat") or 0) > 0:
             fixed["热处理"] = periods.heat
         hours, missing = Fraction(0), []
+        if not cost.get("rows"):
+            if cost.get("minutes") is not None:
+                hours = Fraction(str(cost["minutes"])) * qty / 60
+            else:
+                missing.append("加工工时")
         for key, amount in costs.items():
             field = fields.get(key, {})
             if key in EXCLUDED or field.get("pricing") == "reference" or not Decimal(amount):
@@ -64,7 +73,9 @@ def estimate_lead(line, currency, exchange_rate, rates, periods: FixedLeadDays |
                 hours += Fraction(amount) * units * fx / Fraction(rates[key])
         days = ceil(hours / 10)
         fixed_days = sum(fixed.values())
+        # 缺少费率时保留已知工时和固定天数，交期为待核对的暂估值。
         estimates.append(dict(quantity=str(row["quantity"]), fixed=list(fixed), fixed_days=fixed_days,
+                              suggested_days=max(1, days + fixed_days),
                               hours=None if missing else round(float(hours), 2),
                               machining_days=None if missing else days, missing=missing,
                               days=None if missing else days + fixed_days))

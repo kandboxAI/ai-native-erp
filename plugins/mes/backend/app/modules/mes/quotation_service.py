@@ -296,7 +296,7 @@ class QuotationService:
     async def fee_options(self, session):
         return (await dictionaries.options_in_session(session, [QUOTATION_ADDITIONAL_ITEM_DICT]))[QUOTATION_ADDITIONAL_ITEM_DICT]
 
-    async def ready_editable_lines(self, session, lines, user):
+    async def ready_editable_lines(self, session, lines, user, *, strict=True):
         lines = list(lines)
         # 图片、DXF 等历史附件也可能标记为 model，仅对未填净重的行核实实际用途。
         candidates = [line.id for line in lines if editable_line(line) and line.weight_kg is None]
@@ -321,7 +321,7 @@ class QuotationService:
                 ready.append(line)
             else:
                 incomplete.append(line)
-        if ready:
+        if ready or not strict:
             return ready
         if missing:
             raise AppException(f"{missing[0]}：请填写附加项目工程报价", 422)
@@ -378,8 +378,32 @@ class QuotationService:
                 created_by=user.user_id))
         return changed
 
+    async def lead_settings(self, session, quote, user, permission):
+        try:
+            _, config = await cnc_repo.rules(session, user, permission, org_id=quote.org_id, initialize=False)
+            return lead_rates(config), config.fixed_lead_days
+        except (AppException, ValidationError):
+            return {}, None
+
+    async def generate_leads(self, session, quote, lines, user, *, ready=False):
+        candidates = [line for line in lines if editable_line(line)]
+        if not candidates:
+            return
+        if not ready:
+            for line in candidates:
+                line.lead_days = None
+            candidates = await self.ready_editable_lines(session, candidates, user, strict=False)
+        if not candidates:
+            return
+        rates, periods = await self.lead_settings(session, quote, user, "mes:quotation:price")
+        for line in candidates:
+            estimates = estimate_lead(line, quote.currency, quote.manual_exchange_rate, rates, periods)
+            days = next((e["suggested_days"] for e in estimates if Decimal(e["quantity"]) == line.quantity), None)
+            line.lead_days = days if days and days <= 3650 else None
+
     async def submit_ready_lines(self, session, quote, lines, user):
         ready = await self.ready_editable_lines(session, lines, user)
+        await self.generate_leads(session, quote, ready, user, ready=True)
         for line in ready:
             await self.snapshot_engineering_prices(session, line, user)
             line.status_code = "review"
@@ -645,16 +669,9 @@ class QuotationService:
         by_id = {str(line.id): line for line in await repo.lines(session, quote)}
         rates = {}
         periods = None
-        if (can_price or result["can_approve"]) and any(line.manual_cost for line in by_id.values()):
-            try:
-                _, config = await cnc_repo.rules(
-                    session, user, "mes:quotation:price" if can_price else "mes:quotation:approve",
-                    org_id=quote.org_id, initialize=False)
-                rates = lead_rates(config)
-                periods = config.fixed_lead_days
-            except (AppException, ValidationError):
-                # 费率不可见时只提示缺项，不能阻断查看询价和人工审核。
-                rates = {}
+        if (can_price or result["can_approve"]) and any(line.unit_price is not None for line in by_id.values()):
+            rates, periods = await self.lead_settings(
+                session, quote, user, "mes:quotation:price" if can_price else "mes:quotation:approve")
         for line in by_id.values():
             if saved_ids is not None and line.id not in saved_ids:
                 continue
@@ -674,7 +691,7 @@ class QuotationService:
                 reference = references[line.id]
                 value["historical_reference"] = {key: (str(item) if key in {"quotation_line_id", "unit_price", "quantity", "weight_kg"} and item is not None else item)
                     for key, item in reference.items() if key not in {"line_id", "rank"}}
-            if line.manual_cost and (can_price or (result["can_approve"] and line.status_code == "review")):
+            if line.unit_price is not None and (can_price or (result["can_approve"] and line.status_code == "review")):
                 value["lead_estimates"] = estimate_lead(line, quote.currency, quote.manual_exchange_rate, rates, periods)
             if not can_price:
                 value.pop("engineering_note", None)
@@ -838,6 +855,7 @@ class QuotationService:
                 )
                 reset_prices = pricing_context_changed or tiers_changed or previous_source != source_hash(line, value.files)
                 if reset_prices:
+                    line.lead_days = None
                     line.manual_cost = None
                     line.unit_price = None
                     line.engineering_unit_price = None
@@ -894,6 +912,7 @@ class QuotationService:
             version(quote, body.version_no)
             current_lines = await repo.lines(session, quote)
             check_engineering_open(quote, current_lines)
+            rate_changed = body.manual_exchange_rate is not None and body.manual_exchange_rate != quote.manual_exchange_rate
             if body.manual_exchange_rate is not None:
                 if quote.currency == "CNY":
                     raise AppException("人民币询价无需设置汇率", 422)
@@ -1005,8 +1024,14 @@ class QuotationService:
                 line.updated_at, line.updated_by = utc_now(), user.user_id
             quote.status_code, quote.engineer_user_id = ("sales_adjustment" if quote.status_code == "sales_adjustment" else "pricing"), user.user_id
             if submit:
+                for line in current_lines:
+                    if editable_line(line):
+                        line.lead_days = None
                 await self.submit_ready_lines(session, quote, lines.values(), user)
             else:
+                if rate_changed:
+                    submitted_ids.update(line.id for line in current_lines if editable_line(line) and line.manual_cost)
+                await self.generate_leads(session, quote, [lines[key] for key in submitted_ids], user)
                 quote.status_code = derive_header_status(quote, lines.values())
             self.touch(session, quote, user, "finish" if submit else "engineering")
             await session.flush()
@@ -1590,6 +1615,7 @@ class QuotationService:
             check_engineering_open(quote, current_lines)
             lines = {line.id: line for line in current_lines}
             results = []
+            adopted = []
             automatic_count, source_currencies = 0, set()
             for value in body.lines:
                 line = lines.get(value.line_id)
@@ -1604,11 +1630,13 @@ class QuotationService:
                         code=error.status_code, message=error.message))
                     continue
                 self.apply_adoption(line, part, snapshot, link, digest, unit_price, user)
+                adopted.append(line)
                 automatic_count += 1
                 source_currencies.add(self.cnc_price(snapshot)[1])
                 results.append(dict(line_id=str(value.line_id), is_success=True, code=0, message="已采用核价"))
             count = sum(row["is_success"] for row in results)
             if count:
+                await self.generate_leads(session, quote, adopted, user)
                 quote.status_code, quote.engineer_user_id = ("sales_adjustment" if quote.status_code == "sales_adjustment" else "pricing"), user.user_id
                 self.touch(session, quote, user, "adopt", self.adoption_note(
                     body.note or f"批量采用 {count} 项核价", quote, body.exchange_rate, automatic_count,
@@ -1635,6 +1663,7 @@ class QuotationService:
                 cnc_quote_id=body.cnc_quote_id, lock=True)
             unit_price = self.suggested_price(quote, snapshot, body.exchange_rate)
             self.apply_adoption(line, part, snapshot, link, digest, unit_price, user)
+            await self.generate_leads(session, quote, [line], user)
             quote.status_code, quote.engineer_user_id = ("sales_adjustment" if quote.status_code == "sales_adjustment" else "pricing"), user.user_id
             self.touch(session, quote, user, "adopt", self.adoption_note(body.note, quote,
                 body.exchange_rate, 1, {self.cnc_price(snapshot)[1]}, body.exchange_rate_reference))
