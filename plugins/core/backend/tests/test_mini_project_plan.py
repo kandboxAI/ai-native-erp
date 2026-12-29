@@ -373,6 +373,15 @@ def test_harness_large_original_requires_approval_and_cannot_apply(env, monkeypa
         "file_name": "private.pdf", "content_type": "application/pdf",
         "source_no": "F1", "content_base64": "QUJD" * 50000}}
     with TestClient(app) as client:
+        from urllib.parse import urlencode
+        query = {"method": "GET", "path": "/api/harness/upload-policy?" + urlencode({"path": path + "/sources"})}
+        spec = client.post("/api/harness/api", json=query).json()["data"]["data"]
+        assert spec["path"] == path + "/sources" and spec["max_files"] == 10
+        assert spec["types"]["pdf"] == "application/pdf" and spec["with_metadata"]
+        assert client.post("/api/harness/api", json=query, headers={"x-harness-read-only": "1"}).status_code == 403
+        bad = {**request, "body": {**request["body"], "file_name": "wrong.xls"}}
+        assert client.post("/api/harness/write-approval", json=bad).status_code == 422
+        assert client.post("/api/harness/api", json=bad).status_code == 422
         assert client.post("/api/harness/api", json=request).status_code == 409
         stage.assert_not_awaited()
         grant = client.post("/api/harness/write-approval", json=request)

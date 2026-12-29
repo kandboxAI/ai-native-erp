@@ -24,7 +24,7 @@ DICTIONARIES = [
     {"dict_code": "mini_cash_direction", "dict_name": "收支方向", "scope": "global", "items": [("income", "收入"), ("expense", "支出")]},
     {"dict_code": "mini_cash_category", "dict_name": "收支分类", "scope": "global", "items": [("project_receipt", "项目回款"), ("outsourcing_income", "外包收入"), ("commission", "返佣"), ("interest", "利息"), ("loan_repayment", "借款还款"), ("other_income", "其他收入"), ("payroll_social", "工资社保"), ("fixed_cost", "固定支出"), ("reimbursement", "报销"), ("fee_interest", "手续费利息"), ("loan_disbursement", "员工借款"), ("other_expense", "其他支出"), ("employee_payable_settlement", "偿还员工欠款")]},
     {"dict_code": "mini_balance_kind", "dict_name": "余额时点", "scope": "global", "items": [("month_end", "月末"), ("mid_month", "月中")]},
-    {"dict_code": "mini_reimbursement_status", "dict_name": "报销状态", "scope": "global", "items": [("draft", "草稿"), ("submitted", "已提交"), ("posted", "已入账"), ("rejected", "已驳回")]},
+    {"dict_code": "mini_reimbursement_status", "dict_name": "报销状态", "scope": "global", "items": [("draft", "草稿"), ("submitted", "已提交"), ("pending_payment", "待付款"), ("paid", "已付款"), ("posted", "已入账"), ("rejected", "已驳回")]},
     {"dict_code": "mini_fixed_cost_category", "dict_name": "固定成本类别", "scope": "global", "items": [("cloud", "云资源"), ("rent", "房租"), ("property", "物业"), ("heating", "供暖"), ("other", "其他")]},
     {"dict_code": "mini_flex_value_type", "dict_name": "自定义字段类型", "scope": "global", "items": [("string", "文本"), ("number", "数值"), ("date", "日期"), ("boolean", "是否")]},
     {"dict_code": "mini_software_claim_source", "dict_name": "软件报销凭证来源", "scope": "global", "items": [("wechat", "微信扣款"), ("alipay", "支付宝扣款"), ("bank_card", "信用卡交易明细"), ("invoice", "Invoice")]},

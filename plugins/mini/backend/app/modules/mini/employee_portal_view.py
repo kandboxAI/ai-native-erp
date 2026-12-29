@@ -147,7 +147,7 @@ HTML = r'''
                     data-filter="posted"
                     type="button"
                   >
-                    已入账
+                    已付款
                   </button>
                 </div>
                 <div id="history" aria-live="polite"></div>
@@ -434,7 +434,7 @@ HTML = r'''
                   <li class="done">整理费用与发票</li>
                   <li id="stepConfirm">本人核对并提交</li>
                   <li id="stepProcess">管理员处理</li>
-                  <li id="stepPosted">入账完成</li>
+                  <li id="stepPosted">付款完成</li>
                 </ol>
               </section>
               <section class="notice">

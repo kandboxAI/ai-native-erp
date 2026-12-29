@@ -603,6 +603,7 @@ async def page_reimbursements(
     status_code: str | None = None,
     occurred_month: date | None = None,
     employee_id: UUID | None = None,
+    is_unmatched: bool = False,
 ):
     """按授权组织分页查询费用报销；keyword 匹配事由。employee_id 限定本人。"""
     if not org_ids and employee_id is None:
@@ -614,7 +615,9 @@ async def page_reimbursements(
         conditions.append(SampleReimbursement.employee_id == employee_id)
     if keyword and keyword.strip():
         conditions.append(SampleReimbursement.subject.ilike(f"%{keyword.strip()}%"))
-    if status_code:
+    if is_unmatched:
+        conditions.extend([SampleReimbursement.status_code == "paid", SampleReimbursement.cash_entry_id.is_(None)])
+    elif status_code:
         conditions.append(SampleReimbursement.status_code == status_code)
     if occurred_month is not None:
         start = occurred_month.replace(day=1)
@@ -712,3 +715,45 @@ async def list_flex_fields(session, form_key: str) -> list[SampleFlexField]:
 
 async def get_flex_field(session, field_id: UUID) -> SampleFlexField | None:
     return (await session.exec(select(SampleFlexField).where(SampleFlexField.id == field_id, SampleFlexField.deleted_at.is_(None)))).first()
+
+
+async def reimbursement_totals(session, org_ids, today):
+    """按当前授权的付款组织汇总，独立于列表分页和费用发生月。"""
+    from sqlalchemy import case
+    R = SampleReimbursement
+    def amount(condition):
+        return func.coalesce(func.sum(case((condition, R.amount), else_=0)), 0)
+
+    result = await session.exec(select(
+        amount(R.status_code == "submitted"),
+        amount(R.status_code == "pending_payment"),
+        amount((R.status_code == "paid") & R.cash_entry_id.is_(None)),
+        amount((R.status_code == "paid") & (R.paid_on >= today.replace(day=1)) & (R.paid_on <= today)),
+    ).where(R.deleted_at.is_(None), R.org_id.in_(org_ids)))
+    pending, unpaid, unmatched, paid = result.one()
+    legacy = (await session.exec(select(func.coalesce(func.sum(SampleCashEntry.amount), 0)).join(
+        R, R.id == SampleCashEntry.source_id).where(
+        R.status_code == "posted", R.org_id.in_(org_ids), R.deleted_at.is_(None),
+        SampleCashEntry.org_id == R.org_id, SampleCashEntry.deleted_at.is_(None),
+        SampleCashEntry.source_type_code == "reimbursement",
+        SampleCashEntry.occurred_on.between(today.replace(day=1), today)))).one()
+    return dict(pending=pending, unpaid=unpaid, unmatched=unmatched, paid=paid + legacy)
+
+
+async def reimbursement_group(session, org_id, employee_id, identities=None):
+    R = SampleReimbursement
+    query = select(R).where(*_alive(R, org_id), R.employee_id == employee_id,
+        R.status_code.in_(["pending_payment", "paid"]), R.cash_entry_id.is_(None)).order_by(R.id)
+    if identities is not None:
+        query = query.where(R.id.in_(identities)).with_for_update().execution_options(populate_existing=True)
+    return (await session.exec(query)).all()
+
+
+async def reimbursement_entry(session, org_id, claim):
+    E = SampleCashEntry
+    query = select(E).where(*_alive(E, org_id))
+    if claim.status_code == "posted":
+        query = query.where(E.source_type_code == "reimbursement", E.source_id == claim.id)
+    else:
+        query = query.where(E.id == claim.cash_entry_id)
+    return (await session.exec(query)).first()

@@ -136,6 +136,11 @@ def test_cash_ledger_optional_period_preserves_all_history(environment, monkeypa
     monkeypatch.setattr(service.repository, "list_accounts", AsyncMock(return_value=[account]))
     monkeypatch.setattr(service.repository, "list_entries", AsyncMock(return_value=entries))
     monkeypatch.setattr(service.repository, "list_checkpoints", AsyncMock(return_value=[checkpoint]))
+    from app.modules.mini import cash_purpose_service
+    monkeypatch.setattr(cash_purpose_service.repo, "ledger_lines", AsyncMock(return_value={}))
+    monkeypatch.setattr(cash_purpose_service, "links", AsyncMock(return_value={}))
+    for entry in entries:
+        entry.source_type_code = entry.purpose = None
     all_rows = complete(service.cash_ledger(env.org))
     assert len(all_rows["entries"]) == 2
     assert len(all_rows["checkpoints"]) == 1
@@ -208,7 +213,8 @@ def test_cross_company_reimbursement_keeps_payment_in_expense_company(environmen
     service._employee.assert_awaited_once_with(env.session,employer,env.employee)
     assert service.repository.add_reimbursement.call_args.args[1] == env.org
     service._write_entry.assert_not_called()
-    complete(service.reimbursement_action(env.org,None,row.id,"post",env.account))
+    complete(service.reimbursement_action(env.org,None,row.id,"approve",None))
+    complete(service.reimbursement_action(env.org,None,row.id,"pay",env.account))
     service._account.assert_awaited_once_with(env.session,env.org,env.account)
-    assert service._write_entry.call_args.args[1] == env.org
-    assert row.status_code == "posted"
+    service._write_entry.assert_not_called()
+    assert row.status_code == "paid" and row.account_id == env.account

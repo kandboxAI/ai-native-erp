@@ -1,16 +1,82 @@
-"""沿用已授权业务接口，任务协作正文仅供业务页面使用。"""
-from app.framework.ai_catalog import AiProvider
+"""经营插件的财务只读查询资源及业务接口访问策略。"""
+from pathlib import Path
+
+from app.framework.ai_catalog import AiProvider, AiQueryResourceDef
+
+from .access_repository import finance_query_filters, finance_term, match_alias
+
+# 自由文本仅发布受保护的业务词投影。项目财务需同时具备两项权限。
+PROJECT_FINANCE = {"mini_project_settlement", "mini_contract", "mini_receipt", "mini_project_cost"}
+PROJECTIONS = {
+    "mini_cash_entry": (("summary", finance_term), ("purpose", finance_term)),
+    "mini_bank_line": (("bank_summary", finance_term), ("bank_purpose", finance_term),
+                       ("purpose_match_hash", match_alias)),
+    "mini_project_cost": (("cost_name", finance_term),),
+}
+FINANCE_FIELDS = {
+    "mini_account": ("account_type_code", "opening_on", "opening_balance"),
+    "mini_account_balance": ("account_id", "balance_on", "balance_kind_code", "amount"),
+    "mini_cash_entry": ("account_id", "occurred_on", "direction_code", "amount", "summary", "purpose", "source_type_code"),
+    "mini_bank_line": ("entry_id", "occurred_at", "amount", "balance", "bank_summary", "bank_purpose",
+                       "hint", "purpose_match_hash"),
+    "mini_project_settlement": ("project_id", "cash_entry_id", "receipt_id", "cost_id"),
+    "mini_contract": ("project_id", "currency_code", "total_amount"),
+    "mini_receipt": ("contract_id", "received_on", "amount"),
+    "mini_project_cost": ("project_id", "cost_name", "occurred_on", "amount"),
+    "mini_payroll": ("period_month", "status_code"),
+    "mini_payslip": (
+        "payroll_id", "gross_amount", "net_amount", "employer_cost_amount", "tax_amount",
+        "pension_employee_amount", "unemployment_employee_amount", "medical_employee_amount",
+        "pension_employer_amount", "unemployment_employer_amount", "medical_employer_amount",
+        "injury_employer_amount", "housing_employee_amount", "housing_employer_amount",
+    ),
+    "mini_payroll_allocation": ("payroll_id", "payslip_id", "cash_entry_id", "kind_key", "amount"),
+    "mini_reimbursement": ("occurred_on", "paid_on", "status_code", "account_id", "cash_entry_id", "amount"),
+    "mini_fixed_cost": ("category_code", "account_id", "monthly_amount", "is_active"),
+    "mini_fixed_cost_charge": ("fixed_cost_id", "period_month", "cash_entry_id"),
+    "mini_loan": ("debt_type_code", "account_id", "borrowed_on", "amount"),
+    "mini_loan_repayment": ("loan_id", "account_id", "repaid_on", "amount"),
+}
 
 PROVIDER = AiProvider(
     domain="mini",
-    resources=(),
+    resources=tuple(
+        AiQueryResourceDef(
+            name, "mini:access", ("id", "org_id", *fields),
+            additional_filters=finance_query_filters, restrict_to_fields=True,
+            allowed_scopes=("all", "organization", "department"),
+            required_permissions=("mini:project:finance:view",) if name in PROJECT_FINANCE else (),
+            field_projections=PROJECTIONS.get(name, ()),
+        )
+        for name, fields in FINANCE_FIELDS.items()
+    ),
+    semantics_path=Path(__file__).with_name("ai_semantics.json"),
     inherit_http_policy=True,
-    read_routes=(("GET", "/api/mini/task-insights"), ("GET", "/api/mini/project-plan-drafts/receipt"),
+    read_routes=(("GET", "/api/mini/projects/{project_id}/finance-summary"),
+                 ("GET", "/api/mini/bank-archives/{entry_id}/verify"), ("GET", "/api/mini/finance-insights"), ("GET", "/api/mini/bank-drafts/receipt"),
+                 ("GET", "/api/mini/bank-drafts/{draft_id}/review"),
+                 ("GET", "/api/mini/task-insights"), ("GET", "/api/mini/project-plan-drafts/receipt"),
                  ("GET", "/api/mini/project-plan-drafts/{draft_id}/review")),
-    write_routes=(("POST", "/api/mini/projects/{project_id}/tasks"), ("POST", "/api/mini/project-plan-drafts"),
+    write_routes=(("POST", "/api/mini/bank-drafts"), ("PATCH", "/api/mini/bank-drafts/{draft_id}/revise"),
+                  ("POST", "/api/mini/projects/{project_id}/tasks"), ("POST", "/api/mini/project-plan-drafts"),
                   ("POST", "/api/mini/project-plan-drafts/{draft_id}/sources"),
                   ("PATCH", "/api/mini/project-plan-drafts/{draft_id}/revise")),
     deny_routes=frozenset({
+        ("GET", "/api/mini/cash-entries/{entry_id}/project"),
+        ("POST", "/api/mini/cash-entries/{entry_id}/project"),
+        ("DELETE", "/api/mini/cash-entries/{entry_id}/project/{link_id}"),
+        ("GET", "/api/mini/bank-archives/{entry_id}/download"),
+        ("PATCH", "/api/mini/cash-entries/purpose"),
+        ("GET", "/api/mini/reimbursements/{reimbursement_id}/settlement"),
+        ("POST", "/api/mini/reimbursements/{reimbursement_id}/settlement"),
+        ("GET", "/api/mini/payrolls/{payroll_id}/settlement"),
+        ("POST", "/api/mini/payrolls/{payroll_id}/settlement"),
+        ("DELETE", "/api/mini/payrolls/{payroll_id}/settlement/{allocation_id}"),
+        ("PUT", "/api/mini/payslips/{payslip_id}"),
+        ("GET", "/api/mini/bank-drafts"),
+        ("GET", "/api/mini/bank-drafts/{draft_id}"),
+        ("POST", "/api/mini/bank-drafts/{draft_id}/apply"),
+        ("DELETE", "/api/mini/bank-drafts/{draft_id}"),
         ("GET", "/api/mini/project-team-options"),
         ("GET", "/api/mini/project-knowledge-options"),
         ("PUT", "/api/mini/projects/{project_id}/knowledge-permissions"),

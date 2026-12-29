@@ -279,6 +279,7 @@ export type SalaryRow = {
 } & OrganizationRow;
 
 export type PayslipRow = {
+  contribution_reason?: string | null;
   payroll_status_code?: string;
   id: string;
   project_id?: string | null;
@@ -486,6 +487,8 @@ export type ProjectRow = ProjectPlan & {
   pipeline_amount?: number;
   labor_cost?: number;
   direct_cost?: number;
+  bank_direct_cost?: string;
+  bank_received_cny?: string;
   received_cny?: number;
   receivable_cny?: number;
   receivable_usd?: number;
@@ -501,6 +504,7 @@ export type ProjectContract = {
   receivable_amount: number;
   plans: Array<{ id: string; plan_month: string; amount: number }>;
   receipts: Array<{
+    is_bank_matched?: boolean;
     id: string;
     received_on: string | null;
     amount: number;
@@ -508,6 +512,40 @@ export type ProjectContract = {
   }>;
 } & OrganizationRow;
 
+export type ProjectCashTarget = {
+  id: string;
+  project_id: string;
+  project_name: string;
+  contract_no: string | null;
+  remaining: string | null;
+  can_create: boolean;
+  candidates: { id: string; date: string; name?: string; same_day: boolean }[];
+};
+export type ProjectCashOptions = {
+  targets: ProjectCashTarget[];
+  link_id?: string;
+  is_generated?: boolean;
+  record_name?: string;
+};
+export type BankEvidence = {
+  has_archive?: boolean; archive_row_no?: number | null;
+  row_no: number; occurred_at: string; balance: string; counterparty: string;
+  voucher_no: string | null; counterparty_bank_no: string | null;
+  bank_summary: string | null; bank_purpose: string | null; bank_extra_masked: string | null;
+};
+export type BankRow = BankEvidence & {
+  amount: string; supplement: boolean;
+  hint: string; category_code: string; duplicate: boolean; purpose?: string | null;
+  candidates: Array<{id: string; category_code: string; purpose?: string | null; summary: string}>;
+};
+export type BankPreview = {
+  id: string; revision: number; org_id: string; account: string; bound: boolean;
+  account_id: string | null; accounts: Array<{id: string; name: string}>;
+  income: string; expense: string; opening: string; closing: string; preview: string; warnings: string[]; items: BankRow[];
+};
+export type BankReceipt = { id: string; revision: number; count: number };
+export type BankPending = { id: string; account: string; created_at: string };
+export type BankChange = { row_no: number; category_code: string; purpose?: string | null };
 export type CashAccount = {
   id: string;
   account_name: string;
@@ -520,6 +558,13 @@ export type CashAccount = {
 } & OrganizationRow;
 
 export type CashEntry = {
+  can_match_project?: boolean;
+  linked_project_name?: string | null;
+  bank?: BankEvidence;
+  purpose?: string | null;
+  needs_purpose: boolean;
+  purpose_label: string;
+  purpose_locked: boolean;
   source_type_code?: string | null;
   source_id?: string | null;
   account_id: string;
@@ -585,7 +630,22 @@ export type SoftwareClaimRow = {
   payslip_id: string | null;
 };
 
+export type ClaimSummary = { pending: number; unpaid: number; unmatched: number; paid: number };
+export type ClaimEntry = {
+  id: string; amount: string; account_id: string; account_name: string;
+  date: string; hint?: string; counterparty?: string;
+};
+export type ClaimMatch = {
+  linked?: ClaimEntry; account?: string;
+  entries?: ClaimEntry[];
+  claims?: { id: string; subject: string; amount: string; paid_on?: string; account_id?: string; occurred_on: string }[];
+};
 export type ReimbursementRow = {
+  unmatched_days?: number;
+  paid_on?: string;
+  payment_note?: string;
+  cash_entry_id?: string;
+  account_id?: string;
   attachments: FileItem[];
   id: string;
   employee_no?: string;
@@ -669,10 +729,33 @@ export type SocialDetail = OrganizationRow & {
   period_month: string;
   lines: SocialLine[];
 };
-export type PaymentInput = OrganizationRow & {
-  account_id: string;
-  paid_on: string;
-  cash_entry_id?: string | null;
+export type PayTarget = {
+  label: string;
+  kind_key: "salary" | "social" | "housing" | "tax";
+  payslip_id?: string;
+  account?: string;
+  expected: number;
+  actual: number;
+  remaining: number;
+  legacy: boolean;
+};
+export type PayEntry = {
+  account_name: string;
+  cash_entry_id: string;
+  hint: string;
+  date: string;
+  counterparty: string;
+  available: number;
+  amount: number;
+};
+export type Settlement = {
+  status: string;
+  gross: number;
+  cost: number;
+  rows: PayTarget[];
+  people: PayTarget[];
+  entries: PayEntry[];
+  history: { id: string; label: string; amount: number; entry?: PayEntry }[];
 };
 
 export type DraftSummary = {
@@ -893,7 +976,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
         | "tax_amount"
         | "other_deduction_amount"
       >
-    >,
+    > & { contributions?: Record<string, string | number> },
   ) => send<PayslipRow>("put", `/api/mini/payslips/${id}`, data);
 
   const closePayroll = (period_month: string) =>
@@ -1038,6 +1121,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
       ProjectRow & {
         contracts: ProjectContract[];
         costs: Array<{
+          is_bank_matched?: boolean;
           id: string;
           cost_name: string;
           amount: number;
@@ -1078,6 +1162,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
       month_net: number;
       accounts: CashAccount[];
       entries: CashEntry[];
+      purpose_options: { org_id: string; purpose: string }[];
       checkpoints: CashCheckpoint[];
     }>("/api/mini/cash-ledger", period_month ? { period_month } : {});
 
@@ -1089,6 +1174,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
   }) => send("post", "/api/mini/cash-accounts", data);
 
   const createCashEntry = (data: {
+    purpose?: string;
     account_id: string;
     occurred_on: string;
     direction_code: string;
@@ -1099,6 +1185,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
 
   const importCashEntries = (
     rows: Array<{
+      purpose?: string;
       account_name: string;
       occurred_on: string;
       direction_code: string;
@@ -1162,14 +1249,16 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
       keyword?: string;
       status_code?: string;
       occurred_month?: string;
+      is_unmatched?: boolean;
       org_id?: string;
     } = {},
   ) =>
-    get<PagedResult<ReimbursementRow>>("/api/mini/reimbursements", {
+    get<PagedResult<ReimbursementRow> & { summary?: ClaimSummary }>("/api/mini/reimbursements", {
       page: params.page ?? 1,
       page_size: params.page_size ?? 20,
       ...(params.keyword ? { keyword: params.keyword } : {}),
       ...(params.status_code ? { status_code: params.status_code } : {}),
+      ...(params.is_unmatched ? {is_unmatched:true} : {}),
       ...(params.occurred_month ? { occurred_month: params.occurred_month } : {}),
       ...(params.org_id ? { org_id: params.org_id } : {}),
     });
@@ -1189,9 +1278,14 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
 
   const actReimbursement = (
     id: string,
-    data: { action: string; account_id?: string },
+    data: { action: string; account_id?: string; paid_on?: string; payment_note?: string },
   ) => send("post", `/api/mini/reimbursements/${id}/actions`, data);
 
+  const claimMatch = {
+    read: (id: string) => get<ClaimMatch>(`/api/mini/reimbursements/${id}/settlement`),
+    confirm: (id: string, cash_entry_id: string, other_ids: string[]) =>
+      send("post", `/api/mini/reimbursements/${id}/settlement`, { cash_entry_id, other_ids, confirmed: true }),
+  };
   const listFixedCosts = () =>
     get<FixedCostRow[]>("/api/mini/fixed-costs");
 
@@ -1210,24 +1304,19 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     send<SocialBasis>("post", "/api/mini/social-bases", data);
   const listSocialBills = () =>
     get<SocialBill[]>("/api/mini/social-bills");
-  const generateSocialBill = (
-    data: OrganizationRow & { period_month: string },
-  ) =>
-    send<{ id: string; warnings?: string[] }>(
-      "post",
-      "/api/mini/social-bills",
-      data,
-    );
   const getSocialBill = (id: string) =>
     get<SocialDetail>(`/api/mini/social-bills/${id}`);
-  const updateSocialBill = (id: string, lines: SocialLine[]) =>
-    send("put", `/api/mini/social-bills/${id}`, { lines });
-  const confirmSocialBill = (id: string) =>
-    send("post", `/api/mini/social-bills/${id}/confirm`, {});
-  const paySocialBill = (id: string, data: PaymentInput) =>
-    send("post", `/api/mini/social-bills/${id}/pay`, data);
-  const payPayroll = (data: PaymentInput & { period_month: string }) =>
-    send("post", "/api/mini/payrolls/pay", data);
+  const settlementPath = (id: string) => `/api/mini/payrolls/${id}/settlement`;
+  const settlement = {
+    read: (id: string) => get<Settlement>(settlementPath(id)),
+    allocate: (id: string, target: PayTarget, entry: PayEntry, amount: number) =>
+      send("post", settlementPath(id), {
+        kind_key: target.kind_key, payslip_id: target.payslip_id,
+        cash_entry_id: entry.cash_entry_id, amount, available: entry.available,
+        remaining: target.remaining, confirmed: true,
+      }),
+    undo: (id: string, link: string) => send("delete", `${settlementPath(id)}/${link}`),
+  };
   return {
     patchProjectTask,
     getTaskOutline,
@@ -1250,12 +1339,8 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     listSocialBases,
     saveSocialBasis,
     listSocialBills,
-    generateSocialBill,
+    settlement,
     getSocialBill,
-    updateSocialBill,
-    confirmSocialBill,
-    paySocialBill,
-    payPayroll,
     listSocialPlans,
     listOrganizations,
     listImportHistory,
@@ -1304,9 +1389,46 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     createReceipt,
     createProjectCost,
     getCashLedger,
+    setEntryPurpose: (entry_ids: string[], purpose: string | null) =>
+      send<{ count: number }>("patch", "/api/mini/cash-entries/purpose", {entry_ids, purpose}),
     createCashAccount,
     createCashEntry,
     importCashEntries,
+    projectCash: {
+      options: (id: string) => get<ProjectCashOptions>(`/api/mini/cash-entries/${id}/project`),
+      match: (id: string, body: { target_id: string; existing_id?: string; cost_name?: string; confirmed: true }) =>
+        send<{link_id: string}>("post", `/api/mini/cash-entries/${id}/project`, body),
+      undo: (id: string, link: string) =>
+        send("delete", `/api/mini/cash-entries/${id}/project/${link}`),
+    },
+    bank: {
+      pending: (org_id: string) => get<BankPending[]>("/api/mini/bank-drafts", { org_id }),
+      upload: (org_id: string, content_base64: string, file_name: string) =>
+        send<BankReceipt>("post", "/api/mini/bank-drafts", { org_id, content_base64, file_name }),
+      download: async (entryId: string) => {
+        let name = "银行流水原件.xlsx";
+        const blob = await http.request<Blob>("get", "/api/mini/bank-archives/" + entryId + "/download", {}, {
+          responseType: "blob",
+          beforeResponseCallback(response) {
+            const header = String(response.headers["content-disposition"] || "");
+            const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
+            if (encoded) name = decodeURIComponent(encoded).replace(/[\\/:*?"<>|]/g, "_");
+          }
+        });
+        if (!blob.type.includes("spreadsheetml.sheet")) throw new Error("下载银行原件失败");
+        return { blob, name };
+      },
+      preview: (id: string, account_id?: string) =>
+        get<BankPreview>("/api/mini/bank-drafts/" + id, account_id ? { account_id } : {}),
+      revise: (id: string, revision: number, changes: BankChange[]) =>
+        send<BankReceipt>("patch", "/api/mini/bank-drafts/" + id + "/revise", { revision, changes }),
+      discard: (id: string, revision: number) =>
+        send<null>("delete", "/api/mini/bank-drafts/" + id + "?revision=" + revision),
+      apply: (id: string, body: { revision: number; preview: string; confirmed: true;
+        account_id: string | null; account_name?: string; choices: (BankChange & { match: string })[] }) =>
+        send<{ created: number; matched: number; supplemented: number; skipped: number; checkpoint_conflict: boolean }>(
+          "post", "/api/mini/bank-drafts/" + id + "/apply", body),
+    },
     createCashBalance,
     listLoans,
     createLoan,
@@ -1317,6 +1439,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     createReimbursement,
     addReimbursementFiles,
     actReimbursement,
+    claimMatch,
     listFixedCosts,
     createFixedCost,
     chargeFixedCost,

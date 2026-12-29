@@ -33,7 +33,8 @@ def compile_erp_plan(plan, user):
         table = spec.table_model.__table__
         fields = frozenset(spec.ai_fields)
         predicates = conditions(spec, QueryRequest(operation="query", resource=name), user, set(fields))
-        bindings[name] = Binding(table, fields, tuple(predicates), lambda field, value, spec=spec: _column_value(spec, field, value))
+        bindings[name] = Binding(table, fields, tuple(predicates), lambda field, value, spec=spec: _column_value(spec, field, value),
+                                 projections=spec.projections)
         # A stale constraint snapshot must not promise a false aggregation grain.
         observed = next((row for row in snapshot["tables"] if row['name'] == name), {})
         if set(observed.get("primary_key", [])) != set(table.primary_key.columns.keys()):

@@ -40,7 +40,7 @@ const groups = [
       },
       {
         title: "工资核算",
-        text: "计算应发、个税与实发工资，确认后封账。",
+        text: "核算工资与五险一金，封账后按银行支出核对工资和月度缴费。",
         path: "/mini/payroll",
         mark: "算",
       },
@@ -61,12 +61,6 @@ const groups = [
         text: "管理账户流水、员工借还款、报销与固定成本。",
         path: "/mini/cash",
         mark: "资",
-      },
-      {
-        title: "社保与工资支付",
-        text: "核对月度缴费，关联实际流水，跟踪个人扣回与当月成本。",
-        path: "/mini/funds/social",
-        mark: "付",
       },
       {
         title: "计薪参数",

@@ -3,8 +3,8 @@ from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from . import models, repository, deletion_repository as repo, access_repository
-from .social_models import SocialBasis, SocialBill, SocialBillLine
-from .social_repository import lock_org, lines as bill_lines
+from .social_models import SocialBasis
+from .social_repository import lock_org
 
 RESOURCES = {
     "employees": models.SampleEmployee, "projects": models.SampleProject,
@@ -14,7 +14,6 @@ RESOURCES = {
     "contracts": models.SampleContract, "project-costs": models.SampleProjectCost,
     "receipt-plans": models.SampleReceiptPlan,
     "attendance": models.SampleAttendance,
-    "social-bills": SocialBill,
     "payrolls": models.SamplePayroll,
     "account-balances": models.SampleAccountBalance,
 }
@@ -40,12 +39,7 @@ async def delete_record(scope, resource, identity):
         children = []
         child_model = None
         predecessor = None
-        if resource == "social-bills":
-            if row.status_code != "draft" or row.cash_entry_id:
-                raise AppException("只能删除未确认且未付款的缴费单", status_code=409)
-            children = await bill_lines(session, row.org_id, row.id)
-            child_model = SocialBillLine
-        elif resource == "payrolls":
+        if resource == "payrolls":
             if row.status_code != "draft":
                 raise AppException("只能删除草稿工资册，已封账工资册必须保留", status_code=409)
             children = await repository.list_payslips(session, row.id)

@@ -20,6 +20,7 @@ PROJECT_FINANCE_PERMISSION = "mini:project:finance:view"
 PROJECT_FINANCIAL_FIELDS = {
     "pipeline_amount", "labor_cost", "direct_cost", "received_cny",
     "receivable_cny", "receivable_usd", "gross_profit_cny", "contracts", "costs",
+    "bank_received_cny", "bank_direct_cost",
 }
 
 from . import access_repository as repo
@@ -95,9 +96,6 @@ RECORDS = {
     "add_project_cost": (models.SampleProject, 1), "repay_loan": (models.SampleLoan, 1),
     "loan_repayments": (models.SampleLoan, 0), "reimbursement_action": (models.SampleReimbursement, 1), "add_reimbursement_files": (models.SampleReimbursement, 1),
     "social_bill_detail": (models.SocialBill, 0),
-    "update_social_bill": (models.SocialBill, 1),
-    "confirm_social_bill": (models.SocialBill, 1),
-    "pay_social_bill": (models.SocialBill, 1),
     "charge_fixed_cost": (models.SampleFixedCost, 1),
 }
 REFERENCES = {
@@ -126,7 +124,21 @@ async def read(scope, name, args):
     if name in READ_LISTS:
         return [row for org, result in values for row in tagged(result, org)]
     if name == "cash_ledger":
-        return {**{key: [row for org, result in values for row in tagged(result[key], org)] for key in ["accounts", "entries", "checkpoints"]}, **{key: sum(result[key] for _, result in values) for key in ["month_income", "month_expense", "month_net"]}}
+        from app.framework.harness_context import is_model_request
+        from . import project_settlement_repository as settlement
+        if not is_model_request() and PROJECT_FINANCE_PERMISSION in scope.user.permissions:
+            allowed = await project_finance_org_ids(scope)
+            async with get_session_context() as db:
+                for org, result in values:
+                    if org["id"] not in allowed:
+                        continue
+                    labels = await settlement.ledger_labels(db, org["id"])
+                    for item in result["entries"]:
+                        if item.get("bank"):
+                            item["linked_project_name"] = labels.get(str(item["id"]))
+                            item["can_match_project"] = bool(item["linked_project_name"] or not item["purpose_locked"])
+        return {"purpose_options": [{"org_id": str(org["id"]), "purpose": label} for org, result in values for label in result.get("purpose_options", [])],
+                **{key: [row for org, result in values for row in tagged(result[key], org)] for key in ["accounts", "entries", "checkpoints"]}, **{key: sum(result[key] for _, result in values) for key in ["month_income", "month_expense", "month_net"]}}
     if name == "payroll_lines":
         states = {result["status_code"] for _, result in values if result["status_code"]}
         return {"status_code": next(iter(states)) if len(states) == 1 else "mixed" if states else "",
@@ -222,6 +234,7 @@ async def page_reimbursements(
     keyword: str | None = None,
     status_code: str | None = None,
     occurred_month: str | None = None,
+    is_unmatched: bool = False,
 ):
     """费用报销后端分页；跨授权组织一次查询。"""
     from datetime import date as date_cls
@@ -241,18 +254,27 @@ async def page_reimbursements(
         from app.modules.file.service import service as file_service
         total, rows = await repository.page_reimbursements(
             session, list(org_map), page=page, page_size=page_size, keyword=keyword,
-            status_code=status_code, occurred_month=month)
+            status_code=status_code, occurred_month=month, is_unmatched=is_unmatched)
         people = await repository.financial_person_names(session, [row.employee_id for row in rows])
         attachments = await file_service.items_for_business(session, REIMBURSEMENT_FILES, [row.id for row in rows])
+        from app.framework.datetime_local import local_now
+        from app.framework.harness_context import is_model_request
+        today = local_now().date()
         items = []
         for row in rows:
             org = org_map.get(row.org_id, {"id": row.org_id, "org_name": ""})
+            data = repository.dump_model(row)
+            if is_model_request():
+                data.pop("payment_note", None)
+            if row.status_code == "paid" and not row.cash_entry_id and row.paid_on:
+                data["unmatched_days"] = (today - row.paid_on).days
             items.append(tagged({
-                **repository.dump_model(row),
+                **data,
                 **people.get(row.employee_id, {}),
                 "attachments": attachments.get(row.id, []),
             }, org))
-        return {"items": items, "total": total, "page": page, "page_size": page_size}
+        summary = await repository.reimbursement_totals(session, list(org_map), today)
+        return {"items": items, "total": total, "page": page, "page_size": page_size, "summary": summary}
 
 
 async def page_software_claims(scope, period_month: str, *, page: int = 1, page_size: int = 20):
@@ -303,7 +325,7 @@ async def self_page_reimbursements(viewer, *, page: int = 1, page_size: int = 20
         for row in rows:
             org = {"id": row.org_id, "org_name": viewer.org_name if row.org_id == viewer.org_id else ""}
             items.append(tagged({
-                **repository.dump_model(row),
+                **{k: v for k, v in repository.dump_model(row).items() if k not in {"payment_note", "cash_entry_id", "account_id"}},
                 **people.get(row.employee_id, {}),
                 "attachments": attachments.get(row.id, []),
             }, org))
@@ -370,7 +392,7 @@ async def self_page_software_claims(viewer, period_month: str, *, page: int = 1,
         org_map={viewer.org_id: org}, employee_id=viewer.employee_id)
 
 
-_ALLOWED = READ_LISTS | set(RECORDS) | set(REFERENCES) | {"generate_social_bill", "pay_payroll", "create_loan", "create_reimbursement", "read_setting", "write_setting", "save_cash_account", "import_cash_entries", "save_attendance", "calculate", "close_payroll", "cash_ledger", "payroll_lines", "export_csv", "software_claims"}
+_ALLOWED = READ_LISTS | set(RECORDS) | set(REFERENCES) | {"create_loan", "create_reimbursement", "read_setting", "write_setting", "save_cash_account", "import_cash_entries", "save_attendance", "calculate", "close_payroll", "cash_ledger", "payroll_lines", "export_csv", "software_claims"}
 def __getattr__(name):
     if name not in _ALLOWED:
         raise AttributeError(name)

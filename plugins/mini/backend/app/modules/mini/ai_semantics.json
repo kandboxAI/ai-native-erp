@@ -1,0 +1,384 @@
+{
+  "version": 1,
+  "resources": {
+    "mini_account": {
+      "label": "资金账户",
+      "domain": "mini",
+      "grain": "一个组织的一个资金账户",
+      "description": "opening_on 是期初日期，opening_balance 是期初余额。查指定日期的账面余额和银行数据时效，优先检索财务分析接口 finance-insights。",
+      "aliases": [
+        "银行账户",
+        "银行存款",
+        "期初余额"
+      ],
+      "field_aliases": {}
+    },
+    "mini_account_balance": {
+      "label": "账户余额快照",
+      "domain": "mini",
+      "grain": "一个账户在某日的一条核对余额",
+      "description": "按账户查最近 balance_on，再读取该日 amount。不得累加不同时点余额。快照可能来自手工登记，不能等同最近银行导入截止日。",
+      "aliases": [
+        "余额核对",
+        "实际余额",
+        "银行余额"
+      ],
+      "field_aliases": {
+        "balance_on": [
+          "快照日期"
+        ],
+        "amount": [
+          "核对余额"
+        ]
+      }
+    },
+    "mini_cash_entry": {
+      "label": "资金流水",
+      "domain": "mini",
+      "grain": "一条已登记的账户收支，金额为正数",
+      "description": "按 occurred_on 统计。income 为收入，expense 为支出。含银行导入、手工登记和历史业务流水。收支差额仅为现金净流量，内部转账和借款可能影响总额。业务单、对账分配不可重复加总。summary、purpose 只显示识别出的业务词，空值无需补填。按 entry_id 关联银行明细核对，不能重复统计。",
+      "aliases": [
+        "银行流水",
+        "现金流",
+        "收支明细",
+        "资金进出"
+      ],
+      "field_aliases": {
+        "occurred_on": [
+          "交易日期"
+        ],
+        "direction_code": [
+          "收支方向",
+          "借贷方向"
+        ],
+        "amount": [
+          "交易金额"
+        ],
+        "summary": [
+          "流水摘要关键词"
+        ],
+        "purpose": [
+          "经营用途关键词"
+        ],
+        "source_type_code": [
+          "流水来源"
+        ]
+      }
+    },
+    "mini_payroll": {
+      "label": "工资册",
+      "domain": "mini",
+      "grain": "一个组织一个工资所属月",
+      "description": "按 period_month 归属，closed 为封账，draft 为草稿。正式人力成本仅统计封账月份。发薪日另查流水。",
+      "aliases": [
+        "工资月份",
+        "工资批次",
+        "工资核算"
+      ],
+      "field_aliases": {}
+    },
+    "mini_payslip": {
+      "label": "工资核算明细",
+      "domain": "mini",
+      "grain": "一个员工在一份工资册中的核算结果",
+      "description": "以工资明细为主表关联工资册，按所属月和封账状态筛选。企业成本已含应发与单位承担的社保公积金，个人扣款和个税不可重复计入。实发金额不代表银行已付。",
+      "aliases": [
+        "工资条",
+        "人力成本",
+        "社保",
+        "住房公积金",
+        "个人所得税"
+      ],
+      "field_aliases": {
+        "employer_cost_amount": [
+          "企业用工成本"
+        ],
+        "gross_amount": [
+          "应发工资"
+        ],
+        "net_amount": [
+          "实发工资"
+        ],
+        "tax_amount": [
+          "代扣个税"
+        ]
+      }
+    },
+    "mini_payroll_allocation": {
+      "label": "薪酬对账分配",
+      "domain": "mini",
+      "grain": "一笔银行支出分配给一条工资或一项公司月度缴费的金额",
+      "description": "salary 为工资，social 为社保，housing 为公积金，tax 为个税。后三项只按公司月度核对，不能推断个人缴费状态。按 amount 汇总已核对金额。历史独立付款不在本表。",
+      "aliases": [
+        "工资发放核对",
+        "五险一金缴费",
+        "银行核销"
+      ],
+      "field_aliases": {}
+    },
+    "mini_reimbursement": {
+      "label": "费用报销单",
+      "domain": "mini",
+      "grain": "一张普通报销单",
+      "description": "submitted 待审批，pending_payment 待付款，paid 已付款，posted 历史入账。发生日 occurred_on 与付款日 paid_on 分开。paid 且 cash_entry_id 为空表示已付待对账。多单可能对应一笔支出，历史入账不得算待对账。",
+      "aliases": [
+        "员工报销",
+        "待付款",
+        "已付款未对账",
+        "差旅报销"
+      ],
+      "field_aliases": {}
+    },
+    "mini_fixed_cost": {
+      "label": "固定费用配置",
+      "domain": "mini",
+      "grain": "一项按月登记的费用标准",
+      "description": "monthly_amount 是月度标准，is_active 标识启用。实际支出查对应流水，不能累加配置和入账金额。",
+      "aliases": [
+        "固定成本",
+        "经常性支出",
+        "月度固定费用"
+      ],
+      "field_aliases": {}
+    },
+    "mini_fixed_cost_charge": {
+      "label": "固定费用入账",
+      "domain": "mini",
+      "grain": "一项固定成本一个月的入账记录",
+      "description": "period_month 是成本归属月，cash_entry_id 关联实际金额和交易日期。",
+      "aliases": [
+        "固定成本入账",
+        "固定支出明细"
+      ],
+      "field_aliases": {}
+    },
+    "mini_loan": {
+      "label": "员工往来款",
+      "domain": "mini",
+      "grain": "一笔员工与企业之间的往来本金",
+      "description": "employee_loan 为员工欠公司，company_payable 为公司欠员工。余额按单笔本金减对应的累计还款，两种方向分别统计。不能把借款本金重复计为费用。",
+      "aliases": [
+        "借款",
+        "员工欠款",
+        "公司欠款"
+      ],
+      "field_aliases": {}
+    },
+    "mini_loan_repayment": {
+      "label": "往来还款记录",
+      "domain": "mini",
+      "grain": "一笔对指定往来款的偿还",
+      "description": "按 repaid_on 和 loan_id 汇总金额后与原本金核对。多次还款不得导致原本金重复累计。",
+      "aliases": [
+        "还款",
+        "偿还金额"
+      ],
+      "field_aliases": {}
+    },
+    "mini_bank_line": {
+      "label": "已入账银行明细",
+      "domain": "mini",
+      "grain": "一条关联有效流水的银行交易",
+      "description": "amount 带符号，收入为正，支出为负。按北京时间统计，balance 为交易后余额，不可加总。entry_id 对应资金流水，二者不可重复加总。摘要、用途仅返回命中的业务词，空值可能未识别。hint 和相似交易标记仅作线索，不代表已核实，不逐笔追问。",
+      "aliases": [
+        "银行对账单",
+        "银行摘要",
+        "银行用途",
+        "借款"
+      ],
+      "field_aliases": {
+        "entry_id": [
+          "关联资金流水"
+        ],
+        "occurred_at": [
+          "交易时间"
+        ],
+        "amount": [
+          "有符号交易金额"
+        ],
+        "balance": [
+          "交易后余额"
+        ],
+        "bank_summary": [
+          "银行摘要关键词"
+        ],
+        "bank_purpose": [
+          "银行用途关键词"
+        ],
+        "hint": [
+          "规则提示"
+        ],
+        "purpose_match_hash": [
+          "同方向相似交易标记"
+        ]
+      }
+    },
+    "mini_project_settlement": {
+      "label": "项目流水关联",
+      "domain": "mini",
+      "grain": "一条项目与资金流水的核对关系",
+      "description": "通过 cash_entry_id 关联流水，receipt_id 或 cost_id 关联项目回款或成本。核对关系不产生额外收支。",
+      "aliases": [
+        "项目资金核对"
+      ],
+      "field_aliases": {
+        "project_id": [
+          "项目"
+        ],
+        "cash_entry_id": [
+          "资金流水"
+        ],
+        "receipt_id": [
+          "回款"
+        ],
+        "cost_id": [
+          "项目成本"
+        ]
+      }
+    },
+    "mini_contract": {
+      "label": "项目合同金额",
+      "domain": "mini",
+      "grain": "一份合同",
+      "description": "按币种分别统计，合同金额不代表实收。",
+      "aliases": [
+        "签约金额"
+      ],
+      "field_aliases": {
+        "project_id": [
+          "项目"
+        ],
+        "currency_code": [
+          "币种"
+        ],
+        "total_amount": [
+          "合同金额"
+        ]
+      }
+    },
+    "mini_receipt": {
+      "label": "项目回款",
+      "domain": "mini",
+      "grain": "一笔合同回款",
+      "description": "通过 contract_id 关联合同，按币种分别统计。避免与银行入账重复相加。",
+      "aliases": [
+        "合同收款"
+      ],
+      "field_aliases": {
+        "contract_id": [
+          "合同"
+        ],
+        "received_on": [
+          "回款日期"
+        ],
+        "amount": [
+          "回款金额"
+        ]
+      }
+    },
+    "mini_project_cost": {
+      "label": "项目成本",
+      "domain": "mini",
+      "grain": "一笔项目成本",
+      "description": "成本名称只返回命中的业务词。与已关联的流水不可重复加总。",
+      "aliases": [
+        "项目费用"
+      ],
+      "field_aliases": {
+        "project_id": [
+          "项目"
+        ],
+        "cost_name": [
+          "成本关键词"
+        ],
+        "occurred_on": [
+          "发生日期"
+        ],
+        "amount": [
+          "成本金额"
+        ]
+      }
+    }
+  },
+  "metrics": {
+    "mini_cash_income": {
+      "label": "已登记资金收入",
+      "description": "按资金流水发生日统计收入，可追加 occurred_on 日期范围，不等同经营利润。",
+      "resource": "mini_cash_entry",
+      "function": "sum",
+      "field": "amount",
+      "unit": "元",
+      "dimensions": [
+        "org_id",
+        "account_id"
+      ],
+      "filters": [
+        {
+          "field": "direction_code",
+          "op": "eq",
+          "value": "income"
+        }
+      ]
+    },
+    "mini_cash_expense": {
+      "label": "已登记资金支出",
+      "description": "按资金流水发生日统计支出，可追加 occurred_on 日期范围，不等同经营利润。",
+      "resource": "mini_cash_entry",
+      "function": "sum",
+      "field": "amount",
+      "unit": "元",
+      "dimensions": [
+        "org_id",
+        "account_id"
+      ],
+      "filters": [
+        {
+          "field": "direction_code",
+          "op": "eq",
+          "value": "expense"
+        }
+      ]
+    },
+    "mini_unpaid_claims": {
+      "label": "待付款报销金额",
+      "description": "已通过审批且尚未登记付款的报销总额。",
+      "resource": "mini_reimbursement",
+      "function": "sum",
+      "field": "amount",
+      "unit": "元",
+      "dimensions": [
+        "org_id"
+      ],
+      "filters": [
+        {
+          "field": "status_code",
+          "op": "eq",
+          "value": "pending_payment"
+        }
+      ]
+    },
+    "mini_unmatched_claims": {
+      "label": "已付待对账报销金额",
+      "description": "已确认付款、尚未关联银行支出的报销总额。",
+      "resource": "mini_reimbursement",
+      "function": "sum",
+      "field": "amount",
+      "unit": "元",
+      "dimensions": [
+        "org_id"
+      ],
+      "filters": [
+        {
+          "field": "status_code",
+          "op": "eq",
+          "value": "paid"
+        },
+        {
+          "field": "cash_entry_id",
+          "op": "is_null",
+          "value": true
+        }
+      ]
+    }
+  }
+}

@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, Index, Numeric, Text, text
+from sqlalchemy import CheckConstraint, DateTime, Index, LargeBinary, Numeric, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
@@ -242,6 +242,7 @@ class SamplePayslip(SQLModel, table=True):
     adjust_amount: Decimal = _money("补扣（元）")
     absence_amount: Decimal = _money("请假扣款（元）；请假天数=应出勤-实出勤，日薪=基本工资/固定日薪除数，默认21.75")
     gross_amount: Decimal = _money("应发工资（元）")
+    contribution_reason: str | None = Field(default=None, max_length=200, sa_column_kwargs={"comment": "手工调整社保公积金原因，空表示自动计算，敏感：内部"})
     tax_amount: Decimal = _money("个税（元）")
     pension_employee_amount: Decimal = _money("个人养老保险（元）")
     unemployment_employee_amount: Decimal = _money("个人失业保险（元）")
@@ -1034,6 +1035,7 @@ class SampleCashEntry(SQLModel, table=True):
     account_id: UUID = Field(foreign_key="mini_account.id", index=True, nullable=False, sa_column_kwargs={"comment": "资金账户"})
     occurred_on: date = Field(nullable=False, sa_column_kwargs={"comment": "发生日期"})
     direction_code: str = Field(max_length=64, nullable=False, sa_column_kwargs={"comment": "方向；字典 mini_cash_direction"})
+    purpose: str | None = Field(default=None, max_length=64, sa_column_kwargs={"comment": "手工或确认导入的资金用途，空表示未指定，敏感：内部"})
     category_code: str = Field(max_length=64, nullable=False, sa_column_kwargs={"comment": "收支分类；字典 mini_cash_category"})
     amount: Decimal = _money("金额（元）")
     summary: str | None = Field(default=None, max_length=255, sa_column_kwargs={"comment": "摘要"})
@@ -1046,6 +1048,38 @@ class SampleCashEntry(SQLModel, table=True):
     updated_by: UUID | None = audit_user_field("修改人")
     deleted_at: datetime | None = deleted_at_field()
     deleted_by: UUID | None = audit_user_field("删除人")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class ProjectSettlement(SQLModel, table=True):
+    __tablename__ = "mini_project_settlement"
+    __table_args__ = (
+        CheckConstraint("(receipt_id IS NULL) <> (cost_id IS NULL)", name="one_record"),
+        Index("uk_mini_project_settlement_cash_entry_id", "cash_entry_id", unique=True,
+              postgresql_where=text("deleted_at is null")),
+        Index("uk_mini_project_settlement_receipt_id", "receipt_id", unique=True,
+              postgresql_where=text("deleted_at is null and receipt_id is not null")),
+        Index("uk_mini_project_settlement_cost_id", "cost_id", unique=True,
+              postgresql_where=text("deleted_at is null and cost_id is not null")),
+        {"comment": "一笔银行流水与一条实际合同回款或项目直接成本的整笔核对，撤销保留历史。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete="RESTRICT")
+    project_id: UUID = Field(foreign_key="mini_project.id", ondelete="RESTRICT", index=True,
+                             sa_column_kwargs={"comment": "所属项目，引用 mini_project.id"})
+    cash_entry_id: UUID = Field(foreign_key="mini_cash_entry.id", ondelete="RESTRICT",
+                                sa_column_kwargs={"comment": "已登记银行流水，引用 mini_cash_entry.id"})
+    receipt_id: UUID | None = Field(default=None, foreign_key="mini_receipt.id", ondelete="RESTRICT",
+                                    sa_column_kwargs={"comment": "收入关联的人民币实际回款，引用 mini_receipt.id"})
+    cost_id: UUID | None = Field(default=None, foreign_key="mini_project_cost.id", ondelete="RESTRICT",
+                                 sa_column_kwargs={"comment": "支出关联的直接成本，引用 mini_project_cost.id"})
+    is_generated: bool = bool_field("是否由本次关联新增项目记录，撤销时同步撤回该记录")
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("关联人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("撤销人", ondelete="RESTRICT")
     flex_form: dict[str, Any] = flex_form_field()
 
 
@@ -1131,17 +1165,21 @@ class SampleLoanRepayment(SQLModel, table=True):
 
 
 class SampleReimbursement(SQLModel, table=True):
-    """费用报销：提交后入账，入账时记一笔支出。"""
+    """费用报销：审批、实际付款与银行对账分开。"""
 
     __tablename__ = "mini_reimbursement"
     __table_args__ = (
-        {"comment": "费用报销：一笔报销。草稿可提交，提交后入账并生成资金支出。"},
+        {"comment": "费用报销：一行一张报销单，审批和确认付款均不生成支出。"},
     )
 
     id: UUID = id_field()
     org_id: UUID = org_field()
     employee_id: UUID = Field(foreign_key="mini_employee.id", index=True, nullable=False, sa_column_kwargs={"comment": "报销员工；引用 mini_employee"})
-    account_id: UUID | None = Field(default=None, foreign_key="mini_account.id", index=True, sa_column_kwargs={"comment": "付款账户；入账时填写"})
+    account_id: UUID | None = Field(default=None, foreign_key="mini_account.id", index=True, sa_column_kwargs={"comment": "付款账户；付款时可选"})
+    paid_on: date | None = Field(default=None, sa_column_kwargs={"comment": "实际付款日期，手工确认或首次银行核对时登记"})
+    payment_note: str | None = Field(default=None, max_length=200, sa_column_kwargs={"comment": "付款备注，敏感：内部，仅管理端可见"})
+    cash_entry_id: UUID | None = Field(default=None, foreign_key="mini_cash_entry.id", ondelete="RESTRICT", index=True,
+        sa_column_kwargs={"comment": "核对的银行支出，允许同一员工多张报销单合并转账"})
     amount: Decimal = _money("报销金额（元）")
     subject: str = Field(max_length=128, nullable=False, sa_column_kwargs={"comment": "报销事由"})
     status_code: str = Field(max_length=64, nullable=False, sa_column_kwargs={"comment": "状态；字典 mini_reimbursement_status"})
@@ -1208,7 +1246,7 @@ class SampleFixedCostCharge(SQLModel, table=True):
     flex_form: dict[str, Any] = flex_form_field()
 
 
-from .social_models import SocialBasis, SocialBill, SocialBillLine, PayrollPayment  # noqa: E402,F401
+from .social_models import SocialBasis, SocialBill, SocialBillLine, PayrollPayment, PayrollAllocation  # noqa: E402,F401
 
 
 class ProjectMember(SQLModel, table=True):
@@ -1262,4 +1300,121 @@ class ProjectDraftSource(SQLModel, table=True):
     created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
     updated_at: datetime = updated_at_field()
     updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class BankBinding(SQLModel, table=True):
+    __tablename__ = "mini_bank_binding"
+    __table_args__ = (
+        Index("uk_mini_bank_binding_org_id_account_hash", "org_id", "account_hash", unique=True,
+              postgresql_where=text("deleted_at is null")),
+        Index("uk_mini_bank_binding_account_id", "account_id", unique=True, postgresql_where=text("deleted_at is null")),
+        {"comment": "一行对应本组织一个银行账号与资金账户的绑定。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    account_id: UUID = Field(foreign_key="mini_account.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "同组织资金账户，引用 mini_account.id"})
+    account_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "组织隔离的银行账号摘要；敏感：内部"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class BankDraft(SQLModel, table=True):
+    __tablename__ = "mini_bank_draft"
+    __table_args__ = (
+        Index("uk_mini_bank_draft_created_by_request_no", "created_by", "request_no", unique=True,
+              postgresql_where=text("request_no is not null")),
+        Index("idx_mini_bank_draft_org_id_created_by", "org_id", "created_by", postgresql_where=text("deleted_at is null")),
+        CheckConstraint("revision > 0", name="positive_revision"),
+        {"comment": "一行为一份银行明细私有导入草案，确认后保留作对账凭据。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    account_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "组织隔离的本方账号摘要；敏感：内部"})
+    request_no: str | None = Field(default=None, max_length=36,
+        sa_column_kwargs={"comment": "客户端上传请求编号，创建人内唯一；敏感：内部"})
+    account_no_masked: str = Field(max_length=16, sa_column_kwargs={"comment": "本方账号末四位；敏感：内部"})
+    revision: int = Field(default=1, sa_column_kwargs={"comment": "草案修订版本，从 1 开始"})
+    account_id: UUID | None = Field(default=None, foreign_key="mini_account.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "确认后绑定的同组织资金账户，引用 mini_account.id，空为草稿"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class BankArchive(SQLModel, table=True):
+    __tablename__ = "mini_bank_archive"
+    __table_args__ = (
+        Index("uk_mini_bank_archive_draft_id", "draft_id", unique=True),
+        CheckConstraint("size_bytes > 0 AND size_bytes <= 2097152", name="file_size"),
+        {"comment": "一行保存一份银行草案的加密 XLSX 原件，确认后按流水追溯；机密信息。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(ondelete="RESTRICT")
+    draft_id: UUID = Field(foreign_key="mini_bank_draft.id", ondelete="RESTRICT",
+                           sa_column_kwargs={"comment": "上传批次，引用 mini_bank_draft.id"})
+    content_encrypted: bytes = Field(sa_type=LargeBinary, sa_column_kwargs={
+        "comment": "银行原件及文件名的认证密文，含版本和随机数；敏感：机密"})
+    content_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "原始文件 SHA-256 摘要；敏感：内部"})
+    size_bytes: int = Field(sa_column_kwargs={"comment": "原始文件长度（字节）"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("归档人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class BankLine(SQLModel, table=True):
+    __tablename__ = "mini_bank_line"
+    __table_args__ = (
+        CheckConstraint("(archive_id IS NULL AND archive_row_no IS NULL) OR "
+                        "(archive_id IS NOT NULL AND archive_row_no IS NOT NULL AND archive_row_no > 0)",
+                        name="archive_reference"),
+        Index("uk_mini_bank_line_draft_id_row_no", "draft_id", "row_no", unique=True),
+        Index("uk_mini_bank_line_org_id_transaction_hash", "org_id", "transaction_hash", unique=True,
+              postgresql_where=text("entry_id is not null and deleted_at is null")),
+        Index("idx_mini_bank_line_org_id_purpose_match_hash", "org_id", "purpose_match_hash",
+              postgresql_where=text("entry_id is not null and purpose_match_hash is not null and deleted_at is null")),
+        Index("uk_mini_bank_line_entry_id", "entry_id", unique=True,
+              postgresql_where=text("entry_id is not null and deleted_at is null")),
+        {"comment": "一行对应导入批次的一笔脱敏银行交易，登记或认领后关联唯一资金流水。"},
+    )
+    id: UUID = id_field()
+    org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    draft_id: UUID = Field(foreign_key="mini_bank_draft.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属导入批次，引用 mini_bank_draft.id"})
+    entry_id: UUID | None = Field(default=None, foreign_key="mini_cash_entry.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "同组织实际登记或匹配的资金流水，引用 mini_cash_entry.id，未处理或重复为空"})
+    archive_id: UUID | None = Field(default=None, foreign_key="mini_bank_archive.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "实际归档原件，引用 mini_bank_archive.id；历史流水可补挂"})
+    archive_row_no: int | None = Field(default=None, sa_column_kwargs={"comment": "归档原件中的行号，从 1 开始，可不同于首次导入行号"})
+    row_no: int = Field(sa_column_kwargs={"comment": "银行原表行号，从 1 开始"})
+    occurred_at: datetime = Field(sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "银行交易时间，北京时间解析"})
+    transaction_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "组织、账号、时间、带符号金额与交易后余额的摘要；敏感：内部"})
+    amount: Decimal = _money("交易净额（元），正收负支；敏感：内部")
+    balance: Decimal = _money("该笔交易后的银行余额（元）；敏感：内部")
+    counterparty_masked: str = Field(max_length=32, sa_column_kwargs={"comment": "对方名称末字与账号末四位；敏感：内部"})
+    purpose: str | None = Field(default=None, max_length=64, sa_column_kwargs={"comment": "导入时拟登记的用途，敏感：内部"})
+    voucher_no: str | None = Field(default=None, max_length=64, sa_column_kwargs={"comment": "银行凭证号，保留前导零；敏感：内部"})
+    counterparty_bank_no: str | None = Field(default=None, max_length=64, sa_column_kwargs={"comment": "对方开户银行行号；敏感：内部"})
+    bank_summary: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "网银摘要，屏蔽账号等敏感内容；敏感：个人"})
+    bank_purpose: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "网银用途，独立于经营用途，屏蔽账号等敏感内容；敏感：个人"})
+    bank_extra_masked: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "网银个性化信息，屏蔽账号等敏感内容；敏感：个人"})
+    purpose_match_hash: str | None = Field(default=None, max_length=64, sa_column_kwargs={"comment": "同组织、方向、对方及用途提示的历史建议摘要，敏感：内部"})
+    hint: str = Field(max_length=32, sa_column_kwargs={"comment": "本地规则提取的固定用途提示，不含自由文本"})
+    category_code: str = Field(max_length=64, sa_column_kwargs={"comment": "拟登记收支分类，字典 mini_cash_category"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人", ondelete="RESTRICT")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
+    deleted_at: datetime | None = deleted_at_field()
+    deleted_by: UUID | None = audit_user_field("删除人", ondelete="RESTRICT")
     flex_form: dict[str, Any] = flex_form_field()

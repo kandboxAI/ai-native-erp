@@ -12,7 +12,7 @@
 
 ## 从对话创建项目（4.1）
 
-1. 智能体用计划摘要创建草案，按本次文件顺序用 F1、F2 等标记需求的 `source_no`。取得草案回执后，调用桌面工具 `erp_stage_project_files`。参数为 `draft_id`、原件路径数组 `paths` 和一一对应的分类数组 `kinds`（contract、requirement、features、proposal、meeting、other）。原件需在当前会话可读取范围内。一次最多 10 份 PDF、Word、Excel、PowerPoint，每份不超过 20 MiB。模型只传路径和分类，客户端确认后复核内容并上传。
+1. 智能体用计划摘要创建草案，按本次文件顺序用 F1、F2 等标记需求的 `source_no`。取得草案回执后，调用桌面工具 `erp_upload_file`，path 为 `/api/mini/project-plan-drafts/{draft_id}/sources`，将占位符替换为回执 id。files 数组每项提供 file_path 和 body。body 内指定 source_no（如 F1）和 kind_code（contract、requirement、features、proposal、meeting、other）。原件需在当前会话可读取范围内。一次最多 10 份 PDF、Word、Excel、PowerPoint，每份不超过 20 MiB。模型只传路径和分类，客户端确认后复核内容并上传。
 2. `POST /api/mini/project-plan-drafts/{draft_id}/sources` 在创建人、组织、草案状态校验后绑定私有文件。每新增一份原件递增草案版本，同编号同内容重传返回现有版本。同编号不同内容或同内容不同编号拒绝。若部分结果不明确，先打开预览核对。草案未生效前可用同一顺序重传原批次。
 3. 打开项目中心草案预览。默认选中需求文档、功能清单、实施方案、会议纪要，合同、其他类别和常见敏感文件名默认不选。建库需当前组织的知识库授权管理权限、可用引擎连接和模型配置。按原件名称核对共享范围，未选原件在确认时清除，放弃草案也会清理暂存原件。暂存原件随未处理的草案保留。
 4. 确认后新建专属库，不自动复用同名库。默认送审，需配置知识文档审核流程。明确选择整库免审时，提交后进入发布队列。建库失败时项目事务不会提交，可检查配置或取消建库。项目提交后逐份归档，已提交不等于已发布。原件归档失败可从已生效草案按文件重试。重试校验项目管理权限、原库绑定、贡献权限和文件摘要，不会重新创建项目。已成功送审的文件在知识库中跟踪后续审核与发布。

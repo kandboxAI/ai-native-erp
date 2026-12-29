@@ -1,5 +1,5 @@
 """Compile validated plans to SQLAlchemy SELECTs; never accept SQL expressions."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from sqlalchemy import Float, Integer, Numeric, String, Table, and_, func, select
@@ -25,6 +25,7 @@ class Binding:
     fields: frozenset[str]
     predicates: tuple[Any, ...] = ()
     convert: Callable[[str, Any], Any] = lambda field, value: value
+    projections: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,8 @@ def compile_plan(plan: QueryPlan, bindings: dict[str, Binding], relations: dict[
             raise PlanError("资源不可用或表别名重复")
         binding = bindings[resource]
         columns = set(binding.fields) | set(binding.table.primary_key.columns.keys())
-        scoped = select(*(binding.table.c[key] for key in sorted(columns))).where(*binding.predicates).subquery(alias)
+        projected = (binding.projections.get(key, binding.table.c[key]) for key in sorted(columns))
+        scoped = select(*projected).where(*binding.predicates).subquery(alias)
         aliases[alias] = (resource, binding, scoped)
         return scoped
 

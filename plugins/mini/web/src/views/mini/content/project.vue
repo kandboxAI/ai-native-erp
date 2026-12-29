@@ -102,6 +102,7 @@ const detail = ref<
   | (ProjectRow & {
       contracts: ProjectContract[];
       costs: Array<{
+        is_bank_matched?: boolean;
         id: string;
         cost_name: string;
         amount: number;
@@ -346,6 +347,7 @@ const tableColumns1 = computed<TableColumnList>(() => [
 const tableColumns2 = computed<TableColumnList>(() => [
   { prop: "occurred_on", label: "日期", width: "120" },
   { prop: "cost_name", label: "直接成本", align: "right" },
+  { label: "银行核对", slot: "costSettlement", width: 120 },
   { prop: "amount", label: "金额（元）", align: "right" },
 ]);
 </script>
@@ -485,6 +487,9 @@ const tableColumns2 = computed<TableColumnList>(() => [
           {{ detail.labor_cost }}，直接成本 {{ detail.direct_cost }}，毛利
           {{ detail.gross_profit_cny }}。
         </p>
+        <p class="mb-3 text-sm">
+          其中银行已核对回款 {{ detail.bank_received_cny }} 元，直接成本 {{ detail.bank_direct_cost }} 元。
+        </p>
         <BusinessTable
           :organization-filter-visible="false"
           :data="detail.contracts"
@@ -507,14 +512,12 @@ const tableColumns2 = computed<TableColumnList>(() => [
               >
             </div>
           </template>
-          <template #cell1_6="{ row }">{{
-            row.receipts
-              .map(
-                (item: { received_on: string; amount: number }) =>
-                  `${item.received_on} ${item.amount}`,
-              )
-              .join("；")
-          }}</template>
+          <template #cell1_6="{ row }">
+            <div v-for="item in row.receipts" :key="item.id">
+              {{ item.received_on || "历史累计" }} {{ item.amount }}
+              <el-tag v-if="item.is_bank_matched" type="success" size="small">银行已核对</el-tag>
+            </div>
+          </template>
         </BusinessTable>
         <el-collapse class="business-entry-form"
           ><el-collapse-item title="新增合同" name="entry-0"
@@ -638,6 +641,10 @@ const tableColumns2 = computed<TableColumnList>(() => [
           @refresh="refreshLedger"
           :searchable="false"
         >
+          <template #costSettlement="{ row }">
+            <el-tag v-if="row.is_bank_matched" type="success" size="small">银行已核对</el-tag>
+            <span v-else>—</span>
+          </template>
         </BusinessTable>
         <el-collapse class="business-entry-form"
           ><el-collapse-item title="新增项目成本" name="entry-3"

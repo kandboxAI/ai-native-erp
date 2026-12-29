@@ -359,6 +359,11 @@ test("资金弹窗绑定当前报销单、防止重复提交，并固定成本�
     {},
     {
       get: (_target, name) => {
+        if (name === "importCashEntries") return async rows => { calls.push(rows); return {...ok,data:{saved:rows.length}}; };
+        if (name === "setEntryPurpose") return async (ids, text) => {
+          calls.push([ids, text]);
+          return {...ok, data:{count:ids.length}};
+        };
         if (name === "actReimbursement")
           return (id, body) => {
             calls.push([id, body]);
@@ -407,6 +412,10 @@ test("资金弹窗绑定当前报销单、防止重复提交，并固定成本�
       },
       "@/components/ReIcon/src/hooks": { useRenderIcon: () => null },
       "../components/BusinessTable.vue": {},
+      "../components/ClaimSettlement.vue": {},
+      "../components/BankImport.vue": {},
+      "../components/BankEvidence.vue": {},
+      "../components/ProjectCashDialog.vue": {},
       "../components/OrganizationField.vue": {},
       "@plugins/mini/web/src/api/miniContext": {
         useBusinessContext: () => undefined,
@@ -415,6 +424,7 @@ test("资金弹窗绑定当前报销单、防止重复提交，并固定成本�
       "element-plus": { ElMessage: { warning() {}, error() {}, success() {} } },
       "@plugins/mini/web/src/api/mini": { useSampleApi: () => api },
     },
+    { FileReader: class { readAsText(text) { this.result = text; this.onload(); } } },
   ).default.setup({}, { expose() {} });
   assert.equal(page.month.value, null);
   page.loans.value = [
@@ -455,14 +465,18 @@ test("资金弹窗绑定当前报销单、防止重复提交，并固定成本�
   page.postAccount.value = "old-account";
   page.openPost({ id: "claim-b", subject: "b", amount: 20 });
   assert.equal(page.postAccount.value, "");
+  const date = page.postDate.value;
+  page.postDate.value = "";
   await page.submitForm();
   assert.equal(calls.length, 0);
-  page.postAccount.value = "bank-b";
+  page.postDate.value = date;
   const pending = page.submitForm();
   await page.submitForm();
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], "claim-b");
-  assert.equal(calls[0][1].account_id, "bank-b");
+  assert.equal(calls[0][1].account_id, undefined);
+  assert.equal(calls[0][1].action, "pay");
+  assert.match(calls[0][1].paid_on, /^\d{4}-\d{2}-\d{2}$/);
   finish(ok);
   await pending;
   assert.equal(page.formDialog.value, "");
@@ -477,6 +491,33 @@ test("资金弹窗绑定当前报销单、防止重复提交，并固定成本�
   page.openForm("entry");
   assert.equal(page.entry.amount, 0);
   assert.equal(page.entry.account_id, "");
+  page.entries.value = [
+    { id:"e1", org_id:"A", needs_purpose:true, purpose_label:"待指定用途" },
+    { id:"e2", org_id:"A", purpose_label:"软件采购" },
+    { id:"e3", org_id:"A", purpose_label:"工资", purpose_locked:true },
+  ];
+  assert.deepEqual(Array.from(page.purposeLabels.value), ["工资", "软件采购"]);
+  page.purposeFilter.value = "工资";
+  assert.deepEqual(Array.from(page.filteredEntries.value, row => row.id), ["e3"]);
+  page.purposeFilter.value = "";
+  assert.equal(page.filteredEntries.value.length, 3);
+  page.editPurpose(page.entries.value);
+  assert.equal(page.purposeVisible.value,false);
+  page.editPurpose(page.entries.value.slice(0,2));
+  page.purposeText.value="云服务器";
+  await page.savePurpose();
+  assert.deepEqual(Array.from(calls.at(-1)[0]),["e1","e2"]);
+  assert.equal(calls.at(-1)[1],"云服务器");
+  page.cashImport.org_id = "A";
+  for (const [header, direction, value, code, purpose] of [
+    ["用途","支出","云服务器","other_expense","云服务器"],
+    ["分类","income","project_receipt","project_receipt","项目回款"],
+  ]) {
+    page.importFile({target:{files:[`日期,账户,方向,${header},金额,摘要\n2026-03-01,账户A,${direction},${value},100,测试`]}});
+    await new Promise(setImmediate);
+    assert.equal(calls.at(-1)[0].category_code,code);
+    assert.equal(calls.at(-1)[0].purpose,purpose);
+  }
   page.openDebt();
   page.loan.org_id = "company-kuaihe";
   page.loan.employee_id = "person-employed-at-qingdao";
@@ -528,119 +569,33 @@ test("资金弹窗绑定当前报销单、防止重复提交，并固定成本�
   app.unmount();
 });
 
-test("社保支付按费用月份筛选，认领已有流水不重复新增并保留付款公司", async () => {
-  const { descriptor } = parse(
-    readFileSync(
-      new URL(
-        "../src/views/mini/content/social-bills.vue",
-        import.meta.url,
-      ),
-      "utf8",
-    ),
-  );
+test("薪酬对账仅确认所选流水和工资册，按金额优先排序且不重复提交", async () => {
+  const { descriptor } = parse(readFileSync(new URL("../src/views/mini/components/PayrollSettlement.vue", import.meta.url), "utf8"));
   const calls = [];
-  let finish;
-  const api = {
-    listSocialBills: async () => ({ code: 0, data: [] }),
-    getCashLedger: async () => ({
-      code: 0,
-      data: {
-        accounts: [],
-        entries: [
-          {
-            id: "bank-oct",
-            org_id: "A",
-            account_id: "account-a",
-            occurred_on: "2026-10-24",
-            amount: "7000.00",
-            direction_code: "expense",
-            source_type_code: null,
-            source_id: null,
-          },
-          {
-            id: "other-org",
-            org_id: "B",
-            account_id: "account-b",
-            occurred_on: "2026-10-24",
-            amount: 7000,
-            direction_code: "expense",
-          },
-          {
-            id: "claimed",
-            org_id: "A",
-            amount: 7000,
-            direction_code: "expense",
-            source_type_code: "social_bill",
-          },
-        ],
-      },
-    }),
-    paySocialBill: (...args) => {
-      calls.push(args);
-      return new Promise((resolve) => {
-        finish = resolve;
-      });
-    },
+  const entries = [8,10].map(available => ({ available, amount: available, cash_entry_id: "bank-"+available, date: "2026-04-01", hint:"社保",counterparty:"" }));
+  const settlement = {
+    read: async () => ({ code: 0, data: { entries } }),
+    allocate: async (...args) => {calls.push(args);return {code:0};}
   };
-  const page = evaluate(
-    compileScript(descriptor, { id: "social-payment" }).content,
-    {
-      vue: { ...vue, onMounted: () => {} },
-      "../components/BusinessTable.vue": {},
-      "../components/OrganizationField.vue": {},
-      "element-plus": {
-        ElMessage: { warning() {}, error() {}, success() {} },
-        ElMessageBox: { confirm: async () => {} },
-      },
-      "@plugins/mini/web/src/api/mini": {
-        useSampleApi: () => api,
-        socialAmountLabels: {
-          pension_employee_amount: "个人养老",
-          pension_employer_amount: "单位养老",
-        },
-      },
-    },
-  ).default.setup({}, { expose() {} });
-  assert.equal(page.month.value, null);
-  const october = {
-    id: "oct",
-    bill_id: "oct",
-    org_id: "A",
-    period_month: "2026-10-01",
-    total_amount: 7000,
-    employee_amount: 2000,
-    employer_amount: 5000,
-    pending_recovery_amount: 2000,
-    paid_amount: 0,
-  };
-  page.rows.value = [
-    october,
-    { ...october, id: "nov", period_month: "2026-11-01" },
-  ];
-  assert.equal(page.filtered.value.length, 2);
-  page.month.value = "2026-10";
-  assert.equal(page.filtered.value.length, 1);
-  assert.match(page.summary(page.filtered.value), /单位承担 5,000.00 元/);
-  await page.openPayment(october, "social");
-  assert.deepEqual(
-    Array.from(page.candidates.value, (e) => e.id),
-    ["bank-oct"],
-  );
-  page.payment.mode = "existing";
-  await flush();
-  page.payment.cash_entry_id = "bank-oct";
-  await flush();
-  assert.equal(page.payment.account_id, "account-a");
-  assert.equal(page.payment.paid_on, "2026-10-24");
-  const pending = page.pay();
-  await page.pay();
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], "oct");
-  assert.equal(calls[0][1].org_id, "A");
-  assert.equal(calls[0][1].cash_entry_id, "bank-oct");
-  finish({ code: 0 });
-  await pending;
+  const page = evaluate(compileScript(descriptor, { id: "pay" }).content, {
+    vue,
+    "element-plus": { ElMessage: { success() {} }, ElMessageBox: { confirm: async () => "confirm" } },
+    "@plugins/mini/web/src/api/mini": {useSampleApi: () => ({ settlement })}
+  }).default.setup({batches:[{id:"march",org_name:"A"}],month:"2026-03"}, {expose(){}});
+  page.visible.value=true;
+  page.batch.value="march";
+  await page.load();
+  page.choose({label:"社保", kind_key:"social",remaining:10});
+  assert.equal(page.options.value[0].available,10);
+  page.selected.value="bank-10";
+  page.amount.value=10;
+  await Promise.all([page.submit(),page.submit()]);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][0],"march");
+  assert.equal(calls[0][2].cash_entry_id,"bank-10");
+  assert.equal(page.target.value,undefined);
 });
+
 test("internal employee account can be replaced and unlinked by an administrator", async () => {
   const { descriptor } = parse(
     readFileSync(
@@ -780,4 +735,107 @@ test("删除需确认、拒绝重复点击、失败不刷新，正式报销按�
   await pending;
   assert.equal(calls, 1);
   assert.equal(refreshed, 1);
+});
+
+test("合并报销按合计推荐银行支出，金额和账户冲突不提交", async () => {
+  const { descriptor } = parse(readFileSync(new URL("../src/views/mini/components/ClaimSettlement.vue", import.meta.url), "utf8"));
+  const calls = [];
+  const claims = [{id:"a", amount:"4", account_id:"bank", paid_on:"2026-03-31"},{id:"b",amount:"6"}];
+  const entries = [4,10].map(n=>({id:"e"+n,amount:String(n),date:"2026-04-02",account_id:"bank"}));
+  const claimMatch = {
+    read: async () => ({code:0, data:{claims,entries}}),
+    confirm: async (...args) => { calls.push(args); return {code:0}; },
+  };
+  const page = evaluate(compileScript(descriptor, {id:"claim-match"}).content, {
+    vue,
+    "element-plus": { ElMessage: {success(){}}, ElMessageBox: {confirm:async()=>"confirm"} },
+    "@plugins/mini/web/src/api/mini": {useSampleApi:()=>({claimMatch})},
+  }).default.setup({}, {expose(){},emit(){}});
+  await page.open(claims[0]);
+  assert.equal(page.candidates.value[0].id,"e4");
+  page.others.value=["b"];
+  assert.equal(page.candidates.value[0].id,"e10");
+  page.selected.value="e4";
+  await page.submit();
+  page.selected.value="e10";
+  page.info.value.claims[0].account_id="wrong";
+  await page.submit();
+  assert.equal(calls.length,0);
+  page.info.value.claims[0].account_id="bank";
+  assert.equal(page.dateDiff.value,true);
+  await Promise.all([page.submit(),page.submit()]);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][1],"e10");
+});
+
+test("银行原件上传携带文件名，下载按流水请求并取回原件名称", async () => {
+  const name = "四月流水.xlsx";
+  const blob = new Blob(["fixture"], {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+  const calls = [];
+  const {createSampleApi} = evaluate(
+    readFileSync(new URL("../src/api/mini.ts", import.meta.url), "utf8"), {
+      "./miniContext": {},
+      "@/utils/http": {http: {request(method, url, params, config) {
+        calls.push({method, url, params});
+        if (method === "get") {
+          assert.equal(config.responseType, "blob");
+          config.beforeResponseCallback({headers: {"content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name)}});
+          return blob;
+        }
+      }}}
+    });
+  const {bank} = createSampleApi();
+  await bank.upload("org", "dummy", name);
+  assert.equal(calls[0].params.data.file_name, name);
+  const result = await bank.download("entry");
+  assert.equal(calls[1].url, "/api/mini/bank-archives/entry/download");
+  assert.equal(result.name, name);
+  assert.equal(result.blob, blob);
+});
+
+
+test("项目回款优先认领已有同额记录，新增成本按流水结算且不能修改金额", async () => {
+  const source = readFileSync(new URL("../src/views/mini/components/ProjectCashDialog.vue", import.meta.url), "utf8");
+  const {descriptor} = parse(source);
+  assert.equal(compileTemplate({id: "cash-match", filename: "ProjectCashDialog.vue",
+    source: descriptor.template.content}).errors.length, 0);
+  const script = compileScript(descriptor, {id: "cash-match"}).content;
+  const calls = [];
+  const api = {
+    options: async id => ({ code: 0, data: { targets: [
+      {id: "contract", candidates: [{id:"receipt", same_day:true}], can_create:false},
+      {id: "project", candidates: [], can_create:true},
+    ]}}),
+    match: async (id, body) => {
+      calls.push([id, {...body}]);
+      return {code:0};
+    }
+  };
+  const component = evaluate(script, {
+    vue: {...vue, onMounted() {}},
+    "element-plus": {ElMessage: {success(){}, error(message) {throw new Error(message);}}},
+    "@/utils/http": {getHttpErrorMessage: e => e.message},
+    "@plugins/mini/web/src/api/mini": {useSampleApi: () => ({projectCash:api})},
+  }).default;
+  const setup = direction_code => component.setup(
+    {entry: {id: direction_code, direction_code, amount: 80}}, {expose(){},emit(){}});
+  const income = setup("income");
+  await income.load();
+  income.targetId.value = "contract";
+  income.choose();
+  assert.equal(income.valid.value,false);
+  income.selection.value = "new";
+  await income.save();
+  assert.equal(calls.length,0);
+  income.selection.value = "receipt";
+  await income.save();
+  assert.deepEqual(calls[0],["income", {target_id:"contract",existing_id:"receipt",confirmed:true}]);
+  const expense = setup("expense");
+  await expense.load();
+  expense.targetId.value = "project";
+  expense.choose();
+  assert.equal(expense.valid.value,false);
+  expense.costName.value = " 外包 ";
+  await expense.save();
+  assert.deepEqual(calls[1],["expense",{target_id:"project",cost_name:"外包",confirmed:true}]);
 });

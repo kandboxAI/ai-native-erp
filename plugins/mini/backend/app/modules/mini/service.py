@@ -204,7 +204,7 @@ async def calculate(org_id: UUID, user_id: UUID | None, month: str) -> dict:
         await social_repository.lock_org(session, org_id)
         bill = await social_repository.bill(session, org_id, period=period)
         if bill and bill.status_code != "confirmed":
-            raise AppException(message="请先核对并确认当月社保缴费单", status_code=409)
+            bill = None
         bill_lines = {row.employee_id: row for row in await social_repository.lines(session, org_id, bill.id)} if bill else {}
         payroll = await repository.get_payroll(session, org_id, period)
         if payroll and payroll.status_code == "closed":
@@ -274,16 +274,17 @@ async def calculate(org_id: UUID, user_id: UUID | None, month: str) -> dict:
                 adjust_amount=adjust,
                 absence_amount=absence,
             )
-            if bill:
-                line = bill_lines.get(employee_id)
-                social = {key: getattr(line, key) if line else Decimal("0") for key in social_service.AMOUNTS}
+            if old and old.contribution_reason:
+                social = {key: getattr(old, key) for key in social_service.AMOUNTS}
+            elif employee_id in bill_lines:
+                line = bill_lines[employee_id]
+                social = {key: getattr(line, key) for key in social_service.AMOUNTS}
             else:
                 basis = await social_repository.current_basis(session, org_id, employee_id, period)
                 if basis:
                     social = social_service.estimate(basis.social_base, basis.housing_base, plans.get(basis.social_plan_id, {}))
                 else:
                     social = calc.social_amounts(salary.social_base, plans.get(salary.social_plan_id, {}))
-                warnings.append(f"{person['full_name']}社保暂按基数预估，建议生成并确认当月缴费单")
             prior_gross, prior_tax, prior_special = await repository.prior_tax(session, org_id, employee_id, period.year, period)
             hired = date.fromisoformat(person["hire_date"])
             months = calc.tax_months(period.month, hired.year, hired.month, period.year)
@@ -333,6 +334,7 @@ async def calculate(org_id: UUID, user_id: UUID | None, month: str) -> dict:
                 "injury_employer_amount": social["injury_employer_amount"],
                 "medical_employer_amount": social["medical_employer_amount"],
                 "housing_employer_amount": social["housing_employer_amount"],
+                "contribution_reason": old.contribution_reason if old else None,
                 "employer_cost_amount": cost,
             })
             if attend and attend.actual_days > attend.expected_days > 0:
@@ -365,7 +367,11 @@ async def payroll_lines(org_id: UUID, month: str, employee_id: UUID | None = Non
         slips = await repository.list_payslips(session, payroll.id, employee_id)
         people = await repository.names_by_employee(session, [row.employee_id for row in slips])
         banks = await repository.bank_masks(session, [row.employee_id for row in slips])
-        return {"payroll_id": str(payroll.id), "status_code": payroll.status_code, "lines": [_line(row, people, banks) for row in slips]}
+        lines = [_line(row, people, banks) for row in slips]
+        if employee_id is not None:
+            for line in lines:
+                line.pop("contribution_reason", None)
+        return {"payroll_id": str(payroll.id), "status_code": payroll.status_code, "lines": lines}
 
 
 async def update_line(org_id: UUID, user_id: UUID | None, payslip_id: UUID, payload: dict) -> dict:
@@ -393,6 +399,14 @@ async def update_line(org_id: UUID, user_id: UUID | None, payslip_id: UUID, payl
             overtime_amount=slip.overtime_amount, software_amount=slip.software_amount, travel_amount=slip.travel_amount,
             other_amount=slip.other_amount, adjust_amount=slip.adjust_amount, absence_amount=slip.absence_amount,
         )
+        if contributions := payload.get("contributions"):
+            from .social_service import AMOUNTS
+            reason = contributions["reason"].strip()
+            if not reason:
+                raise AppException("请填写缴费调整原因", 422)
+            for field in AMOUNTS:
+                setattr(slip, field, contributions[field])
+            slip.contribution_reason = reason
         if payload.get("tax_amount") is not None:
             tax = calc.money(payload["tax_amount"])
             if tax < 0:
@@ -430,12 +444,11 @@ async def update_line(org_id: UUID, user_id: UUID | None, payslip_id: UUID, payl
 async def close_payroll(org_id: UUID, user_id: UUID | None, month: str) -> dict:
     period = _month(month)
     async with get_session_context() as session:
-        from . import social_repository, social_service
+        from . import social_repository
         await social_repository.lock_org(session, org_id)
         payroll = await repository.get_payroll(session, org_id, period)
         if payroll is None:
             raise AppException(message="请先核算该月工资", status_code=422)
-        await social_service.assert_payroll_matches(session, org_id, payroll)
         payroll.status_code = "closed"
         payroll.updated_by, payroll.updated_at = user_id, utc_now()
         session.add(payroll)
@@ -676,6 +689,12 @@ async def project_detail(org_id: UUID, project_id: UUID) -> dict:
         received = {}
         for row in receipts:
             received[row.contract_id] = received.get(row.contract_id, Decimal("0")) + row.amount
+        from . import project_settlement_repository as settlement
+        linked = await settlement.active_links(session, org_id, project_id=project_id)
+        receipt_ids = {link.receipt_id for link in linked if link.receipt_id}
+        cost_ids = {link.cost_id for link in linked if link.cost_id}
+        bank_received = sum((r.amount for r in receipts if r.id in receipt_ids), Decimal("0.00"))
+        bank_cost = sum((r.amount for r in costs if r.id in cost_ids), Decimal("0.00"))
         contract_rows = []
         for row in contracts:
             got = received.get(row.id, Decimal("0"))
@@ -684,9 +703,13 @@ async def project_detail(org_id: UUID, project_id: UUID) -> dict:
                 "received_amount": float(got),
                 "receivable_amount": float(calc.receivable(row.total_amount, got)),
                 "plans": [repository.dump_model(item) for item in plans if item.contract_id == row.id],
-                "receipts": [repository.dump_model(item) for item in receipts if item.contract_id == row.id],
+                "receipts": [dict(repository.dump_model(item), is_bank_matched=item.id in receipt_ids)
+                             for item in receipts if item.contract_id == row.id],
             })
-        return {**_summary(project, contracts, receipts, costs, labor), "contracts": contract_rows, "costs": [repository.dump_model(row) for row in costs]}
+        return {**_summary(project, contracts, receipts, costs, labor),
+                "bank_received_cny": str(bank_received), "bank_direct_cost": str(bank_cost),
+                "contracts": contract_rows, "costs": [
+                    dict(repository.dump_model(row), is_bank_matched=row.id in cost_ids) for row in costs]}
 
 
 async def add_contract(org_id: UUID, user_id: UUID | None, project_id: UUID, payload: dict) -> dict:
@@ -722,9 +745,19 @@ async def add_plan(org_id: UUID, user_id: UUID | None, contract_id: UUID, payloa
         return repository.dump_model(row)
 
 
+async def _check_manual_project_record(session, org, target_id, payload, income):
+    from . import project_settlement_repository as settlement, social_repository
+    await social_repository.lock_org(session, org)
+    day = date.fromisoformat(payload["received_on" if income else "occurred_on"])
+    amount = Decimal(str(payload["amount"]))
+    if await settlement.already_settled(session, org, target_id, day, amount, income):
+        raise AppException("已有同日同额的银行关联记录，请在收支流水中核对，避免重复登记", 409)
+
+
 async def add_project_receipt(org_id: UUID, user_id: UUID | None, contract_id: UUID, payload: dict) -> dict:
     async with get_session_context() as session:
         await _require_contract(session, org_id, contract_id)
+        await _check_manual_project_record(session, org_id, contract_id, payload, True)
         row = await repository.add_receipt(session, org_id, contract_id, {
             "received_on": date.fromisoformat(payload["received_on"]),
             "amount": Decimal(str(payload["amount"])),
@@ -738,6 +771,7 @@ async def add_project_cost(org_id: UUID, user_id: UUID | None, project_id: UUID,
     async with get_session_context() as session:
         if await repository.get_project(session, org_id, project_id) is None:
             raise AppException(message="项目不存在", status_code=404)
+        await _check_manual_project_record(session, org_id, project_id, payload, False)
         row = await repository.add_cost(session, org_id, project_id, {
             "cost_name": payload["cost_name"],
             "amount": Decimal(str(payload["amount"])),
@@ -804,6 +838,30 @@ async def cash_ledger(org_id: UUID, month: str | None = None) -> dict:
         checkpoints = await repository.list_checkpoints(session, org_id)
         names = {row.id: row.account_name for row in accounts}
         month_entries = [row for row in entries if period is None or period <= row.occurred_on <= end]
+        from app.framework.harness_context import is_model_request
+        from . import cash_purpose_service as purposes
+        from . import bank_repository
+        from .bank_parser import ZONE
+        model_request = is_model_request()
+        evidence = await bank_repository.ledger_lines(session, org_id, period, end) if not model_request else {}
+        linked = await purposes.links(session, org_id) if not model_request else {}
+        options = sorted({label for r in entries if r.id not in linked and not r.source_type_code and (label := purposes.assigned(r.purpose))}) if not model_request else []
+        def ledger_entry(row):
+            data = repository.dump_model(row)
+            data["account_name"] = names.get(row.account_id, "")
+            if model_request:
+                data.pop("purpose", None)
+                data.pop("summary", None)
+            else:
+                if line := evidence.get(row.id):
+                    data["bank"] = dict(**purposes.bank_details(line), counterparty=line.counterparty_masked,
+                                        occurred_at=line.occurred_at.astimezone(ZONE).strftime("%Y-%m-%d %H:%M:%S"),
+                                        balance=str(line.balance), row_no=line.row_no,
+                                        archive_row_no=line.archive_row_no, has_archive=line.archive_id is not None)
+                data["purpose"] = purposes.assigned(row.purpose)
+                data["purpose_label"], data["purpose_locked"] = purposes.display(row, linked)
+                data["needs_purpose"] = data["purpose_label"] == purposes.PENDING
+            return data
         month_income, month_expense = _sums(month_entries)
         account_rows = []
         for account in accounts:
@@ -832,7 +890,8 @@ async def cash_ledger(org_id: UUID, month: str | None = None) -> dict:
             "month_expense": float(month_expense),
             "month_net": float(calc.book_balance(0, month_income, month_expense)),
             "accounts": account_rows,
-            "entries": [{**repository.dump_model(row), "account_name": names.get(row.account_id, "")} for row in month_entries],
+            "entries": [ledger_entry(row) for row in month_entries],
+            "purpose_options": options,
             "checkpoints": checks,
         }
 
@@ -854,6 +913,7 @@ async def save_cash_account(org_id: UUID, user_id: UUID | None, payload: dict) -
 
 
 async def _write_entry(session, org_id: UUID, user_id: UUID | None, payload: dict):
+    from .cash_purpose_service import clean
     amount = Decimal(str(payload["amount"]))
     _check_entry(payload["direction_code"], payload["category_code"], amount)
     await _account(session, org_id, UUID(str(payload["account_id"])))
@@ -866,6 +926,7 @@ async def _write_entry(session, org_id: UUID, user_id: UUID | None, payload: dic
         "occurred_on": date.fromisoformat(occurred) if isinstance(occurred, str) else occurred,
         "direction_code": payload["direction_code"],
         "category_code": payload["category_code"],
+        "purpose": clean(payload.get("purpose")),
         "amount": amount,
         "summary": payload.get("summary") or None,
         "project_id": project_id,
@@ -1057,7 +1118,7 @@ async def create_reimbursement(org_id: UUID, user_id: UUID | None, payload: dict
         return repository.dump_model(row)
 
 
-async def reimbursement_action(org_id: UUID, user_id: UUID | None, reimbursement_id: UUID, action: str, account_id: UUID | None) -> dict:
+async def reimbursement_action(org_id: UUID, user_id: UUID | None, reimbursement_id: UUID, action: str, account_id: UUID | None, paid_on: date | None = None, payment_note: str | None = None) -> dict:
     async with get_session_context() as session:
         row = await repository.get_reimbursement(session, org_id, reimbursement_id)
         if row is None:
@@ -1069,28 +1130,26 @@ async def reimbursement_action(org_id: UUID, user_id: UUID | None, reimbursement
             row.status_code = "submitted"
         elif action == "reject" and row.status_code == "submitted":
             row.status_code = "rejected"
-        elif action == "post" and row.status_code == "submitted":
-            if account_id is None:
-                raise AppException(message="入账需要选择付款账户", status_code=422)
-            await _account(session, org_id, account_id)
-            await _write_entry(session, org_id, user_id, {
-                "account_id": account_id,
-                "occurred_on": date.today(),
-                "direction_code": "expense",
-                "category_code": "reimbursement",
-                "amount": row.amount,
-                "summary": row.subject,
-                "source_type_code": "reimbursement",
-                "source_id": row.id,
-            })
+        elif action == "approve" and row.status_code == "submitted":
+            row.status_code = "pending_payment"
+        elif action == "pay" and row.status_code == "pending_payment":
+            from app.framework.datetime_local import local_now
+            today = local_now().date()
+            if paid_on and paid_on > today:
+                raise AppException("付款日期不能晚于今天", 422)
+            if account_id:
+                await _account(session, org_id, account_id)
+            row.paid_on = paid_on or today
             row.account_id = account_id
-            row.status_code = "posted"
+            row.payment_note = (payment_note or "").strip() or None
+            row.status_code = "paid"
         else:
             raise AppException(message="当前状态不能执行该操作", status_code=409)
         row.updated_by, row.updated_at = user_id, utc_now()
         session.add(row)
+        result = repository.dump_model(row)
         await session.commit()
-        return repository.dump_model(row)
+        return result
 
 
 async def fixed_costs(org_id: UUID) -> list[dict]:
@@ -1146,7 +1205,7 @@ async def social_plans(org_id: UUID) -> list[dict]:
         return [repository.dump_model(row) for row in await repository.list_plans(session, org_id)]
 
 
-from .social_service import (social_bases, save_social_basis, social_bills, generate_social_bill, social_bill_detail, update_social_bill, confirm_social_bill, pay_social_bill, pay_payroll)
+from .social_service import (social_bases, save_social_basis, social_bills, social_bill_detail)
 
 
 async def add_reimbursement_files(org_id, user_id, reimbursement_id, payload, *, actor):

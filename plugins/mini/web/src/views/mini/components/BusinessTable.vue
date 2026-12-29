@@ -49,6 +49,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   refresh: [];
   reset: [];
+  "selection-change": [rows: any[]];
   "update:organization": [value: string];
   "update:page": [value: number];
   "update:pageSize": [value: number];
@@ -94,10 +95,9 @@ const pageSize = computed({
 const fullscreen = ref(false);
 const deleting = ref(false);
 function canDelete(row: any) {
-  if (props.deleteResource === "social-bills")
-    return !!row.bill_id && row.status_code === "draft" && !row.cash_entry_id;
   return (
     !!row.id &&
+    (props.deleteResource !== "project-costs" || !row.is_bank_matched) &&
     (props.deleteResource !== "reimbursements" ||
       ["draft", "rejected"].includes(row.status_code))
   );
@@ -352,6 +352,7 @@ watch(columnKey, () => {
           :loading="loading"
           :size="size"
           :data="pageRows"
+          @selection-change="emit('selection-change', $event)"
           :columns="dynamicColumns"
           align-whole="left"
           table-layout="fixed"

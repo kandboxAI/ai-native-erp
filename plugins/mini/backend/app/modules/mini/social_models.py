@@ -86,3 +86,18 @@ class PayrollPayment(FinanceRow, table=True):
     )
     payroll_id: UUID = Field(foreign_key="mini_payroll.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "已封账工资册；不在重算时创建新付款"})
     cash_entry_id: UUID = Field(foreign_key="mini_cash_entry.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "工资实际支付流水；付款日期以该流水为准"})
+
+class PayrollAllocation(FinanceRow, table=True):
+    """银行支出分配到工资行或公司月度缴费。"""
+    __tablename__ = "mini_payroll_allocation"
+    __table_args__ = (
+        Index("idx_mini_payroll_allocation_org_id_payroll_id", "org_id", "payroll_id"),
+        Index("idx_mini_payroll_allocation_cash_entry_id", "cash_entry_id"),
+        CheckConstraint("amount > 0", name="positive_amount"),
+        {"comment": "薪酬对账：一行代表一笔已导入支出分配至一条工资或一项公司月度缴费，不生成资金流水"},
+    )
+    payroll_id: UUID = Field(foreign_key="mini_payroll.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属月份工资册"})
+    payslip_id: UUID | None = Field(default=None, foreign_key="mini_payslip.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "工资明细，仅实发工资关联个人，缴费与个税为空"})
+    cash_entry_id: UUID = Field(foreign_key="mini_cash_entry.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "银行导入或认领的实际支出"})
+    kind_key: str = Field(max_length=16, sa_column_kwargs={"comment": "固定核对项：salary 工资、social 社保、housing 公积金、tax 个税"})
+    amount: Decimal = _money("本次分配金额（元），敏感：薪酬")

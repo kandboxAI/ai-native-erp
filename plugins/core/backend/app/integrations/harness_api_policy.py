@@ -257,6 +257,8 @@ def route_catalog(current_user: AuthenticatedUser, routes=None) -> dict[str, Any
         if not permitted(operation["permissions"], current_user):
             continue
         entry = {"method": operation["method"], "path": operation["path"], "parameters": operation["parameters"]}
+        if operation.get("upload"):
+            entry["upload"] = operation["upload"]
         if operation["resource"]:
             entry["response_resource"] = operation["resource"]
         (read if operation["mode"] == "read" else write).append(entry)

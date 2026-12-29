@@ -104,6 +104,7 @@ def compile_catalog() -> list[dict[str, Any]]:
     # Retrieval reads generated static contracts, not a fresh OpenAPI inventory.
     # Each contract is intersected with live permission and output policy first.
     for operation in static_operations():
+        upload = operation.get("upload")
         resource_name = operation["resource"]
         resource = "resource:" + resource_name if resource_name else None
         label = semantics.resources[resource_name].label if resource_name in semantics.resources else operation["summary"] or operation["path"]
@@ -121,8 +122,10 @@ def compile_catalog() -> list[dict[str, Any]]:
                           "relations": [], "capabilities": [operation["mode"]],
                           "permissions_any": [], "dependencies": [resource] if resource else [],
                           "recipe": {"http_permissions": operation["permissions"]},
-                          "execution": {"tool": "erp_api", "method": operation["method"], "path": operation["path"]},
-                          "parameters": operation["parameters"], "response_resource": resource})
+                          "execution": ({"tool": "erp_upload_file", "path": operation["path"]} if upload else
+                                        {"tool": "erp_api", "method": operation["method"], "path": operation["path"]}),
+                          "parameters": upload_parameters(operation) if upload else operation["parameters"],
+                          "response_resource": resource})
     for name, metric in sorted(semantics.metrics.items()):
         if metric.resource not in RESOURCES:
             raise ValueError("Metric references an unapproved resource")
@@ -153,6 +156,10 @@ def authorized_catalog(documents: list[dict[str, Any]], user: AuthenticatedUser)
         from app.framework.harness_http import permitted as permissions_match
         groups = (doc.get("recipe") or {}).get("http_permissions", [])
         owner = doc.get("plugin_key")
+        if doc["kind"] == "resource":
+            spec = RESOURCES.get(doc["id"].removeprefix("resource:"))
+            if spec is None or not resource_authorized(spec, user):
+                return False
         if owner is not None and owner not in user.enabled_plugin_keys:
             return False
         return permissions_match(groups, user) and (not doc["permissions_any"] or any(p in user.permissions for p in doc["permissions_any"]))
@@ -179,3 +186,19 @@ def validate_query(query: QueryRequest, user: AuthenticatedUser) -> None:
         raise HTTPException(400, "The grouped result reserves value for the aggregate")
     if query.aggregate:
         aggregate_column(spec, query.aggregate, allowed)
+
+
+def upload_parameters(operation):
+    """Advertise only fields the caller supplies, without transport bytes or generated metadata."""
+    upload = operation["upload"]
+    params = operation["parameters"]
+    body = params["body"]
+    return {
+        **{key: spec for key, spec in params.items() if key != "body"},
+        "file_path": {"type": "string", "extensions": sorted(upload["types"]), "max_bytes": upload["max_bytes"]},
+        "body": {"type": "object",
+                 "properties": {key: body["properties"][key] for key in upload["body_fields"]},
+                 "required": [key for key in body.get("required", []) if key in upload["body_fields"]]},
+        "files": {"type": "array", "maxItems": upload["max_files"],
+                  "description": "批量时用 files 代替 file_path 和 body，每项包含 file_path 和可选 body。"},
+    }

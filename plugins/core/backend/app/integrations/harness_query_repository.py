@@ -8,7 +8,7 @@ data scope from ``app.auth.scope_filters`` (``org_id``).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
@@ -20,6 +20,7 @@ from resource_query.compiler import is_text_type
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import SQLModel
 
+from app.auth.data_scope import effective_data_scope
 from app.auth.schemas import AuthenticatedUser
 from app.auth.scope_filters import alive_condition, table_scope_condition
 from app.framework.db.registry import import_all_models
@@ -43,6 +44,9 @@ class QueryResource:
     api_entity: str | None = None
     plugin_key: str | None = None
     domain: str = "system"
+    allowed_scopes: tuple[str, ...] | None = None
+    required_permissions: tuple[str, ...] = ()
+    projections: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def table_name(self) -> str:
@@ -83,11 +87,22 @@ def _build_resources() -> dict[str, QueryResource]:
     result: dict[str, QueryResource] = {}
     for name, item in declarations.items():
         _validate(name, models[name])
-        # 资源仍须登记权限与范围，字段直接来自模型，不再另设隐私白名单。
+        # 仅对显式选择限制的提供器启用。注册错误不能回退到全部模型字段。
         fields = tuple(column.name for column in models[name].__table__.columns
                        if column.name in models[name].model_fields)
+        if item.definition.restrict_to_fields:
+            declared = item.definition.fields
+            if not declared or len(set(declared)) != len(declared) or set(declared) - set(fields):
+                raise RuntimeError(f"Invalid Harness field declaration for {name}")
+            fields = declared
+        projections = {}
+        for key, project in item.definition.field_projections:
+            if key not in fields or key in projections or key in models[name].__table__.primary_key.columns:
+                raise RuntimeError(f"Invalid Harness projection for {name}.{key}")
+            projections[key] = project(getattr(models[name], key)).label(key)
         result[name] = QueryResource(name, models[name], item.definition.permission, fields,
-                                     item.definition.api_entity, item.plugin_key, item.domain)
+                                     item.definition.api_entity, item.plugin_key, item.domain,
+                                     item.definition.allowed_scopes, item.definition.required_permissions, projections)
     return result
 
 
@@ -95,7 +110,11 @@ RESOURCES = _build_resources()
 
 
 def resource_authorized(spec: QueryResource, user: AuthenticatedUser) -> bool:
-    return spec.permission in user.permissions and (spec.plugin_key is None or spec.plugin_key in user.enabled_plugin_keys)
+    if spec.permission not in user.permissions or (spec.plugin_key and spec.plugin_key not in user.enabled_plugin_keys):
+        return False
+    return all(key in user.permissions and (
+        spec.allowed_scopes is None or effective_data_scope(key, user.permission_scopes) in spec.allowed_scopes
+    ) for key in (spec.permission, *spec.required_permissions))
 
 
 def readable_fields(spec: QueryResource) -> tuple[str, ...]:
@@ -103,7 +122,7 @@ def readable_fields(spec: QueryResource) -> tuple[str, ...]:
 
 
 def _column(spec: QueryResource, field: str):
-    return getattr(spec.table_model, field)
+    return spec.projections[field] if field in spec.projections else getattr(spec.table_model, field)
 
 
 def _column_value(spec: QueryResource, field: str, value: Any) -> Any:
@@ -198,7 +217,7 @@ async def read_query(spec: QueryResource, request: QueryRequest, current_user: A
         if request.aggregate is not None:
             expression = aggregate_column(spec, request.aggregate, allowed)
             if request.group_by:
-                columns = [getattr(table, field) for field in request.group_by]
+                columns = [_column(spec, field) for field in request.group_by]
                 statement = select(*columns, expression.label("value")).select_from(table).where(*where)
                 statement = statement.group_by(*columns).order_by(*columns).limit(request.limit + 1).offset(request.offset)
                 groups = [dict(row) for row in (await session.execute(statement)).mappings().all()]

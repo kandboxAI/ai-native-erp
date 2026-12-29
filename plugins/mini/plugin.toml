@@ -2,7 +2,7 @@ source_layout = "contained"
 key = "mini"
 name = "经营"
 layer = "L3"
-version = "0.1.8"
+version = "0.1.12"
 requires = ["knowledge>=0.5.4"]
 module_codes = ["mini"]
 module_names = ["mini"]
@@ -20,4 +20,4 @@ package_files = ["web/src/api/mini.ts", "web/src/api/miniContext.ts", "web/src/a
 [configuration]
 env_prefix = "MINI_"
 template = "config/.env.example"
-secret_keys = []
+secret_keys = ["MINI_BANK_ARCHIVE_KEY"]

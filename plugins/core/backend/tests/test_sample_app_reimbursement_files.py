@@ -82,7 +82,7 @@ def test_binding_failure_prevents_reimbursement_commit(env):
     env.session.commit.assert_not_awaited()
 
 
-@pytest.mark.parametrize("status", ["submitted", "posted"])
+@pytest.mark.parametrize("status", ["submitted", "pending_payment", "paid", "posted"])
 def test_finalized_attachment_cannot_be_changed(env, status):
     env.row.status_code = status
     with pytest.raises(AppException):
@@ -114,15 +114,16 @@ def test_file_checker_requires_plugin_and_business_permission(monkeypatch):
     assert run(reimbursement_files.can_read(None, user, uuid4())) is True
 
 
-@pytest.mark.parametrize("change", ["other_user", "expired", "other_scene", "bound"])
+@pytest.mark.parametrize("change", ["other_user", "expired", "other_scene", "bound", "other_org"])
 def test_pending_invoice_recheck_denies_invalid_files(monkeypatch, change):
     from datetime import timedelta
     from app.modules.file import service as file_module
     from app.framework.datetime_local import local_now
-    user=SimpleNamespace(user_id=uuid4())
-    org_id=uuid4()
-    row=SimpleNamespace(uploader_user_id=user.user_id,org_id=org_id,status_code="pending",scene_code=reimbursement_files.SCENE,
+    user=SimpleNamespace(user_id=uuid4(), org_id=uuid4())
+    org_id=user.org_id
+    row=SimpleNamespace(uploader_user_id=user.user_id, org_id=org_id, status_code="pending", scene_code=reimbursement_files.SCENE,
                         expires_at=local_now()+timedelta(hours=1))
+    if change=="other_org": row.org_id=uuid4()
     if change=="other_user": row.uploader_user_id=uuid4()
     if change=="expired": row.expires_at=local_now()-timedelta(seconds=1)
     if change=="other_scene": row.scene_code="not_invoice"
@@ -130,3 +131,22 @@ def test_pending_invoice_recheck_denies_invalid_files(monkeypatch, change):
     monkeypatch.setattr(file_module.repository,"upload_for_ingest",AsyncMock(return_value=row))
     with pytest.raises(AppException):
         run(file_module.service.read_pending_for_ingest(None,uuid4(),user=user,org_id=org_id,scene_code=reimbursement_files.SCENE))
+
+
+def test_pending_items_returns_only_requested_integrity_in_order(monkeypatch):
+    from datetime import timedelta
+    from app.modules.file import service as files
+    from app.framework.datetime_local import local_now
+    user = SimpleNamespace(org_id=uuid4(), user_id=uuid4())
+    ids = [uuid4(), uuid4()]
+    rows = {i: SimpleNamespace(id=i, uploader_user_id=user.user_id, org_id=user.org_id,
+        status_code="pending", scene_code=reimbursement_files.SCENE, content_md5="test",
+        expires_at=local_now()+timedelta(hours=1)) for i in ids}
+    monkeypatch.setattr(files.repository, "upload_for_ingest", AsyncMock(side_effect=lambda _, i: rows[i]))
+    monkeypatch.setattr(files, "file_item", lambda row: {"id": str(row.id)})
+    args = dict(user=user, scene_code=reimbursement_files.SCENE)
+    assert run(files.service.pending_items(None, ids, **args)) == [{"id": str(i)} for i in ids]
+    assert run(files.service.pending_items(None, ids, include_integrity=True, **args)) == [
+        {"id": str(i), "content_md5": "test"} for i in ids]
+    with pytest.raises(AppException):
+        run(files.service.pending_items(None, [ids[0], ids[0]], **args))

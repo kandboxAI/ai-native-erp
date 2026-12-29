@@ -17,9 +17,14 @@ from app.framework.plugin_manifest import builtin_plugin_manifests
 class AiQueryResourceDef:
     table_name: str
     permission: str
-    fields: tuple[str, ...]  # 兼容已发布提供器；实际可查询字段由 ORM 模型生成。
+    fields: tuple[str, ...]  # 未启用显式字段限制的旧提供器仍沿用 ORM 字段。
     api_entity: str | None = None
     additional_filters: Callable[[Any, Any], tuple[Any, ...]] | None = None
+    restrict_to_fields: bool = False
+    allowed_scopes: tuple[str, ...] | None = None
+    required_permissions: tuple[str, ...] = ()
+    # 由业务提供器声明受保护字段的 SQL 投影，适用于选择、过滤、排序、聚合和关联。
+    field_projections: tuple[tuple[str, Callable[[Any], Any]], ...] = ()
 
 
 @dataclass(frozen=True)

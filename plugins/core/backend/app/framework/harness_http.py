@@ -27,6 +27,21 @@ class StrictPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class FileUpload(StrictPolicy):
+    """Approved POST payload: content_base64 plus optional filename, MIME and business fields."""
+    types: dict[str, str] = Field(min_length=1, max_length=64)
+    max_bytes: int = Field(ge=1, le=20 * 1024 * 1024)
+    max_files: int = Field(default=1, ge=1, le=10)
+    body_fields: tuple[str, ...] = ()
+    with_metadata: bool = False
+    receipt_path: str | None = Field(default=None, pattern=r"^/api/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)+$")
+
+    def __call__(self, endpoint):
+        """Attach metadata only. The HTTP registry still decides write access."""
+        endpoint.__harness_upload__ = self
+        return endpoint
+
+
 class ModulePolicy(StrictPolicy):
     read_actions: list[str] = Field(default_factory=lambda: ["list", "detail", "read"])
     write_actions: list[str] = Field(default_factory=list)
@@ -238,6 +253,7 @@ class HttpOperation:
     response_schema: dict[str, Any] = field(default_factory=dict)
     response_policy: str = "approved_fields"
     max_request_bytes: int = DEFAULT_REQUEST_BYTES
+    upload: FileUpload | None = None
 
 
 @dataclass
@@ -406,6 +422,20 @@ def compile_http_registry(routes, policy: HttpPolicy, resources: dict[str, Resou
             if body:
                 operation.parameters["body"] = {"in": "body", "required": body.get("required", False),
                                                  **safe_schema(body.get("content", {}).get("application/json", {}).get("schema", {}), components, scalar=scalar)}
+            upload = getattr(operation.route.endpoint, "__harness_upload__", None)
+            if upload and operation.method == "POST" and operation.mode == "write":
+                reserved = {"content_base64", "request_no", "file_name", "content_type"}
+                supplied = {"content_base64", *upload.body_fields}
+                if upload.with_metadata:
+                    supplied.update(("file_name", "content_type"))
+                if upload.receipt_path:
+                    supplied.add("request_no")
+                fields = operation.parameters.get("body", {}).get("properties", {})
+                if not supplied <= fields.keys() or reserved.intersection(upload.body_fields):
+                    raise ValueError(f"上传字段与请求模型不匹配：{operation.route.path}")
+                operation.upload = upload
+                if operation.max_request_bytes == DEFAULT_REQUEST_BYTES and f"POST {operation.route.path}" not in policy.routes:
+                    operation.max_request_bytes = 4 * ((upload.max_bytes + 2) // 3) + 16384
             if operation.response_policy == "recursive_filter":
                 response = next((value for status, value in contract.get("responses", {}).items() if str(status).startswith("2")), {})
                 declared = safe_schema(response.get("content", {}).get("application/json", {}).get("schema", {}), components, scalar=scalar)

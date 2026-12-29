@@ -18,7 +18,7 @@ EDU 统一包将 hr/ar/fac/tkt 提供器及受控表、接口归入 edu，保留
 
 通用 ERP 工具使用 `erp_api`、`erp_discover`、`erp_query` 和 `erp_open_page`。ERP 与 Harness 须配套更新。工具标识会影响发现目录的版本，已启用向量检索的租户按下文重新发布索引。
 
-插件通过 ai_catalog.py 和语义定义登记表、权限、关联与指标；已登记表的可查询字段来自实际 ORM 模型，不再使用额外的隐私字段白名单或敏感注释拦截。接口快照发布允许的 API 及参数，页面跳转读取授权菜单。范围仍受部署组合、租户启停、权限和数据范围限制，不自动登记全部数据库表，不开放任意 SQL。
+插件通过 ai_catalog.py 和语义定义登记表、权限、关联与指标；已登记表默认从 ORM 模型获取字段。插件可用 `restrict_to_fields` 限定字段、用 `required_permissions` 增加必需授权，并用 `field_projections` 为字段声明受保护的查询表达式。单表和关联查询的读取、筛选、排序及聚合均使用该表达式。接口快照发布允许的 API 及参数，页面跳转读取授权菜单。范围仍受部署组合、租户启停、权限和数据范围限制，不自动登记全部数据库表，不开放任意 SQL。
 
 设计文档不自动进入检索。修改模型/接口、更新插件、切换部署或更改审核定义后，需要同步；启动和迁移不会自动调用模型。
 
@@ -125,3 +125,21 @@ HARNESS_EMBEDDING_SEND_DIMENSIONS=true
 [插件接入](business-plugin-integration.md) · [套件说明](business-suites.md) · [完整命令与非交互参数](plugin-commands.md)
 
 接口策略更新后在 `plugins/core/backend/` 离线执行 `python -m app.integrations.harness_http_cli sync` 并重启 ERP 后端；该命令不访问数据库或外部模型。启用的向量索引按本文流程在确认目标租户后重新发布，历史会话中已删除的字段不会自动恢复。
+
+## ERP 插件声明本地文件上传
+
+本地客户端从 `erp_discover` 获取 `execution.tool=erp_upload_file` 后，用具体 POST 路径单独查询上传规则。仅当前租户已启用、授权、快照匹配的可写接口可用。声明不会赋予额外的写权限。未声明上传的端点仍使用原有调用方式。
+
+```python
+@router.post("/imports", dependencies=guard, summary="暂存待复核的导入文件")
+@FileUpload(types={"csv": "text/csv"}, max_bytes=1024 * 1024,
+            body_fields=("org_id",), with_metadata=True)
+async def stage(body: ImportBody, user=Depends(business_user)):
+    ...
+```
+
+从 `app.framework.harness_http` 导入 FileUpload。types 的键使用不带点的小写扩展名。业务请求模型须接收 content_base64，开启 with_metadata 时还要接收 file_name、content_type。body_fields 仅列出允许智能体补充的短字符串或数字字段。max_files 默认为 1，最多 10，客户端对每份原件单独 POST。业务服务仍需自行检查内容、解析限制、组织、对象权限和累计数量。
+
+可选 receipt_path 指向按 request_no 查询本人回执的已授权 GET。启用后 POST 模型也需接受 request_no。工具自动生成请求编号，回执只取 id、revision、count。没有回执的接口只返回逐项状态。结果不确定时先核对原请求，不自动重发。
+
+声明进入操作契约摘要，调整后同步 HTTP 目录及目标租户的检索索引。桌面端和代理需要容纳编码后的请求，客户端单文件上限 20 MiB，整个请求上限 28,000,000 字节。企业可在 HTTP 策略中设置更严格的请求上限。

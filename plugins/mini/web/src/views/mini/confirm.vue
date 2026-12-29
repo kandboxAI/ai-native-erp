@@ -27,6 +27,8 @@ const expenseStatus: Record<string, string> = {
   approved: "待提交",
   preparing: "准备中",
   submitted: "已提交",
+  pending_payment: "待付款",
+  paid: "已付款",
   posted: "已入账",
   rejected: "已驳回",
   expired: "已过期",

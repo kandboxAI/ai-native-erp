@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useBusinessContext } from "@plugins/mini/web/src/api/miniContext";
+import PayrollSettlement from "../components/PayrollSettlement.vue";
 import BusinessTable from "../components/BusinessTable.vue";
 import { onMounted, ref, computed, unref, watch } from "vue";
 import { useOrganizationLifetime } from "@plugins/mini/web/src/api/miniContext";
@@ -7,10 +8,7 @@ import { ElMessage, ElMessageBox, type UploadUserFile } from "element-plus";
 import { getFileUrl, type FileItem } from "@/api/systemFile";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 import { contentMd5 } from "@/utils/md5";
-import {
-  DOCUMENT_AND_IMAGE_TYPES,
-  resolveUploadMime,
-} from "@/api/systemFile";
+import { DOCUMENT_AND_IMAGE_TYPES, resolveUploadMime } from "@/api/systemFile";
 import {
   useSampleApi,
   deleteSampleRecord,
@@ -140,7 +138,9 @@ async function buildSoftwareFileDescriptions(files: UploadUserFile[]): Promise<{
     if (!file.raw) continue;
     const content_type = resolveUploadMime(file.raw, DOCUMENT_AND_IMAGE_TYPES);
     if (!content_type || file.raw.size > max) {
-      throw new Error(`文件「${file.name}」须为 PDF/JPG/PNG/WebP，且不超过 20MB`);
+      throw new Error(
+        `文件「${file.name}」须为 PDF/JPG/PNG/WebP，且不超过 20MB`,
+      );
     }
     sources.push(file);
     const bytes = new Uint8Array(await file.raw.arrayBuffer());
@@ -418,20 +418,19 @@ async function download() {
 onMounted(load);
 const claimColumns = computed<TableColumnList>(() => {
   const columns: TableColumnList = [
-  { prop: "employee_no", label: "编号", width: "120", fixed: true },
-  { prop: "full_name", label: "姓名", width: "100", fixed: true },
-  { prop: "period_month", label: "工资月", width: "100" },
-  { prop: "item_count", label: "明细条数", width: "100", align: "right" },
-  { prop: "claimed_amount", label: "申报合计", width: "120", align: "right" },
-  { prop: "applied_amount", label: "计入工资", width: "120", align: "right" },
-  { label: "状态", width: "140", slot: "claimStatus" },
-  { label: "凭证", width: "110", slot: "claimFiles" },
-  { label: "操作", width: "110", fixed: "right", slot: "claimActions" },
+    { prop: "employee_no", label: "编号", width: "120", fixed: true },
+    { prop: "full_name", label: "姓名", width: "100", fixed: true },
+    { prop: "period_month", label: "工资月", width: "100" },
+    { prop: "item_count", label: "明细条数", width: "100", align: "right" },
+    { prop: "claimed_amount", label: "申报合计", width: "120", align: "right" },
+    { prop: "applied_amount", label: "计入工资", width: "120", align: "right" },
+    { label: "状态", width: "140", slot: "claimStatus" },
+    { label: "凭证", width: "110", slot: "claimFiles" },
+    { label: "操作", width: "110", fixed: "right", slot: "claimActions" },
   ];
   if (selfMode.value) {
     return columns.filter(
-      (column) =>
-        column.prop !== "employee_no" && column.prop !== "full_name",
+      (column) => column.prop !== "employee_no" && column.prop !== "full_name",
     );
   }
   return columns;
@@ -528,12 +527,94 @@ const tableColumns0 = computed<TableColumnList>(() => [
   },
   { prop: "bank_name", label: "开户行", width: "140" },
   { prop: "account_no_masked", label: "账号", width: "160" },
-  { label: "操作", width: "90", fixed: "right", slot: "cell0_13" },
+  { label: "操作", width: "132", fixed: "right", slot: "cell0_13" },
 ]);
+const feeLabels = {
+  pension_employee_amount: "个人养老",
+  pension_employer_amount: "单位养老",
+  medical_employee_amount: "个人医疗",
+  medical_employer_amount: "单位医疗",
+  unemployment_employee_amount: "个人失业",
+  unemployment_employer_amount: "单位失业",
+  housing_employee_amount: "个人公积金",
+  housing_employer_amount: "单位公积金",
+  injury_employer_amount: "单位工伤",
+};
+const feeRow = ref<PayslipRow>();
+const fees = ref<Record<string, number>>({});
+const reason = ref("");
+const feeVisible = ref(false);
+const savingFees = ref(false);
+function editFees(row: PayslipRow) {
+  feeRow.value = row;
+  fees.value = Object.fromEntries(
+    (Object.keys(feeLabels) as (keyof typeof feeLabels)[]).map((k) => [
+      k,
+      Number(row[k]),
+    ]),
+  );
+  reason.value = row.contribution_reason || "";
+  feeVisible.value = true;
+}
+async function saveFees() {
+  const row = feeRow.value;
+  if (!row || !rows.value.includes(row) || savingFees.value) return;
+  savingFees.value = true;
+  try {
+    const res = await updatePayslip(row.id, {
+      contributions: { ...fees.value, reason: reason.value.trim() },
+    });
+    if (res.code) return ElMessage.error(res.message);
+    feeVisible.value = false;
+    await load();
+  } finally {
+    savingFees.value = false;
+  }
+}
+watch([month, rows], () => {
+  feeVisible.value = false;
+});
 </script>
 
 <template>
   <section class="sample-page">
+    <el-dialog
+      v-model="feeVisible"
+      :title="feeRow?.full_name + ' · 社保与公积金'"
+      width="560px"
+    >
+      <el-form
+        :disabled="feeRow?.payroll_status_code === 'closed'"
+        label-width="90px"
+      >
+        <el-row
+          ><el-col v-for="(label, key) in feeLabels" :key="key" :span="12">
+            <el-form-item :label="label"
+              ><el-input-number
+                v-model="fees[key]"
+                :precision="2"
+                :min="0"
+                :controls="false"
+                style="width: 130px"
+            /></el-form-item> </el-col
+        ></el-row>
+        <el-form-item label="调整原因"
+          ><el-input v-model="reason" maxlength="200"
+        /></el-form-item>
+      </el-form>
+      <p>保存后重算个税、实发和企业成本。重新核算本月时保留手调缴费金额。</p>
+      <div class="erp-form-actions">
+        <el-button @click="feeVisible = false">关闭</el-button>
+        <el-button
+          v-if="feeRow?.payroll_status_code !== 'closed'"
+          type="primary"
+          :disabled="!reason.trim()"
+          :loading="savingFees"
+          @click="saveFees"
+          >保存并重算</el-button
+        >
+      </div>
+    </el-dialog>
     <el-radio-group v-model="view" class="mb-3">
       <el-radio-button value="payroll">工资明细</el-radio-button>
       <el-radio-button value="software">软件报销</el-radio-button>
@@ -582,6 +663,11 @@ const tableColumns0 = computed<TableColumnList>(() => [
             @click="deleteDraft"
             >删除草稿工资册</el-button
           >
+          <PayrollSettlement
+            v-if="loadedMonth === month && batches.length"
+            :batches="batches"
+            :month="month"
+          />
           <el-button @click="download">导出</el-button>
         </template></template
       >
@@ -623,6 +709,8 @@ const tableColumns0 = computed<TableColumnList>(() => [
           controls-position="right"
       /></template>
       <template #cell0_13="{ row }"
+        ><el-button v-if="!selfMode" link type="primary" @click="editFees(row)"
+          >缴费</el-button
         ><el-button
           v-if="!selfMode"
           link
@@ -709,14 +797,23 @@ const tableColumns0 = computed<TableColumnList>(() => [
         <p class="mb-2">消费明细</p>
         <el-table :data="claimDetail.items" size="small" class="mb-4">
           <el-table-column prop="occurred_on" label="扣款/交易日" width="120" />
-          <el-table-column prop="billing_month" label="所属工资月" width="110" />
+          <el-table-column
+            prop="billing_month"
+            label="所属工资月"
+            width="110"
+          />
           <el-table-column prop="merchant_name" label="商户" />
           <el-table-column label="来源" width="100">
             <template #default="{ row }">{{
               claimSourceLabels[row.source_code] || row.source_code
             }}</template>
           </el-table-column>
-          <el-table-column prop="amount" label="金额" width="110" align="right" />
+          <el-table-column
+            prop="amount"
+            label="金额"
+            width="110"
+            align="right"
+          />
         </el-table>
         <p class="mb-2">凭证原件</p>
         <div
@@ -728,10 +825,7 @@ const tableColumns0 = computed<TableColumnList>(() => [
             file.file_name
           }}</el-button>
         </div>
-        <p
-          v-if="!claimDetail.attachments.length"
-          class="text-sm text-gray-500"
-        >
+        <p v-if="!claimDetail.attachments.length" class="text-sm text-gray-500">
           {{
             claimDetail.status_code === "ready" ||
             claimDetail.status_code === "preparing"
@@ -782,7 +876,10 @@ const tableColumns0 = computed<TableColumnList>(() => [
             </el-table-column>
             <el-table-column label="商户" min-width="120">
               <template #default="{ row }">
-                <el-input v-model="row.merchant_name" placeholder="按凭证原文" />
+                <el-input
+                  v-model="row.merchant_name"
+                  placeholder="按凭证原文"
+                />
               </template>
             </el-table-column>
             <el-table-column label="金额" width="110">
@@ -827,15 +924,17 @@ const tableColumns0 = computed<TableColumnList>(() => [
             <el-button>选择文件</el-button>
             <template #tip>
               <div>
-                微信/支付宝扣款截图或 invoice；PDF/JPG/PNG/WebP，单份 20MB，最多 20
-                份。提交后请在明细中确认。
+                微信/支付宝扣款截图或 invoice；PDF/JPG/PNG/WebP，单份 20MB，最多
+                20 份。提交后请在明细中确认。
               </div>
             </template>
           </el-upload>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button :disabled="softwareSaving" @click="softwareCreateVisible = false"
+        <el-button
+          :disabled="softwareSaving"
+          @click="softwareCreateVisible = false"
           >取消</el-button
         >
         <el-button

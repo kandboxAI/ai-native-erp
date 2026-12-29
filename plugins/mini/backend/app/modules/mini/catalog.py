@@ -1,12 +1,13 @@
 from app.framework.catalog import MenuDef, MiniappMenuDef, PermissionDef
 
 PERMISSIONS = [PermissionDef("mini:reimbursement:self", "员工提交本人报销", "mini"), PermissionDef("mini:access", "访问经营", "mini", previous_names=("访问快盒",)), PermissionDef("mini:history", "查看历史薪资与来源台账", "mini", previous_names=("查看快盒历史薪资与来源台账",))]
+PERMISSIONS.append(PermissionDef("mini:bank:archive", "核验及下载银行流水原件", "mini"))
 MENUS = [
     MenuDef(key="MiniDailyReport", name="日报", menu_type_code="menu", parent_key="MiniProjectManagement", path="/mini/daily-report", component="mini/daily-report", permission_key="mini:access", icon="ri:file-text-line", sort_no=5, default_permissions_any=("mini:daily_report:self",), flex_form={"route": {"meta": {"permissions": ["mini:access", "mini:daily_report:self"]}}}),
     MenuDef(key="MiniSocial", name="社保", menu_type_code="directory", parent_key="MiniRoot", path="/mini/social", permission_key="mini:access", icon="ri:shield-check-line", sort_no=5),
     MenuDef(key="MiniWages", name="工资", menu_type_code="directory", parent_key="MiniRoot", path="/mini/wages", permission_key="mini:access", icon="ri:money-cny-circle-line", sort_no=6),
     MenuDef(key="MiniSocialBasis", name="缴费基数", menu_type_code="menu", parent_key="MiniSocial", path="/mini/social-bases", component="mini/social-bases", permission_key="mini:access", icon="ri:shield-user-line", sort_no=1, previous_parent_keys=("MiniRoot",)),
-    MenuDef(key="MiniSocialBills", name="社保与工资支付", menu_type_code="menu", parent_key="MiniSocial", path="/mini/funds/social", component="mini/social-bills", permission_key="mini:access", icon="ri:shield-check-line", sort_no=3, previous_parent_keys=("MiniFunds",)),
+    MenuDef(key="MiniSocialBills", name="历史缴费单", previous_names=("社保与工资支付",), is_visible=False, menu_type_code="menu", parent_key="MiniSocial", path="/mini/funds/social", component="mini/social-bills", permission_key="mini:access", icon="ri:shield-check-line", sort_no=3, previous_parent_keys=("MiniFunds",)),
     MenuDef(key="MiniRoot", name="经营", menu_type_code="directory", path="/mini", icon="ri:apps-2-line", permission_key="mini:access", sort_no=80, previous_names=("快盒",)),
     MenuDef(key="MiniAiConnect", name="连接 AI", menu_type_code="menu", parent_key="MiniRoot", path="/mini/ai", component="mini/ai-connect", permission_key="mini:access", icon="ri:robot-2-line", sort_no=0, default_permissions_any=("mini:reimbursement:self",)),
     MenuDef(key="MiniHome", name="工作台", menu_type_code="menu", parent_key="MiniRoot", path="/mini/home", component="mini/index", permission_key="mini:access", icon="ri:dashboard-line", sort_no=1),

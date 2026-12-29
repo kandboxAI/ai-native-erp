@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 import json
 import logging
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -78,6 +78,23 @@ def _check_write_permission(operation, method, path, user):
         raise HTTPException(403, "当前账号无此操作权限")
 
 
+def _check_upload(operation, body):
+    spec = getattr(operation, "upload", None)
+    if not spec:
+        return
+    encoded = body.get("content_base64") if isinstance(body, dict) else None
+    if not isinstance(encoded, str) or not encoded or len(encoded) % 4:
+        raise HTTPException(422, "上传内容无效")
+    padding = 2 if encoded.endswith("==") else int(encoded.endswith("="))
+    if len(encoded) // 4 * 3 - padding > spec.max_bytes:
+        raise HTTPException(413, "原件超过上传限制")
+    if spec.with_metadata:
+        name = body.get("file_name")
+        suffix = name.rpartition(".")[2].lower() if isinstance(name, str) and "." in name else ""
+        if suffix not in spec.types or spec.types[suffix] != body.get("content_type"):
+            raise HTTPException(422, "文件格式与接口声明不符")
+
+
 async def _check_request_size(request, operation):
     # 签发确认和执行使用同一服务端容量，避免正文可保存却拿不到写授权。
     limit = operation.max_request_bytes if operation is not None else DEFAULT_REQUEST_BYTES
@@ -121,6 +138,7 @@ async def approve_erp_write(payload: ApiCall, request: Request,
         _log_failure(request, current_user, payload.method, path, "permission", "write_permission_denied", exc.status_code, operation)
         raise
     await _check_request_size(request, operation)
+    _check_upload(operation, payload.body)
     if _has_redacted_input(payload.body):
         raise HTTPException(400, "写入参数无效，脱敏占位符不能写回业务数据")
     contract = _write_contract(operation, payload.method, path, request.app.routes)
@@ -140,12 +158,35 @@ def _target(path: str) -> tuple[str, str]:
     return parsed.path, path
 
 
+def _upload_policy(payload, request, user):
+    """Resolve one concrete POST with the same plugin, permission and snapshot checks as execution."""
+    query = parse_qs(urlsplit(payload.path).query, keep_blank_values=True)
+    if set(query) != {"path"} or len(query["path"]) != 1 or payload.body is not None:
+        raise HTTPException(400, "请指定一个文件上传接口")
+    path, target = _target(query["path"][0])
+    if path != target or request.headers.get("x-harness-read-only") == "1":
+        raise HTTPException(403, "当前请求不能上传文件")
+    routes = request.app.routes
+    state = route_availability("POST", path, user, routes)
+    if state != "ready":
+        return _unavailable_response(state)
+    operation = inherited_operation("POST", path, routes)
+    if not operation or operation.mode != "write" or not operation.upload or not permitted(operation.permissions, user):
+        return _unavailable_response("upload_not_available")
+    data = {**operation.upload.model_dump(mode="json"), "path": path,
+            "max_request_bytes": operation.max_request_bytes, "title": operation.route.summary or "ERP 文件上传"}
+    return JSONResponse(content=success_response({"status": 200, "ok": True, "data": data}),
+                        headers={"Cache-Control": "no-store"})
+
+
 @router.post("/api", include_in_schema=False)
 async def call_erp_api(
     payload: ApiCall,
     request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> JSONResponse:
+    if payload.method == "GET" and payload.path.startswith("/api/harness/upload-policy?"):
+        return _upload_policy(payload, request, current_user)
     if (request.headers.get("x-harness-read-only") == "1" or request.headers.get("x-harness-server-assistant") == "1") and payload.path == "/api/harness/catalog":
         raise HTTPException(status_code=400, detail="请按问题检索资源并 describe，不支持向网页智能体返回全量接口目录")
     if payload.method == "GET" and payload.path == "/api/harness/catalog" and payload.body is None:
@@ -170,6 +211,7 @@ async def call_erp_api(
     if payload.method == "GET" and payload.body is not None:
         raise HTTPException(status_code=400, detail="GET body is not supported")
     await _check_request_size(request, operation)
+    _check_upload(operation, payload.body)
     if not is_read:
         try:
             _check_write_permission(operation, payload.method, path, current_user)

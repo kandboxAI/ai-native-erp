@@ -9,6 +9,10 @@ import { watch as watchFormOrganization } from "vue";
 
 import OrganizationField from "../components/OrganizationField.vue";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
+import ClaimSettlement from "../components/ClaimSettlement.vue";
+import BankEvidence from "../components/BankEvidence.vue";
+import ProjectCashDialog from "../components/ProjectCashDialog.vue";
+import BankImport from "../components/BankImport.vue";
 import BusinessTable from "../components/BusinessTable.vue";
 import { onMounted, reactive, ref, computed, watch } from "vue";
 import { useBusinessContext, useOrganizationLifetime } from "@plugins/mini/web/src/api/miniContext";
@@ -23,6 +27,7 @@ import {
   type LoanRow,
   type LoanRepayment,
   type ReimbursementRow,
+  type ClaimSummary,
 } from "@plugins/mini/web/src/api/mini";
 const {
   chargeFixedCost,
@@ -35,6 +40,7 @@ const {
   addReimbursementFiles,
   actReimbursement,
   getCashLedger,
+  setEntryPurpose,
   importCashEntries,
   listEmployees,
   listFixedCosts,
@@ -111,12 +117,10 @@ const incomeCategories = [
   ["outsourcing_income", "外包收入"],
   ["commission", "返佣"],
   ["interest", "利息"],
-  ["other_income", "其他收入"],
 ];
 const expenseCategories = [
   ["payroll_social", "工资社保"],
   ["fee_interest", "手续费利息"],
-  ["other_expense", "其他支出"],
 ];
 const fixedCategories = [
   ["cloud", "云资源"],
@@ -142,6 +146,7 @@ const account = reactive({
   opening_on: new Date().toISOString().slice(0, 10),
 });
 const entry = reactive({
+  purpose: "",
   org_id: "",
   account_id: "",
   occurred_on: new Date().toISOString().slice(0, 10),
@@ -336,6 +341,10 @@ const fixed = reactive({
   monthly_amount: 0,
 });
 const postAccount = ref("");
+const postDate = ref("");
+const postNote = ref("");
+const claimSummary = ref<ClaimSummary>();
+const matcher = ref<InstanceType<typeof ClaimSettlement>>();
 const props = withDefaults(
   defineProps<{
     page?: "entries" | "accounts" | "balances" | "debts" | "claims" | "costs";
@@ -347,6 +356,45 @@ const saving = ref(false);
 const selectedClaim = ref<ReimbursementRow | null>(null);
 const selectedCost = ref<FixedCostRow | null>(null);
 const postingMonth = ref("");
+const purposeFilter = ref("");
+const projectCashEntry = ref<CashEntry>();
+const selectedEntries = ref<CashEntry[]>([]);
+const editingEntries = ref<CashEntry[]>([]);
+const purposes = ref<{org_id: string; purpose: string}[]>([]);
+const purposeText = ref("");
+const purposeVisible = ref(false);
+const purposeSaving = ref(false);
+const purposeLabels = computed(() => [
+  ...new Set(entries.value.filter(e => !e.needs_purpose).map(e => e.purpose_label).sort())
+]);
+function suggestPurpose(orgId?: string, direction?: string) {
+  return (query: string, done: (data: { value: string }[]) => void) => {
+    const defaults = direction === "income" ? incomeCategories : direction === "expense" ? expenseCategories : [];
+    const labels = new Set([...purposes.value.filter(p => p.org_id === orgId).map(p => p.purpose), ...defaults.map(p => p[1])]);
+    done([...labels].filter(label => label.includes(query)).map(value => ({value})));
+  };
+}
+function editPurpose(rows: CashEntry[]) {
+  if (!rows.length || rows.some(r => r.purpose_locked)) return;
+  if (rows.some(r => r.org_id !== rows[0].org_id)) return ElMessage.warning("请先筛选同一个组织");
+  editingEntries.value = [...rows];
+  purposeText.value = rows.length === 1 ? rows[0].purpose || "" : "";
+  purposeVisible.value = true;
+}
+async function savePurpose(clear = false) {
+  if (purposeSaving.value || !isCurrentOrganization()) return;
+  const text = clear ? null : purposeText.value.trim();
+  if (!clear && (!text || ["待指定用途", "未分类", "其他", "其他收入", "其他支出"].includes(text) || text.length > 64))
+    return ElMessage.warning("请输入 1 至 64 字的用途，或选择清空用途");
+  purposeSaving.value = true;
+  try {
+    const result = await setEntryPurpose(editingEntries.value.map(e => e.id), text);
+    if (result.code) return ElMessage.error(result.message);
+    purposeVisible.value = false;
+    ElMessage.success("已更新 " + result.data.count + " 笔流水用途");
+    await loadLedger();
+  } finally { purposeSaving.value = false; }
+}
 const directionFilter = ref("");
 const accountFilter = ref("");
 const claimStatusFilter = ref("");
@@ -354,6 +402,7 @@ const differencesOnly = ref(false);
 const filteredEntries = computed(() =>
   entries.value.filter(
     (row) =>
+      (!purposeFilter.value || row.purpose_label === purposeFilter.value) &&
       (!directionFilter.value ||
         row.direction_code === directionFilter.value) &&
       (!accountFilter.value || row.account_id === accountFilter.value),
@@ -414,6 +463,7 @@ function debtHint(rows: LoanRow[]) {
 }
 function resetLedgerFilters() {
   month.value = null;
+  purposeFilter.value = "";
   directionFilter.value = "";
   accountFilter.value = "";
   differencesOnly.value = false;
@@ -426,7 +476,7 @@ const formTitles: Record<string, string> = {
   checkpoint: "登记实际余额",
   claim: "新增费用报销",
   fixed: "新增固定成本",
-  post: "报销付款入账",
+  post: "确认已向员工付款",
   charge: "固定成本入账",
 };
 const today = () => new Date().toISOString().slice(0, 10);
@@ -439,6 +489,7 @@ function openForm(kind: string) {
     opening_on: today(),
   });
   Object.assign(entry, {
+    purpose: "",
     account_id: "",
     occurred_on: today(),
     direction_code: "income",
@@ -466,6 +517,8 @@ function openForm(kind: string) {
     monthly_amount: 0,
   });
   postAccount.value = "";
+  postNote.value = "";
+  postDate.value = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
   formDialog.value = kind;
 }
 function openPost(row: ReimbursementRow) {
@@ -501,7 +554,7 @@ async function submitForm() {
       !!fixed.account_id &&
       !!fixed.cost_name.trim() &&
       positive(fixed.monthly_amount),
-    post: !!postAccount.value && !!selectedClaim.value,
+    post: !!postDate.value && !!selectedClaim.value,
     charge: !!postingMonth.value && !!selectedCost.value,
   }[kind];
   if (!valid) {
@@ -517,7 +570,11 @@ async function submitForm() {
         ...account,
         account_name: account.account_name.trim(),
       }),
-    entry: () => createCashEntry({ ...entry }),
+    entry: () => {
+      const options = entry.direction_code === "income" ? incomeCategories : expenseCategories;
+      const category = options.find(([,label]) => label === entry.purpose.trim());
+      return createCashEntry({ ...entry, category_code: category?.[0] || entry.category_code });
+    },
     checkpoint: () => createCashBalance({ ...checkpoint }),
     claim: async () => {
       const file_ids = await uploadInvoices();
@@ -531,8 +588,10 @@ async function submitForm() {
       createFixedCost({ ...fixed, cost_name: fixed.cost_name.trim() }),
     post: () =>
       actReimbursement(selectedClaim.value!.id, {
-        action: "post",
-        account_id: postAccount.value,
+        action: "pay",
+        paid_on: postDate.value,
+        payment_note: postNote.value.trim() || undefined,
+        account_id: postAccount.value || undefined,
       }),
     charge: () => chargeFixedCost(selectedCost.value!.id, postingMonth.value),
   };
@@ -557,7 +616,9 @@ async function submitForm() {
 const isCurrentOrganization = useOrganizationLifetime();
 const reimbursementStatus: Record<string, string> = {
   draft: "草稿",
-  submitted: "已提交",
+  submitted: "待审批",
+  pending_payment: "待付款",
+  paid: "已付款",
   posted: "已入账",
   rejected: "已驳回",
 };
@@ -572,6 +633,8 @@ async function loadLedger() {
     return;
   }
   accounts.value = response.data.accounts;
+  selectedEntries.value = [];
+  purposes.value = response.data.purpose_options || [];
   entries.value = response.data.entries;
   checkpoints.value = response.data.checkpoints;
 }
@@ -617,18 +680,22 @@ async function loadRest() {
   });
 }
 
+let claimRequest = 0;
 async function loadClaims() {
+  const request = ++claimRequest;
   if (props.page !== "claims") return;
   const response = await listReimbursements({
     page: claimPage.value,
     page_size: claimPageSize.value,
     keyword: claimKeyword.value || undefined,
-    status_code: claimStatusFilter.value || undefined,
+    status_code: claimStatusFilter.value === "unmatched" ? undefined : claimStatusFilter.value || undefined,
+    is_unmatched: !selfMode.value && claimStatusFilter.value === "unmatched",
     occurred_month: claimMonth.value || undefined,
     org_id: claimOrg.value || undefined,
   });
-  if (!isCurrentOrganization()) return;
+  if (!isCurrentOrganization() || request !== claimRequest) return;
   if (response.code !== 0) throw new Error(response.message);
+  claimSummary.value = response.data.summary;
   reimbursements.value = response.data.items;
   claimTotal.value = response.data.total;
   claimPage.value = response.data.page;
@@ -698,8 +765,8 @@ function importFile(event: Event) {
       const lines = String(reader.result || "")
         .replace(/^\uFEFF/, "")
         .split(/\r?\n/)
-        .slice(1)
         .filter(Boolean);
+      const legacy = lines.shift()?.split(",")[3]?.trim() !== "用途";
       const rows = lines.map((line) => {
         const [
           occurred_on,
@@ -709,11 +776,14 @@ function importFile(event: Event) {
           amount,
           summary,
         ] = line.split(",");
+        const direction = ({ 收入: "income", 支出: "expense" } as Record<string, string>)[direction_code.trim()] || direction_code.trim();
+        const value = category_code.trim();
         return {
           occurred_on: occurred_on.trim(),
           account_name: account_name.trim(),
-          direction_code: direction_code.trim(),
-          category_code: category_code.trim(),
+          direction_code: direction,
+          category_code: legacy ? value : direction === "income" ? "other_income" : "other_expense",
+          purpose: legacy ? categoryLabel[value] : value,
           amount: Number(amount),
           summary: summary?.trim(),
         };
@@ -741,7 +811,7 @@ function importFile(event: Event) {
 function downloadTemplate() {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(
-    new Blob(["\ufeff日期,账户,方向,分类,金额,摘要\n"], {
+    new Blob(["\ufeff日期,账户,方向,用途,金额,摘要\n"], {
       type: "text/csv;charset=utf-8",
     }),
   );
@@ -767,12 +837,17 @@ const tableColumns0 = computed<TableColumnList>(() => [
   { prop: "book_balance", label: "账面余额", align: "right" },
 ]);
 const tableColumns1 = computed<TableColumnList>(() => [
+  { type: "selection", width: 46, minWidth: 46, selectable: (row: CashEntry) => !row.purpose_locked },
   { prop: "occurred_on", label: "日期", width: "120" },
   { prop: "account_name", label: "账户" },
   { label: "方向", width: "80", slot: "cell1_2" },
-  { label: "分类", slot: "cell1_3" },
+  { label: "经营用途", minWidth: 140, slot: "cell1_3" },
   { prop: "amount", label: "金额", align: "right" },
-  { prop: "summary", label: "摘要" },
+  { prop: "summary", label: "摘要", minWidth: 145 },
+  { label: "银行用途", minWidth: 130, slot: "bankPurpose" },
+  ...(entries.value.some(e => e.can_match_project)
+    ? [{ label: "关联项目", minWidth: 130, slot: "projectMatch" }] : []),
+  { label: "凭据", width: 96, slot: "bankEvidence" },
 ]);
 const tableColumns2 = computed<TableColumnList>(() => [
   { prop: "account_name", label: "账户" },
@@ -804,7 +879,9 @@ const tableColumns4 = computed<TableColumnList>(() => [
   { prop: "occurred_on", label: "发生日期", width: "120" },
   { prop: "subject", label: "事由" },
   { prop: "amount", label: "金额", align: "right" },
-  { label: "状态", width: "90", slot: "cell4_4" },
+  { label: "业务状态", width: "100", slot: "cell4_4" },
+  { prop: "paid_on", label: "付款日期", width: "116" },
+  ...(selfMode.value ? [] : [{ label: "银行对账", width: "126", slot: "matchStatus" }]),
   { label: "操作", width: 300, slot: "cell4_5" },
 ]);
 const tableColumns5 = computed<TableColumnList>(() => [
@@ -819,6 +896,7 @@ watchFormOrganization(
   () => entry.org_id,
   () => {
     entry.account_id = "";
+    entry.purpose = "";
   },
   { flush: "sync" },
 );
@@ -869,6 +947,7 @@ watchFormOrganization(
         :loading="loading"
         :columns="tableColumns1"
         title="收支流水"
+        @selection-change="selectedEntries = $event"
         @refresh="reload"
         @reset="resetLedgerFilters"
         ><template #summary="{ rows }">{{ flowHint(rows) }}</template>
@@ -895,6 +974,11 @@ watchFormOrganization(
                 :label="item.account_name"
                 :value="item.id" /></el-select
           ></el-form-item>
+          <el-form-item label="用途：">
+            <el-select v-model="purposeFilter" filterable clearable placeholder="全部用途" style="width: 146px">
+              <el-option v-for="label in purposeLabels" :key="label" :value="label" :label="label" />
+            </el-select>
+          </el-form-item>
           <el-form-item label="收支方向："
             ><el-select
               v-model="directionFilter"
@@ -907,7 +991,9 @@ watchFormOrganization(
           ></el-form-item>
         </template>
         <template #buttons
-          ><el-button @click="downloadTemplate">下载模板</el-button
+          ><BankImport :purposes="purposes" @posted="resetLedgerFilters" />
+          <el-button :disabled="!selectedEntries.length" @click="editPurpose(selectedEntries)">批量设置用途（{{selectedEntries.length}}）</el-button>
+          <el-button @click="downloadTemplate">下载模板</el-button
           ><label class="cursor-pointer text-sm"
             >导入 CSV<input
               class="hidden"
@@ -928,14 +1014,26 @@ watchFormOrganization(
             >{{ row.direction_code === "income" ? "收入" : "支出" }}</el-tag
           ></template
         >
-        <template #cell1_3="{ row }">{{
-          categoryLabel[row.category_code] || row.category_code
-        }}</template>
+        <template #projectMatch="{ row }">
+          <el-button v-if="row.can_match_project" link type="primary" @click="projectCashEntry = row">
+            {{ row.linked_project_name || (row.direction_code === "income" ? "核对回款" : "归集成本") }}
+          </el-button>
+          <span v-else>—</span>
+        </template>
+        <template #bankPurpose="{ row }">{{ row.bank?.bank_purpose || "—" }}</template>
+        <template #bankEvidence="{ row }">
+          <BankEvidence v-if="row.bank" :bank="row.bank" :entry-id="row.id" />
+          <span v-else>—</span>
+        </template>
+        <template #cell1_3="{ row }">
+          <el-tag v-if="row.purpose_locked" type="success" title="由关联业务确定">{{ row.purpose_label }}</el-tag>
+          <el-button v-else link :type="row.needs_purpose ? 'default' : 'primary'" :title="row.needs_purpose ? '补充经营用途（选填）' : '修改经营用途'" @click="editPurpose([row])">{{ row.needs_purpose ? '—' : row.purpose_label }}</el-button>
+        </template>
       </BusinessTable>
       <p class="funds-note">
         {{
           month ? month + " 账期" : "全部账期"
-        }}的收支。项目合同回款请在项目页面登记；这里的手工流水只影响资金账。
+        }}的收支。银行流水可按整笔关联人民币合同回款或项目直接成本，关联不会新增资金流水。
       </p>
     </div>
     <div v-if="props.page === 'accounts'">
@@ -1364,7 +1462,11 @@ watchFormOrganization(
         "
         ><template #summary="{ rows }"
           >{{ claimMonth || "全部账期" }} · 共 {{ claimTotal }} 笔，本页金额
-          {{ money(total(rows, "amount")) }} 元</template
+          {{ money(total(rows, "amount")) }} 元
+          <div v-if="!selfMode && claimSummary" class="mt-2">
+            所选组织全部账期 · 待审批 {{ money(claimSummary.pending) }} 元 · 待付款 {{ money(claimSummary.unpaid) }} 元 ·
+            已付待对账 {{ money(claimSummary.unmatched) }} 元 · 本月已付 {{ money(claimSummary.paid) }} 元
+          </div></template
         >
 
         <template #filters
@@ -1382,7 +1484,8 @@ watchFormOrganization(
               clearable
               placeholder="全部状态"
               class="filter-control"
-              ><el-option
+              ><el-option v-if="!selfMode" label="已付待对账" value="unmatched" />
+              <el-option
                 v-for="(label, value) in reimbursementStatus"
                 :key="value"
                 :label="label"
@@ -1400,7 +1503,7 @@ watchFormOrganization(
         <template #cell4_4="{ row }"
           ><el-tag
             :type="
-              row.status_code === 'posted'
+              ['paid','posted'].includes(row.status_code)
                 ? 'success'
                 : row.status_code === 'rejected'
                   ? 'danger'
@@ -1411,6 +1514,14 @@ watchFormOrganization(
             }}</el-tag
           ></template
         >
+        <template #matchStatus="{ row }">
+          <el-tag v-if="row.cash_entry_id" type="success">已对账</el-tag>
+          <span v-else-if="row.status_code === 'posted'">历史入账</span>
+          <el-tag v-else-if="row.unmatched_days >= 30" type="danger">待核对 {{ row.unmatched_days }} 天</el-tag>
+          <el-tag v-else-if="row.status_code === 'paid'" type="warning">待对账</el-tag>
+          <span v-else-if="row.status_code === 'pending_payment'">未对账</span>
+          <span v-else>—</span>
+        </template>
         <template #cell4_5="{ row }">
           <el-button link type="primary" @click="showInvoices(row)"
             >发票（{{ row.attachments?.length || 0 }}）</el-button
@@ -1436,13 +1547,19 @@ watchFormOrganization(
             link
             type="primary"
             :disabled="saving"
-            @click="openPost(row)"
-            >付款入账</el-button
+            @click="run(() => actReimbursement(row.id, { action: 'approve' }))"
+            >审批通过</el-button>
+          <el-button v-if="!selfMode && row.status_code === 'pending_payment'" link type="primary"
+            :disabled="saving" @click="openPost(row)">确认付款</el-button>
+          <el-button v-if="!selfMode && ['pending_payment','paid','posted'].includes(row.status_code)"
+            link type="primary" :disabled="saving" @click="matcher?.open(row)"
+            >{{ row.cash_entry_id || row.status_code === 'posted' ? '查看流水' : '银行对账' }}</el-button
           >
         </template>
       </BusinessTable>
+      <ClaimSettlement v-if="!selfMode" ref="matcher" @matched="reload" />
       <p v-if="selfMode" class="funds-note">
-        这里只显示本人的费用报销。草稿补齐发票后可以提交，付款入账由管理员办理。
+        这里只显示本人的费用报销。草稿补齐发票后可以提交，审批及确认付款由管理员办理。
       </p>
       <p v-else class="funds-note">
         报销人可在其他公司任职；费用和付款归属于所选公司。草稿提交后可付款入账，实际付款时生成资金支出。
@@ -1502,6 +1619,19 @@ watchFormOrganization(
         type="info"
         :closable="false"
     /></el-dialog>
+    <ProjectCashDialog v-if="projectCashEntry" :entry="projectCashEntry"
+      @close="projectCashEntry = undefined" @saved="reload" />
+    <el-dialog v-model="purposeVisible" title="设置流水用途" width="480px" :close-on-click-modal="false">
+      <p class="mb-3">{{ editingEntries[0]?.org_name }} · 已选 {{ editingEntries.length }} 笔，只修改用途</p>
+      <el-autocomplete v-model="purposeText" clearable maxlength="64" style="width:100%"
+        :fetch-suggestions="suggestPurpose(editingEntries[0]?.org_id)"
+        placeholder="选择历史用途或直接输入新用途" />
+      <div class="erp-form-actions">
+        <el-button :disabled="purposeSaving" @click="savePurpose(true)">清空用途</el-button>
+        <el-button @click="purposeVisible=false">取消</el-button>
+        <el-button type="primary" :loading="purposeSaving" @click="savePurpose()">保存</el-button>
+      </div>
+    </el-dialog>
     <el-dialog
       :model-value="!!formDialog"
       :title="formTitles[formDialog]"
@@ -1571,16 +1701,11 @@ watchFormOrganization(
                 label="支出"
                 value="expense" /></el-select
           ></el-form-item>
-          <el-form-item label="费用分类"
-            ><el-select v-model="entry.category_code"
-              ><el-option
-                v-for="[value, label] in entry.direction_code === 'income'
-                  ? incomeCategories
-                  : expenseCategories"
-                :key="value"
-                :label="label"
-                :value="value" /></el-select
-          ></el-form-item>
+          <el-form-item label="用途">
+            <el-autocomplete v-model="entry.purpose" clearable maxlength="64" style="width:100%"
+              :fetch-suggestions="suggestPurpose(accounts.find(a => a.id === entry.account_id)?.org_id, entry.direction_code)"
+              placeholder="选填，可直接输入" />
+          </el-form-item>
           <el-form-item label="金额（元）"
             ><el-input-number v-model="entry.amount" :min="0" :precision="2"
           /></el-form-item>
@@ -1721,8 +1846,12 @@ watchFormOrganization(
           ></el-descriptions
         >
         <el-form label-width="115px" :disabled="saving"
-          ><el-form-item label="付款账户" required
-            ><el-select v-model="postAccount" placeholder="选择实际付款账户"
+          ><el-form-item label="付款日期" required>
+            <el-date-picker v-model="postDate" type="date" value-format="YYYY-MM-DD" :clearable="false" />
+          </el-form-item>
+          <el-form-item label="付款备注"><el-input v-model="postNote" maxlength="200" placeholder="选填，仅管理端可见" /></el-form-item>
+          <el-form-item label="付款账户"
+            ><el-select v-model="postAccount" clearable placeholder="选择实际付款账户"
               ><el-option
                 v-for="item in accounts.filter(
                   (item) => item.org_id === selectedClaim?.org_id,
@@ -1732,7 +1861,7 @@ watchFormOrganization(
                 :value="item.id" /></el-select></el-form-item
         ></el-form>
         <el-alert
-          title="确认实际付款后入账，系统将自动生成一笔报销支出。"
+          title="仅在已完成转账后确认。员工将看到已付款，银行流水和账户余额保持不变。"
           type="info"
           :closable="false"
         />

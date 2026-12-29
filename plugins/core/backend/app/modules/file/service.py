@@ -218,6 +218,27 @@ class FileService:
             raise AppException("原件已变化，请重新上传", status_code=409)
         return content
 
+    async def pending_items(self, session, file_ids: list[UUID], *, user, scene_code: str,
+                            include_integrity: bool = False) -> list[dict[str, Any]]:
+        """在调用方事务内核验本人待绑定附件，按传入顺序返回展示信息。"""
+        if len(set(file_ids)) != len(file_ids) or len(file_ids) > scene(scene_code).max_count:
+            raise AppException("待绑定文件重复或超过场景数量限制", status_code=422)
+        rows = {}
+        for identity in sorted(file_ids):
+            row = await repository.upload_for_ingest(session, identity)
+            if (row is None or row.status_code != STATUS_PENDING or row.uploader_user_id != user.user_id
+                    or row.scene_code != scene_code or not row.expires_at or row.expires_at <= local_now()
+                    or user.org_id is None or row.org_id != user.org_id):
+                raise AppException("文件未就绪、已过期或不属于当前用户和组织", status_code=422)
+            rows[identity] = row
+        result = []
+        for identity in file_ids:
+            item = file_item(rows[identity])
+            if include_integrity:
+                item["content_md5"] = rows[identity].content_md5
+            result.append(item)
+        return result
+
     async def read_pending_for_ingest(
         self, session, file_id, *, user, org_id, scene_code, prefetched_content: bytes | None = None,
     ):

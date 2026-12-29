@@ -43,6 +43,8 @@ def operation_document(operation) -> dict:
     # 例外容量纳入契约哈希；默认容量不改变其他接口的既有快照。
     if operation.max_request_bytes != DEFAULT_REQUEST_BYTES:
         document["max_request_bytes"] = operation.max_request_bytes
+    if operation.upload:
+        document["upload"] = operation.upload.model_dump(mode="json")
     document["contract_hash"] = digest(document)
     return document
 

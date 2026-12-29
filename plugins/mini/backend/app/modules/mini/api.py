@@ -12,9 +12,11 @@ from app.auth.scope_filters import ensure_org_access, resolve_effective_data_sco
 from app.core.exceptions import AppException
 from app.core.response import success_response
 from app.framework.harness_context import is_model_request
+from app.framework.harness_http import FileUpload
+from app.modules.file.service import DOCUMENT_TYPES, DOCUMENT_MAX_BYTES
 
 from . import scoped_service as service
-from . import import_service
+from . import import_service, bank_service, bank_schemas, bank_archive_service
 from . import employee_mcp_service
 from .viewer_context import MiniViewerProfile, coerce_mini_viewer
 from .employee_mcp_schemas import BindingBody
@@ -228,7 +230,21 @@ class MonthBody(OrganizationBody):
     period_month: str
 
 
+class ContributionBody(BaseModel):
+    reason: str = Field(min_length=1, max_length=200)
+    pension_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    pension_employee_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    unemployment_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    unemployment_employee_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    injury_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    medical_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    medical_employee_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    housing_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    housing_employee_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+
+
 class PayslipBody(OrganizationBody):
+    contributions: ContributionBody | None = None
     project_id: UUID | None = None
     task_name: str | None = None
     bonus_amount: float | None = None
@@ -337,7 +353,7 @@ async def payrolls(period_month: str, profile=Depends(mini_viewer)):
 
 @router.put("/payslips/{payslip_id}", dependencies=_guard)
 async def update_payslip(payslip_id: UUID, body: PayslipBody, user: AuthenticatedUser = Depends(business_user)):
-    return success_response(await service.update_line(_org(user), user.user_id, payslip_id, body.model_dump()))
+    return success_response(await service.update_line(_org(user), user.user_id, payslip_id, body.model_dump(exclude_unset=True)))
 
 
 @router.get("/software-claims", dependencies=_self_or_admin)
@@ -464,7 +480,7 @@ async def create_draft(body: CreateDraft, user=Depends(business_user)):
     仅传业务摘要，不上传原文或个人信息。关键疑问先向用户核实。成功或结果不确定时用
     GET /api/mini/project-plan-drafts/receipt 查询 request_no，用返回的 id 打开 MiniProject 的 draft_id。
     有 PDF、Office 原件时，需求可用 source_no=F1、F2 等对应文件顺序。获取草案 id 后先调用
-    erp_stage_project_files 暂存用户同意的原件，再打开预览。不要将文件编码写入计划。
+    erp_upload_file 暂存用户同意的原件，再打开预览。不要将文件编码写入计划。
     已有草案调整时请用原 draft_id 调用 review 和 revise，不要再次创建。正式创建只能由用户在预览页面确认。"""
     if is_model_request() and not body.request_no:
         raise AppException(message="智能体创建草案必须指定唯一的 request_no", status_code=422)
@@ -518,7 +534,9 @@ async def validate_draft(draft_id: UUID, user=Depends(business_user)):
 
 
 @router.post("/project-plan-drafts/{draft_id}/sources", dependencies=_guard,
-             summary="暂存本人项目草案原件，仅使用 erp_stage_project_files 传输，禁止模型手填文件编码")
+             summary="暂存本人项目草案原件，使用 erp_upload_file，body 传 source_no 和 kind_code，禁止模型手填文件编码")
+@FileUpload(types={suffix: mime for mime, suffix in DOCUMENT_TYPES.items()}, max_bytes=DOCUMENT_MAX_BYTES,
+            max_files=10, body_fields=("source_no", "kind_code"), with_metadata=True)
 async def stage_draft_source(draft_id: UUID, body: DraftUpload, user=Depends(business_user)):
     return success_response(await plans.sources.stage(user, draft_id, body))
 
@@ -844,6 +862,7 @@ class AccountBody(OrganizationBody):
 
 
 class CashEntryBody(OrganizationBody):
+    purpose: str | None = Field(default=None, max_length=64)
     account_id: UUID
     occurred_on: str
     direction_code: str
@@ -854,6 +873,7 @@ class CashEntryBody(OrganizationBody):
 
 
 class CashImportRow(BaseModel):
+    purpose: str | None = Field(default=None, max_length=64)
     account_name: str
     occurred_on: str
     direction_code: str
@@ -898,7 +918,9 @@ class ReimbursementBody(OrganizationBody):
 
 
 class ReimbursementActionBody(OrganizationBody):
-    action: str
+    action: Literal["submit", "reject", "approve", "pay"]
+    paid_on: date | None = None
+    payment_note: str | None = Field(default=None, max_length=200)
     account_id: UUID | None = None
 
 
@@ -907,6 +929,115 @@ class FixedCostBody(OrganizationBody):
     cost_name: str
     category_code: str
     monthly_amount: float
+
+
+_bank_archive_guard = [Depends(require_permissions(["mini:access", bank_archive_service.PERMISSION]))]
+
+
+@router.get("/bank-archives/{entry_id}/verify", dependencies=_bank_archive_guard,
+            summary="按资金流水 ID 核验银行原件行号、交易日期、方向、金额及余额，仅返回脱敏核验结果")
+async def verify_bank_archive(entry_id: UUID, user=Depends(business_user)):
+    return success_response(await bank_archive_service.read(user, entry_id, verify=True))
+
+
+@router.get("/bank-archives/{entry_id}/download", dependencies=_bank_archive_guard,
+            summary="下载该笔资金流水对应的完整银行 XLSX 原件")
+async def download_bank_archive(entry_id: UUID, user=Depends(business_user)):
+    from urllib.parse import quote
+    from fastapi import Response
+    name, raw = await bank_archive_service.read(user, entry_id, verify=False)
+    return Response(raw, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
+                             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/bank-drafts", dependencies=_guard, summary="暂存银行流水并生成私有对账草案")
+@FileUpload(types={"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+            max_bytes=2 * 1024 * 1024, with_metadata=True, body_fields=("org_id",), receipt_path="/api/mini/bank-drafts/receipt")
+async def stage_bank(body: bank_schemas.Upload, user=Depends(business_user)):
+    """使用 erp_upload_file，path=/api/mini/bank-drafts，file_path 为原始 XLSX 路径，body 可传 org_id。禁止手填文件内容。
+    工具自动查询回执，返回 id 后调用 review，按行号修订分类，再用 erp_open_page 打开 MiniCash，query.bank_draft_id 为回执 id。"""
+    return success_response(await bank_service.stage(user, body))
+
+
+@router.get("/bank-drafts/receipt", dependencies=_guard, summary="按客户端请求编号获取本人的导入草案编号、版本与笔数")
+async def bank_receipt(request_no: UUID, user=Depends(business_user)):
+    return success_response(await bank_service.lookup(user, request_no))
+
+
+@router.get("/bank-drafts", dependencies=_guard)
+async def list_bank(user=Depends(business_user)):
+    return success_response(await bank_service.pending(user))
+
+
+@router.get("/bank-drafts/{draft_id}/review", dependencies=_guard, summary="按原表行号查看脱敏用途提示及可选补充信息")
+async def review_bank(draft_id: UUID, page: int = Query(1, ge=1, le=20), user=Depends(business_user)):
+    """每页 50 笔。needs_purpose 为真表示草案未填用途。用途选填，不影响入账和统计。不要逐笔追问或猜测交易对象，仅在重大疑点影响结论时集中询问。"""
+    return success_response(await bank_service.review(user, draft_id, page))
+
+
+@router.patch("/bank-drafts/{draft_id}/revise", dependencies=_guard, summary="按用户说明修订银行流水草案用途")
+async def revise_bank(draft_id: UUID, body: bank_schemas.Revision, user=Depends(business_user)):
+    """使用 review 的 revision，changes 每项填 row_no、原 category_code 和简短用途 purpose（最多64字）。
+    仅在用户指定或提示明确时建议，不写姓名、账号等信息，不用“其他”代替未知用途。
+    不传 purpose 保留原建议，null 清空。修订后打开 MiniCash，query.bank_draft_id 为草案 id。由用户确认登记。"""
+    return success_response(await bank_service.revise(user, draft_id, body))
+
+
+@router.get("/bank-drafts/{draft_id}", dependencies=_guard)
+async def preview_bank(draft_id: UUID, account_id: UUID | None = None, user=Depends(business_user)):
+    return success_response(await bank_service.preview(user, draft_id, account_id))
+
+
+@router.delete("/bank-drafts/{draft_id}", dependencies=_guard)
+async def discard_bank(draft_id: UUID, revision: int = Query(ge=1), user=Depends(business_user)):
+    await bank_service.discard(user, draft_id, revision)
+    return success_response(None)
+
+
+@router.post("/bank-drafts/{draft_id}/apply", dependencies=_guard)
+async def confirm_bank(draft_id: UUID, body: bank_schemas.Confirmation, user=Depends(business_user)):
+    return success_response(await bank_service.apply(user, draft_id, body))
+
+
+@router.patch("/cash-entries/purpose", dependencies=_guard)
+async def update_cash_purpose(body: bank_schemas.PurposeUpdate, user=Depends(business_user)):
+    from .cash_purpose_service import update
+    return success_response(await update(user, body))
+
+
+@router.get("/projects/{project_id}/finance-summary", dependencies=_project_finance_guard,
+            summary="项目经营汇总：累计合同回款、应收、人力成本、直接成本、银行已核对金额和毛利")
+async def project_finance_summary(project_id: UUID, user=Depends(business_user)):
+    """累计人民币口径，美元应收单列。银行已核对金额包含在已收与直接成本中，不能重复加总。"""
+    from .project_settlement_service import finance_summary
+    return success_response(await finance_summary(user, project_id))
+
+
+@router.get("/cash-entries/{entry_id}/project", dependencies=_project_finance_guard)
+async def project_cash_options(entry_id: UUID, user=Depends(business_user)):
+    from .project_settlement_service import reconcile
+    return success_response(await reconcile(user, entry_id))
+
+
+@router.post("/cash-entries/{entry_id}/project", dependencies=_project_finance_guard)
+async def project_cash_match(entry_id: UUID, body: bank_schemas.ProjectMatch, user=Depends(business_user)):
+    from .project_settlement_service import reconcile
+    return success_response(await reconcile(user, entry_id, body=body))
+
+
+@router.delete("/cash-entries/{entry_id}/project/{link_id}", dependencies=_project_finance_guard)
+async def project_cash_unlink(entry_id: UUID, link_id: UUID, user=Depends(business_user)):
+    from .project_settlement_service import reconcile
+    return success_response(await reconcile(user, entry_id, undo=link_id))
+
+
+@router.get("/finance-insights", dependencies=_guard,
+            summary="财务分析：按匹配用途汇总收支、账户期末账面余额、银行流水导入时间和最新交易日")
+async def finance_insights(start: date, end: date, account_id: UUID | None = None, user=Depends(business_user)):
+    """起止日均含，多组织请指定 org_id。净流入不代表利润，最新交易日不能证明流水完整。"""
+    from .finance_service import insights
+    return success_response(await insights(user, start, end, account_id))
 
 
 @router.get("/cash-ledger", dependencies=_guard)
@@ -956,6 +1087,7 @@ async def repayment_list(loan_id: UUID, user: AuthenticatedUser = Depends(busine
 
 @router.get("/reimbursements", dependencies=_self_or_admin)
 async def reimbursement_list(
+    is_unmatched: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     keyword: str | None = Query(default=None),
@@ -970,7 +1102,7 @@ async def reimbursement_list(
             status_code=status_code, occurred_month=occurred_month))
     return success_response(await service.page_reimbursements(
         admin_scope(profile, org_id), page=page, page_size=page_size, keyword=keyword,
-        status_code=status_code, occurred_month=occurred_month))
+        status_code=status_code, occurred_month=occurred_month, is_unmatched=is_unmatched))
 
 
 @router.post("/reimbursements", dependencies=_self_or_admin)
@@ -986,7 +1118,28 @@ async def act_reimbursement(reimbursement_id: UUID, body: ReimbursementActionBod
         if body.action != "submit":
             raise AppException(message="无权执行该操作", status_code=403)
         return success_response(await service.submit_own_reimbursement(profile, reimbursement_id))
-    return success_response(await service.reimbursement_action(admin_scope(profile, org_id), profile["user"].user_id, reimbursement_id, body.action, body.account_id))
+    if is_model_request() and body.action != "submit":
+        raise AppException("请在管理端审批及确认付款", 403)
+    return success_response(await service.reimbursement_action(admin_scope(profile, org_id), profile["user"].user_id,
+        reimbursement_id, body.action, body.account_id, body.paid_on, body.payment_note))
+
+
+class ReimbursementMatch(BaseModel):
+    cash_entry_id: UUID
+    other_ids: list[UUID] = Field(default_factory=list, max_length=99)
+    confirmed: bool = Field(strict=True)
+
+
+@router.get("/reimbursements/{reimbursement_id}/settlement", dependencies=_guard)
+async def reimbursement_options(reimbursement_id: UUID, user=Depends(business_user)):
+    from .reimbursement_settlement_service import settle
+    return success_response(await settle(user, reimbursement_id))
+
+
+@router.post("/reimbursements/{reimbursement_id}/settlement", dependencies=_guard)
+async def reimbursement_settle(reimbursement_id: UUID, body: ReimbursementMatch, user=Depends(business_user)):
+    from .reimbursement_settlement_service import settle
+    return success_response(await settle(user, reimbursement_id, body))
 
 
 @router.get("/fixed-costs", dependencies=_guard)
@@ -1012,29 +1165,6 @@ class SocialBasisBody(OrganizationBody):
     housing_base: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
     valid_from: str
 
-class SocialLineBody(BaseModel):
-    id: UUID
-    pension_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
-    pension_employee_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
-    unemployment_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
-    unemployment_employee_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
-    injury_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
-    medical_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
-    medical_employee_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
-    housing_employer_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
-    housing_employee_amount: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
-
-class SocialBillBody(OrganizationBody):
-    lines: list[SocialLineBody]
-
-class PaymentBody(OrganizationBody):
-    account_id: UUID
-    paid_on: date
-    cash_entry_id: UUID | None = None
-
-class PayrollPaymentBody(PaymentBody):
-    period_month: str
-
 @router.get("/social-bases", dependencies=_guard)
 async def social_bases(user=Depends(business_user)):
     return success_response(await service.social_bases(_org(user)))
@@ -1047,29 +1177,36 @@ async def save_social_basis(body: SocialBasisBody, user=Depends(business_user)):
 async def social_bills(user=Depends(business_user)):
     return success_response(await service.social_bills(_org(user)))
 
-@router.post("/social-bills", dependencies=_guard)
-async def generate_social_bill(body: MonthBody, user=Depends(business_user)):
-    return success_response(await service.generate_social_bill(_org(user), user.user_id, body.model_dump()))
-
 @router.get("/social-bills/{bill_id}", dependencies=_guard)
 async def social_bill_detail(bill_id: UUID, user=Depends(business_user)):
     return success_response(await service.social_bill_detail(_org(user), bill_id))
 
-@router.put("/social-bills/{bill_id}", dependencies=_guard)
-async def update_social_bill(bill_id: UUID, body: SocialBillBody, user=Depends(business_user)):
-    return success_response(await service.update_social_bill(_org(user), user.user_id, bill_id, body.model_dump()))
+class AllocationBody(BaseModel):
+    kind_key: Literal["salary", "tax", "social", "housing"]
+    payslip_id: UUID | None = None
+    cash_entry_id: UUID
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    available: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    remaining: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    confirmed: bool = Field(strict=True)
 
-@router.post("/social-bills/{bill_id}/confirm", dependencies=_guard)
-async def confirm_social_bill(bill_id: UUID, body: OrganizationBody, user=Depends(business_user)):
-    return success_response(await service.confirm_social_bill(_org(user), user.user_id, bill_id, body.model_dump()))
 
-@router.post("/social-bills/{bill_id}/pay", dependencies=_guard)
-async def pay_social_bill(bill_id: UUID, body: PaymentBody, user=Depends(business_user)):
-    return success_response(await service.pay_social_bill(_org(user), user.user_id, bill_id, body.model_dump()))
+@router.get("/payrolls/{payroll_id}/settlement", dependencies=_guard)
+async def settlement(payroll_id: UUID, user=Depends(business_user)):
+    from .payroll_settlement_service import reconcile
+    return success_response(await reconcile(user, payroll_id))
 
-@router.post("/payrolls/pay", dependencies=_guard)
-async def pay_payroll(body: PayrollPaymentBody, user=Depends(business_user)):
-    return success_response(await service.pay_payroll(_org(user), user.user_id, body.model_dump()))
+
+@router.post("/payrolls/{payroll_id}/settlement", dependencies=_guard)
+async def allocate(payroll_id: UUID, body: AllocationBody, user=Depends(business_user)):
+    from .payroll_settlement_service import reconcile
+    return success_response(await reconcile(user, payroll_id, body=body))
+
+
+@router.delete("/payrolls/{payroll_id}/settlement/{allocation_id}", dependencies=_guard)
+async def undo_allocation(payroll_id: UUID, allocation_id: UUID, user=Depends(business_user)):
+    from .payroll_settlement_service import reconcile
+    return success_response(await reconcile(user, payroll_id, undo=allocation_id))
 
 
 class ReimbursementFilesBody(BaseModel):

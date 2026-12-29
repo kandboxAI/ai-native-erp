@@ -15,7 +15,7 @@ let draftFiles = [], draftRequestId = null, editingPreviousRequestId = null;
 const states = {
  awaiting_confirmation:["待确认","pending"], approved:["待提交","pending"],
  submitted:["处理中","processing"], draft:["草稿","pending"],
- posted:["已入账","posted"], rejected:["已驳回","rejected"],
+ pending_payment:["待付款","processing"], paid:["已付款","posted"], posted:["已入账","posted"], rejected:["已驳回","rejected"],
  cancelled:["已撤销",""], voided:["已作废",""], expired:["已过期",""],
  preparing:["准备中","pending"], ready:["待核对","pending"],
  applied:["已写入工资","posted"], superseded:["已失效",""], legacy:["需重新准备",""]
@@ -119,7 +119,7 @@ function renderState() {
  $("submittedNotice").hidden=!submitted && !expired && !inactive;
  if(submitted) {
   $("submittedTitle").textContent=statusInfo(current.status)[0];
-  $("submittedDescription").textContent=current.status==="posted"?"本次报销已入账。如有疑问，请联系管理员。":"报销单已生成，请等待管理员处理，无需重复提交。";
+  $("submittedDescription").textContent=["paid","posted"].includes(current.status)?"本次报销已付款。如有疑问，请联系管理员。":"报销单已生成，请等待管理员处理，无需重复提交。";
   if(current.status==="rejected") $("submittedDescription").textContent="本次报销已驳回，请联系管理员确认处理方式。";
   if(current.status==="draft") $("submittedDescription").textContent="这是一份正式报销草稿，请联系管理员核对和处理。";
   if(["cancelled","voided"].includes(current.status)) $("submittedDescription").textContent="本次报销已结束，无需再次提交。";
@@ -164,7 +164,7 @@ function renderRecords() {
  $("history").replaceChildren();
  const filtered=records.filter(row=>recordFilter==="all" ||
   (recordFilter==="pending" && ["awaiting_confirmation","approved","draft","preparing"].includes(row.status)) ||
-  (recordFilter==="processing" && row.status==="submitted") || (recordFilter==="posted" && row.status==="posted"));
+  (recordFilter==="processing" && ["submitted","pending_payment"].includes(row.status)) || (recordFilter==="posted" && ["paid","posted"].includes(row.status)));
  $("historyEmpty").hidden=filtered.length>0;
  $("historyEmpty").textContent=records.length?"当前筛选下没有报销记录。":"还没有报销记录，点击“新建报销”开始提交。";
  for(const row of filtered) {
@@ -269,9 +269,9 @@ async function refresh() {
  $("filesEmpty").hidden=!!current.attachments?.length;
  $("stepConfirm").classList.toggle("done",submitted);
  $("stepConfirm").classList.toggle("current",!submitted);
- $("stepProcess").classList.toggle("done",current.status==="posted");
- $("stepProcess").classList.toggle("current",current.status==="submitted");
- $("stepPosted").classList.toggle("done",current.status==="posted"); renderState();
+ $("stepProcess").classList.toggle("done",["paid","posted"].includes(current.status));
+ $("stepProcess").classList.toggle("current",["submitted","pending_payment"].includes(current.status));
+ $("stepPosted").classList.toggle("done",["paid","posted"].includes(current.status)); renderState();
 }
 function selectedFiles() {
  const files=draftFiles; if(!files.length) throw new Error("请先选择本次全部发票原件。");
