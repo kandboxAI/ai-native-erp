@@ -45,6 +45,8 @@ def quick_summary(result: dict) -> dict:
     facts = result.get("ai", {}).get("facts", [])
     warnings = []
     summary = {}
+    # 仅用文字层中带明确字段名和单位的数值交叉核对，不以局部标注补齐缺失尺寸。
+    native = local_facts(result["documents"]) if facts and result.get("documents") else []
 
     def unique(key, label, numeric=False):
         values = set()
@@ -57,7 +59,12 @@ def quick_summary(result: dict) -> dict:
             if value:
                 values.add(value)
         if len(values) == 1:
-            return values.pop()
+            value = values.pop()
+            if numeric and any(f["key"] == key and _number(f["value"], 10**12) not in (None, value)
+                               for f in native):
+                warnings.append(f"图纸文字与识别的{label}不一致，请人工核对")
+                return None
+            return value
         if values:
             warnings.append(f"图纸有多个{label}，请人工核对")
 
@@ -96,6 +103,8 @@ def quick_summary(result: dict) -> dict:
         summary["has_geometry"] = True
     if result.get("ai", {}).get("status") in ("failed", "partial"):
         warnings.append("二维图纸未完整识别，请核对原图")
+    elif result.get("ai", {}).get("warnings"):
+        warnings.append("部分图纸标注需核对，请以原图为准")
     if result.get("geometry_fallback"):
         warnings.append("三维解析未成功，仅参考二维图纸")
     fields = {k: v for k, v in summary.items() if v}

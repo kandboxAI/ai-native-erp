@@ -4,12 +4,13 @@ import re
 
 from pydantic import ValidationError
 
+from .config import plan_targets, quick_providers
 from .native_cad import converter, dwg_converter
 from .process_catalog import is_stock_cutting
 from .schemas import AnalysisRequest, Operation, Specs
 
 
-def analysis_plan(kinds: set[str], request: AnalysisRequest, config) -> dict:
+def analysis_plan(kinds: set[str], request: AnalysisRequest, config, *, quick=False) -> dict:
     if "native" in kinds and not kinds.intersection({"pdf", "step"}) and not converter(config):
         raise ValueError("未配置本地 CAD 转换器，请加传配套 STEP，或使用 PDF 核价")
     if "dwg" in kinds and "pdf" not in kinds and not dwg_converter(config):
@@ -20,12 +21,14 @@ def analysis_plan(kinds: set[str], request: AnalysisRequest, config) -> dict:
         return {"use_ai": False, "use_ocr": False}
     if not request.cloud_allowed:
         raise ValueError("自动解析会调用已配置的云服务，请确认允许发送本次图纸或模型几何摘要")
-    if not config.ai_api_key.get_secret_value():
-        raise ValueError("请先配置 DeepSeek API Key；自动解析需要生成制造要求与工艺初稿")
-    has_pdf = bool(kinds.intersection({"pdf", "drawing", "dwg"}))
-    if has_pdf and not config.paddleocr_access_token.get_secret_value():
-        raise ValueError("二维图纸自动解析需要配置 PaddleOCR Access Token")
-    return {"use_ai": True, "use_ocr": has_pdf}
+    if not quick and not any(target.configured for target in plan_targets(config)):
+        raise ValueError(f"请先配置工艺推理服务 {config.plan_provider} 的模型与密钥")
+    if kinds.intersection({"pdf", "drawing", "dwg"}):
+        providers = quick_providers(config)
+        if not providers:
+            raise ValueError("请检查图纸识别配置，千问需配置百炼密钥，备用方案需同时配置 PaddleOCR 和 AI 服务")
+        return {"use_ai": True, "use_ocr": providers[0] == "paddle"}
+    return {"use_ai": True, "use_ocr": False}
 
 
 def apply_draft(
@@ -72,6 +75,11 @@ def apply_draft(
     if not operations and analysis.get("ai", {}).get("planning_status") in (None, "completed", "partial"):
         if any(not item.get("process_id") for item in analysis.get("ai", {}).get("operations", [])):
             raise ValueError("AI 工序未绑定正式工艺，请重新分析后采用")
+        steps_by_rule = {
+            row["rule_no"]: row["time_breakdown"]
+            for row in analysis.get("ai", {}).get("process_assessments", [])
+            if row.get("rule_no") and row.get("time_breakdown")
+        }
         operations = [
             Operation(
                 name=item["name"],
@@ -92,6 +100,7 @@ def apply_draft(
                 parameter_sources={
                     key: {
                         "kind": "ai_estimate",
+                        "time_breakdown": steps_by_rule.get(item.get("quote_rule_no"), []),
                         "rule_name": "模型工时预估（待确认）",
                         "job_id": job_id,
                         "quantity": quantity,

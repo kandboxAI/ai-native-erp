@@ -12,7 +12,7 @@ from app.auth.dependencies import require_permissions, require_plugin_enabled
 from app.core.response import success_response
 from app.core.exceptions import AppException
 from ..drawing_formats import drawing_limits_mb
-from .config import settings
+from .config import plan_targets, quick_providers, settings
 from .native_cad import converter, dwg_converter, hoops_reader
 from .pricing import IncompleteQuote
 from .repository import LIST, MANAGE, ANALYZE, APPROVE, RULES
@@ -26,13 +26,22 @@ router = APIRouter(prefix="/cnc", dependencies=[Depends(require_plugin_enabled("
 @router.get("/health")
 async def health(user=Depends(require_permissions([LIST]))):
     config = settings()
+    providers = quick_providers(config)
+    targets = plan_targets(config)
+    planning = targets[0]
     return success_response(
         {
             "drawing_limits_mb": drawing_limits_mb(),
             "ai_configured": bool(config.ai_api_key.get_secret_value()),
             "ai_model": config.ai_model,
-            "ocr_configured": bool(config.paddleocr_access_token.get_secret_value()),
-            "ocr": config.paddleocr_model,
+            "plan_configured": any(target.configured for target in targets),
+            "plan_primary_configured": planning.configured,
+            "plan_fallback_provider": targets[1].provider if len(targets) > 1 else None,
+            "plan_fallback_model": targets[1].model if len(targets) > 1 else None,
+            "plan_provider": planning.provider,
+            "plan_model": planning.model,
+            "ocr_configured": bool(providers),
+            "ocr": config.qwen_model if "qwen" in providers else config.paddleocr_model,
             "dwg_configured": dwg_converter(config) is not None,
             "native_cad_configured": converter(config) is not None,
             "hoops_reader_configured": hoops_reader(config) is not None,

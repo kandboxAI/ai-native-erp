@@ -102,7 +102,17 @@ export type AdditionalMaterial = {
   unit_price?: number;
   tier_prices: { quantity: number; unit_price?: number }[];
 };
-export type ProcessCost = { additional_materials?: AdditionalMaterial[]; fields_snapshot?: ManualField[]; mode: "process" | "casting"; parameters?: Partial<ManualCost>; tooling_amount?: number; rows: ProcessCostRow[] };
+export type CostComponent = {
+  name: string;
+  drawing_no: string;
+  material: string;
+  usage?: number;
+  weight_kg?: number;
+  note: string;
+  parameters: Partial<ManualCost>;
+  rows: ProcessCostRow[];
+};
+export type ProcessCost = { components?: CostComponent[]; additional_materials?: AdditionalMaterial[]; fields_snapshot?: ManualField[]; mode: "process" | "casting"; parameters?: Partial<ManualCost>; tooling_amount?: number; rows: ProcessCostRow[] };
 export type ManualCost = {
   surface_area_mm2?: number;
   surface_rate_per_m2?: number;

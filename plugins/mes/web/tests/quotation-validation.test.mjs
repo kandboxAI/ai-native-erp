@@ -209,7 +209,7 @@ test("approval rejects cleared, invalid engineering prices or review rates befor
 });
 
 
-test("二维图纸可暂缺净重，零值无效，补充附件中的三维模型仍要求净重", () => {
+test("二维和三维均可省略净重，零值无效", () => {
   const body = quote();
   const line = body.lines[0];
   line.files = [{kind: "model", name: "A.png"}, {kind: "model", name: "A.dxf"}];
@@ -219,11 +219,23 @@ test("二维图纸可暂缺净重，零值无效，补充附件中的三维模�
   assert.throws(() => validateEngineering(body), /单件净重/);
   line.weight_kg = null;
   line.files.push({kind: "model", name: "A.STP", role_key: "extra"});
-  assert.throws(() => validateEngineering(body), /单件净重/);
+  validateEngineering(body);
 });
 
-test("有模型时单件净重为正数才可提交，分批提交只计算已填净重的货品", () => {
-  for (const weight_kg of [null, undefined, 0, -1, NaN]) {
+test("有模型可留空净重和开模费，仍检查其他附加项目", () => {
+  const body = quote();
+  const line = body.lines[0];
+  line.files = [{kind:"model", role_key:"model", name:"A.step"}];
+  line.weight_kg = null;
+  line.additional_items = [{item_code:"tooling", is_requested:true, engineering_amount:null, amount:null}];
+  validateEngineering(body);
+  assert.equal(approvalExports.finalReviewSubmission({ lines:[{...line,status_code:"sales_adjustment"}] }).additional_items.length,0);
+  line.additional_items.push({item_code:"freight",is_requested:true});
+  assert.throws(()=>validateEngineering(body), /freight/);
+});
+
+test("已填写的净重必须有效，异常行不影响其他行提交", () => {
+  for (const weight_kg of [0, -1, NaN]) {
     const body = quote();
     body.lines[0].files = [{ kind: "model", name: "part.step", role_key: "model" }];
     body.lines[0].weight_kg = weight_kg;

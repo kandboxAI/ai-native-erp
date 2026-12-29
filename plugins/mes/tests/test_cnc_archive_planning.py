@@ -1,6 +1,7 @@
 """真实规划函数的工艺目录契约；替换HTTP，不连接外部模型或业务库。"""
 import json
 import time
+import httpx
 from types import SimpleNamespace as NS
 from uuid import uuid4
 import pytest
@@ -10,21 +11,132 @@ from app.modules.mes.cnc.drafts import apply_draft
 from app.modules.mes.cnc.schemas import Specs
 
 
-def fixture(monkeypatch,selected="GY006",mode="hourly",used=True):
+def fixture(monkeypatch,selected="GY006",mode="hourly",used=True,config=None,segments=None):
     records=[dict(id=uuid4(),process_no=no,process_name=name,processing_type_code=kind,is_quality_required=False,description="PRIVATE-ARCHIVE-TEXT")
         for no,name,kind in (("GY005","CNC2","in_house"),("GY006","CNC4","in_house"),("OUT01","委外CNC","outsourced"))]
     decision=dict(rule_no="PRICE-CNC",used=used,process_no=selected,unit_hours="0.1" if used and mode=="hourly" else None,
         reason="按型腔和装夹要求估算",work_content="加工型腔",evidence_refs=["geometry:bounds"] if used else [])
+    if segments is not None:
+        decision.update(time_breakdown=segments, unit_hours=None)
     response=NS(raise_for_status=lambda:None,json=lambda:{"choices":[{"finish_reason":"stop","message":{"content":json.dumps({"assessments":[decision],"warnings":[]},ensure_ascii=False)}}]})
     requests=[]
     def request(*args,**kwargs):requests.append(kwargs["json"]);return response
     monkeypatch.setattr(ai,"cloud_request",request)
-    config=NS(ai_base_url="https://model.invalid/v1",ai_model="offline-test",ai_api_key=SecretStr("offline-fake-key"),ai_request_timeout=10)
+    config=config or NS(ai_base_url="https://model.invalid/v1",ai_model="offline-test",ai_api_key=SecretStr("offline-fake-key"),ai_request_timeout=10)
     result=dict(facts=[],operations=[],warnings=[],total_pages=0)
-    analysis=dict(documents=[],geometry={"bounds":[10,20,30]})
+    analysis=dict(documents=[],geometry={"bounds":[10,20,30],"units":"mm","volume_mm3":5000})
     rules=[dict(id="PRICE-CNC",name="加工中心加工",process_id=str(records[1]["id"]),process_type_code="cnc",pricing_mode_code=mode,hourly_rate=999,is_active=True)]
-    def run():return ai.plan_operations(None,result,analysis,config,time.monotonic()+30,10,rules,{},records)
+    def run():return ai.plan_operations(None,result,analysis,config,time.monotonic()+420,10,rules,{},records)
     return records,requests,run
+
+
+def test_minutes_to_hourly_quote_once(monkeypatch):
+    from app.modules.mes.cnc.pricing import calculate_quote
+    from app.modules.mes.cnc.schemas import Operation
+    steps = [dict(task="粗加工", minutes="10"), dict(task="钻孔", minutes="5")]
+    _, requests, run = fixture(monkeypatch, segments=[*steps, dict(task="合计", minutes="15")])
+    plan = run()
+    context = json.loads(requests[0]["messages"][0]["content"].split("。整件上下文：", 1)[1])
+    assert context["material_removal"]["removed_liters"] == "0.008125"
+    _, rows, _ = apply_draft(Specs().model_dump(mode="json"), [], {"ai":plan}, str(uuid4()), 10)
+    op = Operation.model_validate({**rows[0], "hourly_rate":"120"})
+    specs = Specs(material="铝", density=2.7, stock_length=15, stock_width=25, stock_height=35, material_price=20)
+    result = calculate_quote(specs, [op], 10)
+    assert result["operations"][0]["time_breakdown"] == steps
+    assert result["machining_unit"] == "30.00"
+    assert not calculate_quote(specs, [op], 20)["operations"][0]["time_breakdown"]
+    _, _, invalid = fixture(monkeypatch, selected=None, used=False, segments=steps)
+    with pytest.raises(ValueError, match="不应返回"):
+        invalid()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "invalid", "wrong_archive", "rate_limit", "no_key", "both_failed"])
+def test_qwen_plan_fallback(monkeypatch, failure):
+    from app.modules.mes.cnc.config import Settings
+    cfg = Settings.model_construct(ai_api_key=SecretStr("ds-test"),
+        qwen_api_key=SecretStr("" if failure == "no_key" else "qw-test"),
+        ai_base_url="https://ds.invalid", qwen_base_url="https://qw.invalid/v1")
+    _, _, run = fixture(monkeypatch, config=cfg)
+    respond = ai.cloud_request
+    calls = []
+
+    def request(client, method, url, **kwargs):
+        calls.append(kwargs["json"]["model"])
+        if url.startswith(cfg.qwen_base_url):
+            assert kwargs["headers"]["Authorization"] == "Bearer qw-test"
+            assert kwargs["timeout"].read == 300
+            assert kwargs["json"]["enable_thinking"] is False
+            if failure == "rate_limit":
+                return httpx.Response(429, request=httpx.Request(method, url))
+            if failure == "invalid":
+                return httpx.Response(200, json={"choices":[]}, request=httpx.Request(method, url))
+            if failure == "wrong_archive":
+                bad = respond(client, method, url, **kwargs).json()
+                bad["choices"][0]["message"]["content"] = bad["choices"][0]["message"]["content"].replace("GY006","GY005")
+                return httpx.Response(200, json=bad, request=httpx.Request(method, url))
+            raise httpx.ReadTimeout("offline")
+        assert url.startswith(cfg.ai_base_url)
+        assert kwargs["timeout"].read == 120
+        assert kwargs["json"]["thinking"] == {"type": "disabled"}
+        assert kwargs["headers"]["Authorization"] == "Bearer ds-test"
+        if failure == "both_failed":
+            raise httpx.ReadTimeout("offline")
+        return respond(client, method, url, **kwargs)
+
+    monkeypatch.setattr(ai, "cloud_request", request)
+    if failure == "both_failed":
+        with pytest.raises(httpx.ReadTimeout):
+            run()
+    else:
+        result = run()
+        assert result["plan_fallback_used"] and result["plan_provider"] == "deepseek"
+        assert result["plan_model"] == "deepseek-flash"
+        assert len(result["operations"]) == 1 and result["operations"][0]["process_no_snapshot"] == "GY006"
+    assert calls == (["deepseek-flash"] if failure == "no_key" else ["qwen4-max", "deepseek-flash"])
+
+
+@pytest.mark.parametrize("fallback", ["off", "qwen"])
+def test_no_retry_when_disabled_or_same_provider(monkeypatch, fallback):
+    from app.modules.mes.cnc.config import Settings
+    cfg = Settings.model_construct(plan_fallback_provider=fallback,
+        ai_api_key=SecretStr("ds-test"), qwen_api_key=SecretStr("qw-test"))
+    _, requests, run = fixture(monkeypatch, config=cfg, selected="GY005")
+    with pytest.raises(ai.ProcessArchiveSelectionError):
+        run()
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "gpt", "qwen"])
+def test_plan_provider_isolation(monkeypatch, provider):
+    from app.modules.mes.cnc.config import Settings
+    cfg = Settings.model_construct(plan_provider=provider, ai_api_key=SecretStr("ds-test"),
+        openai_api_key=SecretStr("oa-test"), qwen_api_key=SecretStr("qw-test"),
+        ai_base_url="https://ds.invalid", qwen_base_url="https://qw.invalid/v1",
+        plan_deepseek_model="ds-plan", plan_qwen_model="qw-plan")
+    _, requests, run = fixture(monkeypatch, config=cfg)
+    respond = ai.cloud_request
+    base, key, model = {
+        "deepseek": (cfg.ai_base_url, "ds-test", "ds-plan"),
+        "gpt": ("https://api.openai.com/v1", "oa-test", "gpt-6.3-astra"),
+        "qwen": (cfg.qwen_base_url, "qw-test", "qw-plan"),
+    }[provider]
+
+    def check(client, method, url, **kwargs):
+        assert url == base + "/chat/completions"
+        assert kwargs["headers"]["Authorization"] == "Bearer " + key
+        assert kwargs["fields"]["provider"] == provider
+        return respond(client, method, url, **kwargs)
+
+    monkeypatch.setattr(ai, "cloud_request", check)
+    assert run()["operations"][0]["process_no_snapshot"] == "GY006"
+    payload, = requests
+    assert payload["model"] == model
+    assert ("thinking" in payload) == (provider == "deepseek")
+    assert ("enable_thinking" in payload) == (provider == "qwen")
+    if provider == "gpt":
+        assert not payload["store"] and payload["max_completion_tokens"] > 0
+        assert "temperature" not in payload and "max_tokens" not in payload
+    assert cfg.ai_model == "deepseek-flash" and cfg.qwen_model == "qwen4-max"
 
 
 @pytest.mark.parametrize("cut_name,category,used", [
@@ -313,7 +425,9 @@ def test_worker_persists_preview_and_retains_partial_operations(monkeypatch, tmp
     candidate = dict(id=uuid4(), process_no="GY006", process_name="CNC4", processing_type_code="in_house")
     monkeypatch.setattr(worker, "matching_catalog", AsyncMock(return_value=[candidate]))
     monkeypatch.setattr(worker, "files", NS(list_for_business=AsyncMock(return_value=[])))
-    monkeypatch.setattr(worker, "settings", lambda: NS(storage=tmp_path, analysis_timeout_seconds=10, paddleocr_poll_timeout=10, ai_total_timeout=10))
+    monkeypatch.setattr(worker, "settings", lambda: NS(storage=tmp_path, analysis_timeout_seconds=10,
+        paddleocr_poll_timeout=10, ai_total_timeout=10, quick_provider="qwen", quick_paddle_fallback=False,
+        qwen_model="qwen4-max", qwen_api_key=SecretStr("offline"), qwen_base_url="https://model.invalid/v1"))
     monkeypatch.setattr(worker, "mark", AsyncMock())
     preview = planning_status in {"preview", "preview_with_pdf"}
     documents = [{"pages": [{"number": 1}]}] if planning_status == "preview_with_pdf" else []

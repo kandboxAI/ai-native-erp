@@ -210,6 +210,9 @@ function moveOperation(index: number, offset: -1 | 1) {
   form.value!.operations = reordered;
 }
 const analysis = computed(() => part.value?.analysis || {});
+const drawingChecks = computed<{ page: number; reasons: string[] }[]>(
+  () => analysis.value.ai?.drawing_checks ?? []
+);
 const quickMode = computed(() => analysis.value.mode === "quick");
 const quickLabels: Record<string, string> = {
   length_mm: "净长 (mm)", width_mm: "净宽 (mm)", height_mm: "净高 (mm)",
@@ -312,6 +315,20 @@ const geometryReader = computed(() => {
   return "Open CASCADE";
 });
 const weightEstimate = computed(() => part.value?.weight_estimate);
+const removal = computed(() => part.value?.material_removal);
+
+function timeDetails(operation: RecordData) {
+  const source = operation.parameter_sources?.unit_hours;
+  if (
+    operation.pricing_mode_code !== "hourly" ||
+    !source?.time_breakdown?.length ||
+    Number(source.quantity) !== Number(form.value?.quantity) ||
+    Number(source.value) !== Number(operation.unit_hours)
+  ) return "";
+  return source.time_breakdown
+    .map((step: RecordData) => `${step.task} ${Number(step.minutes)}`)
+    .join(" · ");
+}
 const weightInputsChanged = computed(() => {
   if (!form.value || !part.value) return false;
   return (
@@ -358,7 +375,8 @@ const canAnalyzeUpload = computed(() =>
 const missingAnalysisConfig = computed(() => {
   if (!health.value) return [];
   const missing: string[] = [];
-  if (!health.value.ai_configured) missing.push("工艺分析服务");
+  if (!(health.value.plan_configured ?? health.value.ai_configured))
+    missing.push(`工艺推理服务（${health.value.plan_model || "未配置"}）`);
   if (hasDrawing.value && !health.value.ocr_configured)
     missing.push("图纸识别服务");
   return missing;
@@ -580,6 +598,14 @@ function openQuoteDetails() {
 function openAnalysisDetails() {
   editorTab.value = "evidence";
   detailPanels.value = ["details"];
+}
+
+function reviewDrawingPage(number: number) {
+  if (!pages.value[number - 1]) return;
+  pageIndex.value = number - 1;
+  selectedEvidence.value = null;
+  view.value = "drawing";
+  openAnalysisDetails();
 }
 
 function operationSummary(operation: RecordData) {
@@ -1832,6 +1858,40 @@ onBeforeUnmount(() => {
                 >{{ quote.approved_by ? "已审核" : "待复核" }}</el-tag
               >
             </div>
+            <div v-if="removal && !dirty" class="field-help">
+              毛坯 {{ Number((Number(removal.stock_mm3) / 1e6).toFixed(6)) }} L ·
+              净体积 {{ Number((Number(removal.net_mm3) / 1e6).toFixed(6)) }} L
+              <br />
+              <strong>单件去除量 {{ removal.removed_liters }} L · 去除率 {{ removal.removal_percent }}%</strong>
+            </div>
+            <el-alert
+              v-if="drawingChecks.length"
+              :title="`图纸识别有 ${drawingChecks.length} 页待核对`"
+              type="warning"
+              :closable="false"
+              show-icon
+            >
+              <details>
+                <summary style="cursor: pointer">查看公差与漏项提示</summary>
+                <div v-for="check in drawingChecks" :key="check.page">
+                  <el-button
+                    link
+                    type="primary"
+                    @click="reviewDrawingPage(check.page)"
+                  >核对第 {{ check.page }} 页</el-button>
+                  {{ check.reasons.join("。") }}
+                </div>
+              </details>
+            </el-alert>
+            <el-alert
+              v-if="!dirty && part?.quote_alerts?.length"
+              title="报价漏项提醒"
+              type="warning"
+              :closable="false"
+              show-icon
+            >
+              <div v-for="alert in part.quote_alerts" :key="alert">{{ alert }}</div>
+            </el-alert>
             <el-alert
               v-if="operationReviewCount"
               :title="`有 ${operationReviewCount} 项加工要求或工序待确认`"
@@ -1892,10 +1952,10 @@ onBeforeUnmount(() => {
                 >
               </div>
               <div
-                v-if="quote.result.warnings?.length"
+                v-if="quote.result.warnings?.some((w: string) => !part?.quote_alerts?.includes(w))"
                 class="quote-update-notice"
               >
-                <p v-for="warning in quote.result.warnings" :key="warning">
+                <p v-for="warning in quote.result.warnings.filter((w: string) => !part?.quote_alerts?.includes(w))" :key="warning">
                   {{ warning }}
                 </p>
               </div>
@@ -2439,6 +2499,9 @@ onBeforeUnmount(() => {
                               </el-tag>
                             </strong>
                             <small>{{ operationSummary(operation) }}</small>
+                            <small v-if="timeDetails(operation)" style="white-space: normal; overflow-wrap: anywhere">
+                              分钟/件 · {{ timeDetails(operation) }}
+                            </small>
                           </span>
                           <b>{{ operationAmount(Number(index)) }}</b>
                           <span class="operation-expand">{{
@@ -2775,6 +2838,10 @@ onBeforeUnmount(() => {
                           analysisStateLabels[analysis.ai.planning_status] ||
                           "未完成"
                         }}
+                      </p>
+                      <p v-if="analysis.ai.plan_model && ['completed', 'partial'].includes(analysis.ai.planning_status)" class="field-help">
+                        工艺推理 · {{ analysis.ai.plan_model }}
+                        <el-tag v-if="analysis.ai.plan_fallback_used" type="warning" size="small">备用模型</el-tag>
                       </p>
                       <p v-if="analysis.ai.error" class="warning-text">
                         {{ businessMessage(analysis.ai.error) }}

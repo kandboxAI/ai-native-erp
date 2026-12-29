@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, type ObjectDirective } from "vue";
-import { ElMessage } from "element-plus";
-import { requiresWeight } from "./validation";
+import { computed, nextTick } from "vue";
+import { displayValue, editNumber, vSheetValue } from "./sheetValue";
 import { displayedMaterial, tierAmount, commonCosts, storedUnitPrice, unitCost } from "./manualCost";
 import {
-  cellKey, savedLabor, keepOriginal, operationCost, parseNumber, pricingError,
+  cellKey, savedLabor, keepOriginal, operationCost, pricingError,
   readCell, toolingAmount, writeCell, type CostDraft, type Header, type SheetLine
 } from "./costSheet";
 
@@ -17,11 +16,10 @@ const props = defineProps<{
   status?: string;
 }>();
 const emit = defineEmits<{ activate: []; preview: [] }>();
-const common = computed(() => commonCosts(props.draft.form, props.draft.materials));
+const common = computed(() => commonCosts(props.draft.form, props.draft.materials, props.draft.components));
 const issue = computed(() => props.readonly ? "" : pricingError(props.draft, common.value));
 const original = computed(() => keepOriginal(props.draft));
 const tooling = computed(() => toolingAmount(props.draft));
-const required = computed(() => props.draft.line.additional_items?.some(f => f.item_code === "tooling" && f.is_requested));
 const lines = computed(() => props.draft.breakdown.map((row, tier) => {
   const line = { draft: props.draft, tier };
   return { row, tier, cells: props.headers.map(([key, label]) => {
@@ -31,7 +29,7 @@ const lines = computed(() => props.draft.breakdown.map((row, tier) => {
 }));
 const directPrice = computed(() => !props.draft.line.manual_cost && props.draft.line.unit_price != null &&
   props.draft.breakdown.every(row => Object.values(row.costs).every(n => n == null)) &&
-  !props.draft.materials?.length && common.value.material == null);
+  !props.draft.components?.length && !props.draft.materials?.length && common.value.material == null);
 function total(tier: number, extended = false) {
   if (issue.value) return "待核对";
   const amount = props.readonly || original.value || directPrice.value ? storedUnitPrice(props.draft.line, tier)
@@ -46,26 +44,13 @@ function display(edit: Edit) {
     : readCell(edit.line, edit.spec.field);
   return n == null ? "" : n.toFixed(edit.spec.digits);
 }
-// 输入期间保留小数点和末尾零，切换单元格后再按列精度显示。
-const vAmount: ObjectDirective<HTMLInputElement, string> = {
-  mounted(el, { value }) { el.value = value; },
-  updated(el, { value, oldValue }) {
-    const editing = el === document.activeElement;
-    const sameNumber = el.value !== "" && value !== "" && Number(el.value) === Number(value);
-    if (!editing || (value !== oldValue && !sameNumber)) el.value = value;
-  }
-};
+function displayKind(edit: Edit) {
+  if (edit.spec.field === "density" || edit.spec.field === "price_per_kg") return edit.spec.field;
+  if (edit.spec.field === "net") return "weight";
+  return edit.spec.digits === 2 ? "fee" : "parameter";
+}
 function change(event: Event, edit: Edit) {
-  const input = event.target as HTMLInputElement;
-  try {
-    const raw = input.value;
-    const value = raw === "" ? undefined : parseNumber(raw.startsWith(".") ? "0" + raw : raw, edit.spec);
-    writeCell(edit.line, edit.spec.field, value);
-  } catch (e) {
-    input.value = display(edit);
-    input.select();
-    ElMessage.warning((e as Error).message);
-  }
+  editNumber(event, edit.spec, value => writeCell(edit.line, edit.spec.field, value));
 }
 function activateCell(event: FocusEvent) {
   if (!(event.target as HTMLElement).matches(".pick")) emit("activate");
@@ -97,22 +82,25 @@ async function editMaterial(event: Event) {
             :title="draft.material || draft.line.customer_material">{{ draft.material || "选择材料" }}</button>
         </template>
         <template v-else-if="key === 'quantity'">{{ row.quantity }}</template>
-        <template v-else-if="key === 'weight'">{{ tier ? "" : (common.weight ?? "—") }}</template>
+        <template v-else-if="key === 'weight'">{{ tier ? "" : (common.weight?.toFixed(3) ?? "—") }}</template>
         <template v-else-if="key === 'material'">{{ displayedMaterial(draft.line, row.quantity, common, readonly || original) }}</template>
         <template v-else-if="key === 'processing'">{{ readonly && draft.line.manual_cost && !("mode" in draft.line.manual_cost)
-          ? savedLabor(draft, tier)?.toFixed(2) ?? "—" : operationCost(row, draft.fields, common.surface) }}</template>
+          ? savedLabor(draft, tier)?.toFixed(0) ?? "—" : displayValue(operationCost(row, draft.fields, common.surface), "fee") }}</template>
         <template v-else-if="key === 'amount'">{{ total(tier, true) }}</template>
         <button type="button" class="price-link" v-else-if="key === 'price'" :data-stored="original || directPrice" :title="readonly ? '查看单件价格明细' : issue || (original ? '保留历史单价' : directPrice ? '已存工程价，填写费用后重新计算' : '')">{{ total(tier) }}</button>
-        <span v-else-if="readonly && edit">{{ display(edit) || (key === "surface" ? common.surface?.toFixed(2) : "") || "—" }}</span>
-        <input v-else-if="edit" v-amount="display(edit)" class="cell" type="text" inputmode="decimal"
+        <template v-else-if="key === 'engineering_note' && !tier">
+          <span v-if="readonly" class="saved-material">{{ draft.line.engineering_note }}</span>
+          <input v-else v-model="draft.line.engineering_note" class="sheet-note" aria-label="工程内部备注" maxlength="1000" :disabled="disabled" :title="draft.line.engineering_note" />
+        </template>
+        <span v-else-if="readonly && edit">{{ displayValue(display(edit), displayKind(edit)) || (key === "surface" ? common.surface?.toFixed(0) : "") || "—" }}</span>
+        <input v-else-if="edit" v-sheet-value:[displayKind(edit)]="display(edit)" class="cell" type="text" inputmode="decimal"
           autocomplete="off" :disabled="disabled"
           :aria-label="[draft.line.drawing_no, row.quantity + draft.line.unit_name, edit.spec.field === 'diameter_mm' ? '直径' : label].join(' ')"
-          :placeholder="key === 'net' ? (requiresWeight(draft.line) ? '必填' : '可留空') :
-            key === 'surface' ? common.surface?.toFixed(2) :
-            key === 'tooling' ? (tier ? tooling?.toFixed(2) ?? '同主档' : required ? '必填' : '') :
+          :placeholder="key === 'net' ? '可留空' :
+            key === 'surface' ? common.surface?.toFixed(0) :
+            key === 'tooling' ? (tier ? tooling?.toFixed(0) ?? '同主档' : '') :
             edit.spec.field === 'diameter_mm' ? '直径' : ''"
-          @focus="($event.target as HTMLInputElement).select()"
-          @blur="($event.target as HTMLInputElement).value = display(edit)"
+          :title="display(edit)"
           @input="change($event, edit)" />
       </td>
     </tr>
@@ -135,10 +123,10 @@ td {
 td:has(.cell) { padding: 0; }
 .cell {
   width: 100%;
-  min-width: 78px;
+  min-width: 0;
   height: 32px;
   box-sizing: border-box;
-  padding-inline: 6px;
+  padding-inline: 2px;
   text-align: right;
   background: transparent;
   border: none;
@@ -188,7 +176,4 @@ td:has(.cell) { padding: 0; }
 .drawing-link .changed { background: var(--el-color-warning); }
 .drawing-link .done { background: var(--el-color-success); }
 td.selected { background: var(--el-color-primary-light-8) !important; }
-@media (min-width: 2100px) {
-  .cell { min-width: 58px; padding-inline: 3px; }
-}
 </style>

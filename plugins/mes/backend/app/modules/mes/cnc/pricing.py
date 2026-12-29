@@ -95,6 +95,7 @@ def calculate_quote(
             continue
         machining = operation.unit_hours * operation.hourly_rate
         machining_unit += machining
+        source = operation.parameter_sources.get("unit_hours", {})
         breakdown.append(
             {
                 "name": operation.name,
@@ -103,6 +104,8 @@ def calculate_quote(
                 "unit_hours": str(operation.unit_hours),
                 "hourly_rate": str(operation.hourly_rate),
                 "machining_unit": money(machining),
+                "time_breakdown": source.get("time_breakdown", []) if source.get("quantity") == quantity
+                and Decimal(str(source.get("value") or 0)) == operation.unit_hours else [],
             }
         )
     batch_cost = (material_unit + machining_unit + external_unit) * quantity

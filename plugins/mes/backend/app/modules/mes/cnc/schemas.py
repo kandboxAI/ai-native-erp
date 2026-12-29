@@ -150,10 +150,17 @@ class AIOperation(BaseModel):
         return self
 
 
+class TimeSegment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task: str = Field(min_length=1, max_length=60, pattern=r"\S")
+    minutes: Positive
+
+
 class AIProcessDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     rule_no: str = Field(min_length=1, max_length=60)
     used: bool
+    time_breakdown: list[TimeSegment] = Field(default_factory=list, max_length=20)
     process_no: str | None = Field(default=None, max_length=64)
     unit_hours: NonNegative | None = None
     reason: str = Field(min_length=1, max_length=2000)
@@ -167,6 +174,11 @@ class AIProcessPlan(BaseModel):
     assessments: list[AIProcessDecision] = Field(max_length=200)
     warnings: list[str] = Field(default_factory=list, max_length=30)
     uncovered_requirements: list[str] = Field(default_factory=list, max_length=30)
+
+
+class DrawingFacts(BaseModel):
+    facts: list[AIFact] = Field(max_length=160)
+    warnings: list[str] = Field(default_factory=list, max_length=30)
 
 
 class AIExtraction(BaseModel):

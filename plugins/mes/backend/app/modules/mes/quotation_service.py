@@ -93,6 +93,39 @@ def _stock_weight(cost):
     return weight
 
 
+def _component_amounts(component, pricing, tiers):
+    """单件变动成本乘用量，开模和其他整批费用只按成品数量分摊一次。"""
+    params = component.parameters
+    material = None
+    cent = Decimal("0.01")
+    if params.has_stock:
+        material = (_stock_weight(params) * params.price_per_kg).quantize(cent, rounding=ROUND_HALF_UP)
+    values = []
+    for index, tier in enumerate(tiers):
+        row = component.rows[0 if len(component.rows) == 1 else index]
+        if row.costs.keys() - pricing.keys():
+            raise AppException("组件费用列未启用，请重新打开工作台", 422)
+        unit = [] if material is None else [material]
+        if params.surface_rate_per_m2 is not None and "surface" not in row.costs:
+            if pricing.get("surface") != "unit":
+                raise AppException("组件按面积计价需要启用表面处理列", 422)
+            unit.append((params.surface_area_mm2 * params.surface_rate_per_m2 / 1000000).quantize(
+                cent, rounding=ROUND_HALF_UP))
+        tooling = row.tooling_amount if row.tooling_amount is not None else component.rows[0].tooling_amount
+        spread = [tooling] if tooling is not None else []
+        for key, amount in row.costs.items():
+            if pricing[key] == "spread":
+                spread.append(amount)
+            elif pricing[key] == "unit":
+                unit.append(amount)
+        if not unit and not spread:
+            raise AppException(f"组件「{component.name}」数量档 {row.quantity} 缺少计价费用，免费填 0", 422)
+        amount = (sum(unit, Decimal(0)) * component.usage).quantize(cent, rounding=ROUND_HALF_UP)
+        amount += sum((v / tier.quantity).quantize(cent, rounding=ROUND_HALF_UP) for v in spread)
+        values.append(amount)
+    return values
+
+
 def calculate_manual_cost(cost):
     """各档共用按原料重量计算的材料费，历史手填值只允许原样保留。"""
     if isinstance(cost, ProcessCost):
@@ -108,8 +141,9 @@ def calculate_manual_cost(cost):
         if params and params.surface_rate_per_m2 is not None:
             surface = (params.surface_area_mm2 * params.surface_rate_per_m2 / Decimal(1000000)).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP)
+        components = [_component_amounts(item, pricing, cost.rows) for item in cost.components]
         totals = []
-        for row in cost.rows:
+        for index, row in enumerate(cost.rows):
             tooling = row.tooling_amount if row.tooling_amount is not None else cost.tooling_amount
             share = ((tooling or Decimal(0)) / row.quantity).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -117,7 +151,7 @@ def calculate_manual_cost(cost):
                 raise AppException("材料费用由系统自动计算，不能手动填写", 422)
             if row.costs.keys() - pricing.keys():
                 raise AppException("费用列未启用或不属于该询价，请重新打开工作台", 422)
-            charges = []
+            charges = [amounts[index] for amounts in components]
             if surface is not None and "surface" not in row.costs:
                 charges.append(surface)
             for key, value in row.costs.items():
@@ -203,7 +237,7 @@ def editable_line(line):
     return line_status(line) in LINE_EDITABLE
 
 
-def check_engineering(lines, *, model_lines=None):
+def check_engineering(lines):
     lines = tuple(lines)
     if not lines:
         raise AppException("请至少录入一项货品", 422)
@@ -213,18 +247,18 @@ def check_engineering(lines, *, model_lines=None):
             missing.append("报价采用材料")
         if line.unit_price is None:
             missing.append("单价")
-        if model_lines is not None and not valid_net_weight(line, model_lines):
+        if not valid_net_weight(line):
             missing.append("大于 0 的单件净重（kg）")
         if missing:
             raise AppException(f"{line.drawing_no}：请填写{'、'.join(missing)}", 422)
 
 
-def valid_net_weight(line, model_lines):
-    return line.id not in model_lines if line.weight_kg is None else line.weight_kg > 0
+def valid_net_weight(line):
+    return line.weight_kg is None or line.weight_kg > 0
 
 
-def line_ready(line, tiers, model_lines):
-    return valid_net_weight(line, model_lines) and bool(line.quoted_material.strip()) and line.unit_price is not None and all(
+def line_ready(line, tiers):
+    return valid_net_weight(line) and bool(line.quoted_material.strip()) and line.unit_price is not None and all(
         tier.unit_price is not None for tier in tiers)
 
 
@@ -298,26 +332,16 @@ class QuotationService:
 
     async def ready_editable_lines(self, session, lines, user, *, strict=True):
         lines = list(lines)
-        # 图片、DXF 等历史附件也可能标记为 model，仅对未填净重的行核实实际用途。
-        candidates = [line.id for line in lines if editable_line(line) and line.weight_kg is None]
-        bindings = await repo.model_candidates(session, candidates)
-        model_lines = {file.line_id for file in bindings if file.role_key == "model"}
-        for file in bindings:
-            if file.line_id in model_lines or file.role_key == "drawing":
-                continue
-            info = await files.download_url(file.attachment_id, user)
-            if quotation_role(info["name"]) == "model":
-                model_lines.add(file.line_id)
         fees = await repo.line_additional_items(session, [line.id for line in lines])
         missing = []
         ready, incomplete = [], []
         for line in lines:
             if not editable_line(line):
                 continue
-            if any(f.is_requested and f.engineering_amount is None for f in fees.get(line.id, [])):
+            if any(f.is_requested and f.item_code != "tooling" and f.engineering_amount is None for f in fees.get(line.id, [])):
                 missing.append(line.drawing_no)
                 continue
-            if line_ready(line, await repo.tiers(session, line.id), model_lines):
+            if line_ready(line, await repo.tiers(session, line.id)):
                 ready.append(line)
             else:
                 incomplete.append(line)
@@ -326,7 +350,7 @@ class QuotationService:
         if missing:
             raise AppException(f"{missing[0]}：请填写附加项目工程报价", 422)
         if incomplete:
-            check_engineering(incomplete, model_lines=model_lines)
+            check_engineering(incomplete)
             await self.check_tier_prices(session, incomplete)
         raise AppException("请至少完成一项货品的材料、工程原价和数量档后再提交初审", 422)
 
@@ -1264,6 +1288,15 @@ class QuotationService:
                 if not fee.is_requested or fee.line_id not in eligible:
                     continue
                 value = submitted.get((fee.line_id, fee.item_code))
+                if fee.item_code == "tooling" and fee.engineering_amount is None:
+                    if not value:
+                        # 保留询价原始要求，不生成对客费用。
+                        allocated.add((fee.line_id, fee.item_code))
+                        fee.amount = None
+                        fee.is_fixed_price = False
+                        continue
+                    if value.is_fixed_price:
+                        continue
                 if not value or fee.engineering_amount is None:
                     raise AppException(f"请保留并完成询价附加项目：{fee.item_name_snapshot}", 422)
                 if not value.is_fixed_price and value.amount != fee.amount:
@@ -1463,7 +1496,7 @@ class QuotationService:
                     has_drawing = bool(kinds & {"pdf", "drawing", "dwg"})
                     request = (AnalysisRequest(cloud_allowed=body.cloud_allowed) if has_drawing
                                else AnalysisRequest(mode="local", cloud_allowed=False))
-                    plan = analysis_plan(kinds, request, cnc_settings())
+                    plan = analysis_plan(kinds, request, cnc_settings(), quick=True)
                 except ValueError as error:
                     raise AppException(str(error), 422) from error
                 originals = []

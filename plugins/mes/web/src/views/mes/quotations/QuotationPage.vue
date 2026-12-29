@@ -44,7 +44,6 @@ import { createCncProgressPoller, hasPendingCnc, pendingRecognition } from "./pr
 import {
   validateRequirements,
   validateEngineering,
-  requiresWeight,
   validateApproval,
   validateFinalApproval,
   lineEditable,
@@ -883,7 +882,7 @@ async function analyze(lines = manualLines.value) {
   recognizing.value = true;
   try {
     await ElMessageBox.confirm(
-      `对选中的 ${lines.length} 项进行快速识别。二维主图将发送至已配置的 OCR 和 AI 服务，三维模型在本地解析。已填写的报价不会被覆盖。继续吗？`,
+      `对选中的 ${lines.length} 项进行快速识别。二维主图将发送至配置的云识别服务，启用备用方案时也可能发送至 PaddleOCR 和备用 AI 服务。三维模型在本地解析，已填写的报价不会被覆盖。继续吗？`,
       "AI 快速识别", { type: "warning" },
     );
     if (!active || token !== generation || draft.value !== quote) return;
@@ -1312,7 +1311,7 @@ async function exportQuote() {
           同一图号可点击「增加 / 编辑数量档」填写最多五档，模具费等在「附加项目」选择。已有重复行可勾选后合并。按同名图号配对，每项最多 20 份附件，AI 报价只使用主图纸和主模型。自动报价支持 PDF、图片、DXF、单实体 STEP / IGES 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。
         </p>
         <p v-if="price" class="quotation-muted">
-          有三维模型的货品须填写单件净重，无模型可暂留空。完成报价并保存后自动生成最终交期，已完成的货品可先提交初审。
+          单件净重和开模费可留空。完成报价并保存后自动生成最终交期，已完成的货品可先提交初审。
         </p>
         <p v-if="review" class="quotation-muted">
           最终交期已按主数量档带入，可直接调整。标记“暂估”的交期未计入全部加工时间，请核对。系数同时适用于各数量档和工程核价的附加项目。改价须填写说明，初审通过后由业务发起人补充报价。
@@ -1580,7 +1579,7 @@ async function exportQuote() {
                 :disabled="!canPriceLine(row as QuoteLine)"
                 :min="0"
                 :max="1000000"
-                :placeholder="canPriceLine(row as QuoteLine) ? (requiresWeight(row as QuoteLine) ? '必填' : '无模型可留空') : '—'"
+                :placeholder="canPriceLine(row as QuoteLine) ? '可留空' : '—'"
                 :precision="6"
                 controls-position="right" /></template
           ></el-table-column>

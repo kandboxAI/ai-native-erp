@@ -14,7 +14,7 @@ from app.framework.tenant_plugins import is_plugin_enabled_for_schema
 from app.modules.file.service import service as files
 from .cnc import worker
 from .cnc.cancellation import AnalysisCancelled
-from .cnc.config import settings
+from .cnc.config import quick_providers, settings
 from .cnc.native_cad import extension, input_kind
 from .cnc.observability import job_trace
 from .cnc.quick import local_facts
@@ -101,9 +101,10 @@ async def extract(job, schema, output, config):
     records = await originals(job, user, output)
     result, drawings = await parse_sources(job, records, output, config)
     documents = result.get("documents", [])
-    cloud = bool(documents and job.is_cloud_allowed and
-                 (not job.is_automatic or config.quotation_auto_recognition == "cloud") and
-                 config.ai_api_key.get_secret_value() and config.paddleocr_access_token.get_secret_value())
+    allowed = documents and job.is_cloud_allowed and (
+        not job.is_automatic or config.quotation_auto_recognition == "cloud")
+    providers = quick_providers(config) if allowed else ()
+    cloud = bool(providers)
     if documents and not cloud:
         result["ai"] = {"facts": local_facts(documents)}
     if cloud:
@@ -111,7 +112,8 @@ async def extract(job, schema, output, config):
         user = await worker.load_actor(job, schema)
         async with get_session_context() as session:
             await authorized_source(session, job, user)
-    await worker.extract_documents(job, result, output, drawings, use_ocr=cloud, use_ai=cloud, quick=True)
+    await worker.extract_documents(job, result, output, drawings, use_ocr=False, use_ai=cloud, quick=True,
+                                   providers=providers)
     data = result["quick_data"]
     if data and result.get("source_warnings"):
         data.setdefault("warnings", []).extend(result["source_warnings"])
@@ -152,7 +154,7 @@ async def run_recognition():
 
 
 async def run_one(schema, config):
-    timeout = 4 * config.analysis_timeout_seconds + config.paddleocr_poll_timeout + config.ai_total_timeout + 180
+    timeout = 4 * config.analysis_timeout_seconds + config.paddleocr_poll_timeout + 2 * config.ai_total_timeout + 180
     async with get_session_context() as session:
         job = await repo.claim_recognition(session)
         if job:
