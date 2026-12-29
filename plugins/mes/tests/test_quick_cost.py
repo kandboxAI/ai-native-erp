@@ -76,6 +76,8 @@ def test_quick_queue_skips_catalog_and_quote(monkeypatch, tmp_path, drawing):
     monkeypatch.setattr(worker, "current_actor", AsyncMock(return_value=NS(user_id=uuid4())))
     monkeypatch.setattr(worker, "files", NS(list_for_business=AsyncMock(return_value=[])))
     monkeypatch.setattr(worker, "settings", lambda: NS(storage=tmp_path, analysis_timeout_seconds=10,
+        quick_provider="qwen", quick_paddle_fallback=False, qwen_api_key=SecretStr("offline"),
+        qwen_model="qwen4-max", qwen_base_url="https://qwen.invalid/v1",
         paddleocr_poll_timeout=10, ai_total_timeout=10))
     monkeypatch.setattr(worker, "mark", AsyncMock())
     monkeypatch.setattr(worker, "parse_inputs", AsyncMock(return_value=dict(documents=[{}] if drawing else [],
@@ -91,7 +93,8 @@ def test_quick_queue_skips_catalog_and_quote(monkeypatch, tmp_path, drawing):
     assert part.analysis["artifact_job"] == str(job.id)
     assert extract.call_count == int(drawing)
     if drawing:
-        assert extract.call_args.kwargs["quick"] and "geometry" not in extract.call_args.args[0]
+        assert extract.call_args.kwargs["quick"] and extract.call_args.kwargs["qwen"]
+        assert "geometry" not in extract.call_args.args[0]
     worker.matching_catalog.assert_not_called()
     worker.service.make_quote.assert_not_called()
 

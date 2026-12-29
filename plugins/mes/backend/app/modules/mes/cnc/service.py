@@ -31,7 +31,8 @@ from .process_catalog import is_stock_cutting, process_catalog
 from .repository import repository as repo, LIST, MANAGE, ANALYZE, APPROVE, RULES
 from .rules import ManualFieldsEdit, RuleConfig, archive_rules, apply_rules, apply_stock_rule, preserve_sources, same_value, model_dimensions
 from .schemas import Specs, Operation, AnalysisRequest
-from .weight import estimate_weight
+from .weight import estimate_weight, material_removal
+from .quote_review import quote_alerts
 from ..process_matching import matching_catalog, analysis_matches,canonical_operations, validate_rule_bindings, archive_category
 
 SCENE = "mes_cnc_drawing"
@@ -146,13 +147,16 @@ class CncService:
             originals = {row.id: row for row in await files.list_for_business(session, SCENE, [part.id])}
             history = await repo.quotes(session, part.id)
             current = history[0] if history and history[0].version_no == part.version_no else None
+            specs = Specs.model_validate(specs_data(part))
             data.update(
                 from_sales=await repo.from_sales(session, part),
                 specs=specs_data(part),
                 operations=operations,
                 analysis=part.analysis,
                 model_dimensions=model_dimensions(part.analysis),
-                weight_estimate=estimate_weight(Specs.model_validate(specs_data(part)), part.quantity, part.analysis.get("geometry")),
+                weight_estimate=estimate_weight(specs, part.quantity, part.analysis.get("geometry")),
+                material_removal=material_removal(specs, part.analysis.get("geometry")),
+                quote_alerts=quote_alerts(specs, [Operation.model_validate(op) for op in operations], part.analysis),
                 files=[
                     {
                         "id": str(row.id),
@@ -708,6 +712,7 @@ class CncService:
             surface_area_mm2=verified_geometry.get("area_mm2"),
         )
         result["weight_estimate"] = estimate_weight(specs, part.quantity, geometry)
+        result["material_removal"] = material_removal(specs, geometry)
         uncovered = [
             item for index, item in enumerate(part.analysis.get("ai", {}).get("uncovered_requirements", []))
             if not linked_review_operation(part.analysis, f"requirement:{index}", operations)
@@ -718,6 +723,10 @@ class CncService:
                 uncovered_requirements=uncovered,
                 warnings=[f"{item}；该要求未自动计入，请报价人员核对并调整。" for item in uncovered],
             )
+        alerts = quote_alerts(specs, operations, part.analysis)
+        if alerts:
+            result["is_reference"] = True
+            result.setdefault("warnings", []).extend(alerts)
         if preview_only:
             result["is_reference"] = True
             result.setdefault("warnings", []).append(

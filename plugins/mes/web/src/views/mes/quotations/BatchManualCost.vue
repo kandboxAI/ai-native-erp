@@ -11,6 +11,7 @@ import {
   costForm,
   stockForm,
   storedUnitPrice,
+  componentLines,
   materialLines,
   hasLegacyPricing,
   processRows,
@@ -47,8 +48,12 @@ const emit = defineEmits<{ retry: [lines: QuoteLine[]] }>();
 function updateTooling(value?: number) {
   setTooling(current.value, value);
 }
+function quotedMaterial(row: Row) {
+  const customer = row.line.customer_material?.trim();
+  return row.material.trim() || (row.components?.length && customer && customer.length <= 128 ? customer : "");
+}
 function rowInputs(row: Row) {
-  return processInputs(row.breakdown, toolingAmount(row), row.form, row.fields, row.materials);
+  return processInputs(row.breakdown, toolingAmount(row), row.form, row.fields, row.materials, row.components);
 }
 const sheetFields = ref<ManualField[]>();
 const frozen = ref(false);
@@ -117,7 +122,10 @@ async function reprice() {
   if (!rate.value || saving.value) return;
   const changes = [];
   let skipped = 0;
-  for (const row of rows.value) {
+  const lines: CostRow[] = rows.value.flatMap(row => [
+    row, ...(row.components ?? []).map(c => ({ material: c.material, form: c.parameters }))
+  ]);
+  for (const row of lines) {
     const source = materialSource(row, library.value);
     const price = convertedPrice(source || 0, rate.value);
     if (!source || price == null) {
@@ -193,6 +201,7 @@ function makeRow(line: QuoteLine): Row {
     form: stockForm(costForm(line)),
     baseline: "",
   };
+  row.components = componentLines(line.manual_cost, row.breakdown);
   row.materials = materialLines(line.manual_cost, row.breakdown);
   if (hasLegacyPricing(line)) row.originalPricing = pricingKey(row);
   row.baseline = snapshot(row);
@@ -293,6 +302,23 @@ watch(() => rows.value.map(r => [r.form.density, r.form.price_per_kg] as const),
   });
 });
 function shortcuts(e: KeyboardEvent) {
+  const input = e.target;
+  if (e.key.startsWith("Arrow") && !e.isComposing && input instanceof HTMLInputElement &&
+      input.closest(".el-input-number,.extra-fee") && !input.closest("tbody:not(.parts)")) {
+    // 表格外的数值组件也要在 Element Plus 步进处理前拦截。
+    e.preventDefault();
+    e.stopPropagation();
+    const group = input.closest(".part-panel,.supplement,.extras,.batch,.params,.rate-tools");
+    if (!group) return;
+    const fields = Array.from(group.querySelectorAll<HTMLInputElement>(".el-input-number input:enabled,.extra-fee:enabled"));
+    const step = e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 1;
+    const stride = e.key === "ArrowUp" || e.key === "ArrowDown"
+      ? input.closest(".part,.tier")?.querySelectorAll(".el-input-number input:enabled,.extra-fee:enabled").length ?? 1 : 1;
+    const next = fields[fields.indexOf(input) + step * stride];
+    next?.focus();
+    next?.select();
+    return;
+  }
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing || saving.value || pendingDraft.value) return;
   const key = e.key.toLowerCase();
   if (!["z","y"].includes(key) || (e.target as HTMLElement).closest(".filter,.batch")) return;
@@ -447,7 +473,7 @@ watch([search, pending], () => {
     jump(filtered.value.includes(index.value) ? index.value : filtered.value[0]);
 });
 const inputs = computed(() => current.value && rowInputs(current.value));
-const commonAmount = computed(() => commonCosts(current.value?.form, current.value?.materials));
+const commonAmount = computed(() => commonCosts(current.value?.form, current.value?.materials, current.value?.components));
 const error = computed(() => current.value ? pricingError(current.value, commonAmount.value) : "");
 const result = computed(() => {
   const row = current.value;
@@ -521,10 +547,14 @@ async function save(mode: "next" | "all" | "direct") {
   const wanted =
     mode === "all" ? rows.value.filter((_, i) => dirty.value[i]) : [r];
   const candidates = wanted.filter(
-    (row) => direct || (row.material.trim() && (keepOriginal(row) || rowInputs(row))),
+    (row) => direct || (quotedMaterial(row) && (keepOriginal(row) || rowInputs(row))),
   );
   if (rateChanged.value && !rate.value)
     return ElMessage.warning("请填写大于零的汇率");
+  if (wanted.some(row => row.components?.length && !candidates.includes(row))) {
+    const invalid = wanted.find(row => row.components?.length && !candidates.includes(row))!;
+    return ElMessage.warning(invalid.line.drawing_no + " · " + (pricingError(invalid) || "请核对组件、采用材料和各档费用"));
+  }
   if (!candidates.length && !(mode === "all" && rateChanged.value))
     return ElMessage.warning(error.value || "请填写采用材料，并补齐各数量档的单件费用");
   const following = nextIndex.value;
@@ -555,15 +585,13 @@ async function save(mode: "next" | "all" | "direct") {
       if (direct) return { ...row.line, manual_cost: null };
       if (keepOriginal(row)) return { ...row.line, quoted_material: row.material };
       const cost = rowInputs(row)!;
-      const price = unitCost(cost.rows[0], cost.tooling_amount, commonCosts(cost.parameters, cost.additional_materials), row.fields)!;
-      return { ...row.line, ...manualChanges(row.line, cost, row.material, price) };
+      const price = unitCost(cost.rows[0], cost.tooling_amount, commonCosts(cost.parameters, cost.additional_materials, cost.components), row.fields)!;
+      return { ...row.line, ...manualChanges(row.line, cost, quotedMaterial(row), price) };
     });
     if (mode === "next") {
       const missing = updates[0].additional_items?.find(
-        (f) => f.is_requested && f.engineering_amount == null,
+        (f) => f.is_requested && f.item_code !== "tooling" && f.engineering_amount == null,
       );
-      if (missing?.item_code === "tooling")
-        return ElMessage.warning("请填写主档开模费总额，不收费请填 0");
       if (!validWeight(updates[0]) || missing) {
         ElMessage.warning(
           !validWeight(updates[0])
@@ -930,7 +958,6 @@ async function save(mode: "next" | "all" | "direct") {
           :common="commonAmount"
           :use-stored-prices="showingOriginal"
           :invalid="!!error"
-          :tooling-required="fees.some((f) => f.item_code === 'tooling')"
           :tooling="toolingAmount(current)"
           @update:tooling="updateTooling"
           :library="pricedLibrary"
@@ -994,7 +1021,7 @@ async function save(mode: "next" | "all" | "direct") {
         <el-button
           type="primary"
           :loading="saving"
-          :disabled="pendingDraft || loadingLibrary || fieldsFailed || !filtered.length || (!showingOriginal && !inputs) || !!error || !current?.material.trim()"
+          :disabled="pendingDraft || loadingLibrary || fieldsFailed || !filtered.length || (!showingOriginal && !inputs) || !!error || !quotedMaterial(current)"
           @click="save('next')"
           >{{ nextIndex == null ? "保存当前项" : "保存并下一项" }}</el-button
         >

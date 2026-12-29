@@ -2000,6 +2000,65 @@ test("历史核价保留原价，复制参数和重新核价不带入原工时�
   } finally { app.unmount(); f.cleanup(); }
 });
 
+test("组件只录一次，各档共用用量与工序，整批费用逐档分摊", async () => {
+  const f = await fixture();
+  const lines = [{...f.page.draft.lines[0], id:"a", drawing_no:"RD0017808", quoted_material:"铝",
+    quantity:100, quantity_tiers:[{id:"b",quantity:250}], additional_items:[{item_code:"tooling",is_requested:true}],
+    weight_kg:null, unit_price:null, manual_cost:null}];
+  let saved;
+  const app = renderer.createApp(Desk, {
+    lines, quoteId:"quote", currency:"CNY", disabled:false,
+    persist:async updates => (saved = JSON.parse(JSON.stringify(updates)))
+  });
+  const desk = app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines);
+    desk.current.components = [{name:"支架",material:"",parameters:{shape:"block"},
+      rows:[{quantity:100,costs:{cnc3:5},tooling_amount:1000}]}];
+    assert.match(desk.error,/用量/);
+    desk.current.components[0].usage=8;
+    assert.equal(desk.result.unit_price,"50.00");
+    desk.continuous=true;
+    await desk.save("next");
+    assert.equal(saved[0].unit_price,50);
+    assert.equal(saved[0].quantity_tiers[0].unit_price,44);
+    const row = module.exports.costSheet.savedCostRow(saved[0]);
+    assert.equal(row.components[0].rows.length,1);
+    assert.equal(row.components[0].usage,8);
+  } finally { app.unmount(); f.cleanup(); }
+});
+
+test("组件分档独立计价，单项与连续报价共用，保存后明细可回看", async () => {
+  const f = await fixture();
+  const lines = [{...f.page.draft.lines[0], id:"a", drawing_no:"RD0017808", quoted_material:"铝",
+    quantity:2500, quantity_tiers:[{id:"b",quantity:5000}], additional_items:[],
+    weight_kg:0.5, unit_price:null, manual_cost:null}];
+  let saved;
+  const app = renderer.createApp(Desk, {
+    lines, quoteId:"quote", currency:"CNY", disabled:false,
+    persist:async updates => (saved = JSON.parse(JSON.stringify(updates)))
+  });
+  const desk = app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines);
+    desk.current.components = [[8,17],[1,40],[1,55]].map(([usage,fee],i)=>({
+      name:"组件"+i, usage, material:"", parameters:{shape:"block"},
+      rows:[{quantity:2500,costs:{cnc3:fee}},{quantity:5000,costs:{cnc3:fee-1}}]
+    }));
+    assert.equal(desk.result.unit_price,"231.00");
+    desk.continuous = true;
+    desk.current.components[0].rows[0].tooling_amount = 2500;
+    assert.equal(desk.result.unit_price,"232.00");
+    await desk.save("all");
+    assert.equal(saved[0].unit_price,232);
+    assert.equal(saved[0].quantity_tiers[0].unit_price,221.5);
+    const row = module.exports.costSheet.savedCostRow(saved[0]);
+    assert.equal(row.components.length,3);
+    assert.equal(row.components[0].usage,8);
+    assert.equal(row.components[0].rows[1].costs.cnc3,16);
+  } finally { app.unmount(); f.cleanup(); }
+});
+
 test("100 项连续报价与单项报价共用草稿、进度和筛选，跨货品粘贴后批量保存", async () => {
   const f = await fixture();
   const lines = Array.from({length:100}, (_, i) => ({
@@ -2054,9 +2113,9 @@ test("100 项连续报价与单项报价共用草稿、进度和筛选，跨货�
 test("连续粘贴先校验整块，保护只读列、材料共用参数和空格", () => {
   const {headers, pasteSheet} = module.exports.costSheet;
   const at = key=>headers.slice(headers.findIndex(([k])=>k===key));
-  assert.equal(headers.length,41);
+  assert.equal(headers.length,42);
   assert.deepEqual(headers.slice(0,12).map(h=>h[1]),"名称 图号 数量 材料 长 宽 高 密度 材料价格 零件净重 原料重量 材料费用".split(" "));
-  assert.deepEqual(headers.slice(-3).map(h=>h[1]),["工序费用","单件价格","总价"]);
+  assert.deepEqual(headers.slice(-4).map(h=>h[1]),["工序费用","单件价格","总价","备注"]);
   assert.equal(module.exports.tierAmount(310,100),"31000.00");
   assert.equal(module.exports.tierAmount(1.01,0.5),"0.51");
   assert.equal(module.exports.tierAmount(undefined,10),"—");
@@ -2064,6 +2123,10 @@ test("连续粘贴先校验整块，保护只读列、材料共用参数和空�
     breakdown:[{quantity:10,costs:{cnc3:9}},{quantity:20,costs:{}}] };
   const rows = [0,1].map(tier=>({draft,tier}));
   assert.throws(()=>pasteSheet("0",rows,at("material")),/只读/);
+  pasteSheet("客户另供毛坯",rows,at("engineering_note"));
+  assert.equal(draft.line.engineering_note,"客户另供毛坯");
+  assert.throws(()=>pasteSheet("A\nB",rows,at("engineering_note")),/只读/);
+  assert.equal(draft.line.engineering_note,"客户另供毛坯");
   pasteSheet("2.123456",rows,at("net"));
   assert.equal(draft.line.weight_kg,2.123456);
   assert.throws(()=>pasteSheet("2\n3",rows,at("net")),/只读/);

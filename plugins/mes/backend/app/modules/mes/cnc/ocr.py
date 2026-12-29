@@ -350,7 +350,7 @@ def cloud_ocr(
         summary["job_ids"].append(job_id)
         event("ocr.accepted", remote_job_id=job_id, file_id=document["file_id"])
         if progress:
-            progress(f"OCR 识别 {first}-{last}/{total} 页")
+            progress(f"PaddleOCR 已提交第 {first}-{last} 页，等待识别")
         while True:
             check_cancelled()
             remaining = deadline - time.monotonic()
@@ -368,6 +368,9 @@ def cloud_ocr(
                 )
             )
             progress_info = status.get("extractProgress") or {}
+            if progress and progress_info.get("totalPages"):
+                progress(f"PaddleOCR 第 {first}-{last} 页，本批已识别 "
+                         f"{progress_info.get('extractedPages') or 0}/{progress_info['totalPages']} 页")
             event(
                 "ocr.poll",
                 remote_job_id=job_id,

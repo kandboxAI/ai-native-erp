@@ -43,7 +43,7 @@ def estimate_lead(line, currency, exchange_rate, rates, periods: FixedLeadDays |
     params = cost.get("parameters") or {}
     fx = Fraction(1) if currency == "CNY" else Fraction(str(exchange_rate or 0))
     estimates = []
-    for row in rows:
+    for index, row in enumerate(rows):
         qty = Fraction(row["quantity"])
         costs = row["costs"]
         fixed = {}
@@ -60,17 +60,29 @@ def estimate_lead(line, currency, exchange_rate, rates, periods: FixedLeadDays |
                 hours = Fraction(str(cost["minutes"])) * qty / 60
             else:
                 missing.append("加工工时")
-        for key, amount in costs.items():
-            field = fields.get(key, {})
-            if key in EXCLUDED or field.get("pricing") == "reference" or not Decimal(amount):
-                continue
-            if not rates.get(key):
-                missing.append(field.get("name", "回厂精加工" if key == "finishing" else key))
-            if not fx and "汇率" not in missing:
-                missing.append("汇率")
-            if rates.get(key) and fx:
-                units = 1 if field.get("pricing") == "spread" else qty
-                hours += Fraction(amount) * units * fx / Fraction(rates[key])
+        groups = [(costs, qty)]
+        for component in cost.get("components", []):
+            child = component["rows"][0 if len(component["rows"]) == 1 else index]["costs"]
+            groups.append((child, qty * Fraction(component["usage"])))
+            if component.get("material"):
+                fixed["采购材料"] = periods.purchase
+            if Decimal(child.get("surface", component.get("parameters", {}).get("surface_rate_per_m2")) or 0):
+                fixed["表面处理"] = periods.surface
+            if Decimal(child.get("heat") or 0):
+                fixed["热处理"] = periods.heat
+        for costs, required in groups:
+            for key, amount in costs.items():
+                field = fields.get(key, {})
+                if key in EXCLUDED or field.get("pricing") == "reference" or not Decimal(amount):
+                    continue
+                if not rates.get(key):
+                    missing.append(field.get("name", "回厂精加工" if key == "finishing" else key))
+                if not fx and "汇率" not in missing:
+                    missing.append("汇率")
+                if rates.get(key) and fx:
+                    units = 1 if field.get("pricing") == "spread" else required
+                    hours += Fraction(amount) * units * fx / Fraction(rates[key])
+        missing = list(dict.fromkeys(missing))
         days = ceil(hours / 10)
         fixed_days = sum(fixed.values())
         # 缺少费率时保留已知工时和固定天数，交期为待核对的暂估值。

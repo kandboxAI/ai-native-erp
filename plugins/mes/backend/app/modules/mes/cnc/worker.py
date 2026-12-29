@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from threading import Event
 import httpx
 
@@ -22,7 +23,7 @@ from app.modules.file.service import service as files
 from ..drawing_formats import upload_limit
 from .ai import extract_requirements
 from .cancellation import AnalysisCancelled, run_process, stop_event
-from .config import ROOT, settings
+from .config import ROOT, quick_providers, settings
 from .drafts import apply_draft
 from .hoops_reader import read_model
 from .material_ai import select_material
@@ -210,14 +211,14 @@ async def parse_inputs(job_id, manifest, output, config):
     return result
 
 
-async def extract_documents(key, result, output, records, *, use_ocr, use_ai, quick):
+async def extract_documents(key, result, output, records, *, use_ocr, use_ai, quick, providers=None):
     cloud_progress = output / "cloud-progress"
 
     def report_progress(stage):
         cloud_progress.write_text(stage, encoding="utf8")
 
-    if use_ocr:
-        await mark(key, "解析完整文档、版面与 Markdown")
+    async def run_ocr():
+        await mark(key, "PaddleOCR 解析图纸与版面")
         try:
             result["ocr"] = await run_cancellable(key, cloud_ocr, result, output, records,
                                                  progress=report_progress, progress_file=cloud_progress)
@@ -230,22 +231,67 @@ async def extract_documents(key, result, output, records, *, use_ocr, use_ai, qu
                 status="partial" if ocr.get("processed_pages") else "failed",
                 error="文档解析未完成，请核对后重试",
             )
-    if quick:
-        result["mode"] = "quick"
-        if use_ai and result["documents"]:
-            await mark(key, "识别材料、外形尺寸、单件净重和处理要求")
+    if not quick:
+        if use_ocr:
+            await run_ocr()
+        return
+
+    result["mode"] = "quick"
+    if use_ai and result["documents"]:
+        if providers is None:
+            providers = quick_providers(settings())
+        best = {"status": "failed", "facts": [], "warnings": []}
+        for provider in providers:
+            started = time.monotonic()
+            event("quick.started", provider=provider)
+            if provider == "paddle":
+                await run_ocr()
+            await mark(key, "千问高清识别图纸" if provider == "qwen" else "按 OCR 结果识别材料、尺寸和处理要求")
             try:
                 # 二维图纸只提取事实，几何量在本地读取，无需向模型发送曲面和工艺库。
-                result["ai"] = await run_cancellable(
+                candidate = await run_cancellable(
                     key, extract_requirements,
                     {"documents": result["documents"], "ocr": result.get("ocr", {})},
-                    output, quick=True, progress=report_progress, progress_file=cloud_progress,
+                    output, quick=True, qwen=provider == "qwen", progress=report_progress, progress_file=cloud_progress,
                 )
-                result["warnings"].extend(result["ai"]["warnings"])
             except (ValueError, KeyError, OSError, httpx.HTTPError) as error:
-                event("ai.failed", level="ERROR", **error_metadata(error))
-                result["ai"] = {"status": "failed", "facts": []}
-        result["quick_data"] = quick_summary(result)
+                event("ai.failed", level="ERROR", provider=provider, **error_metadata(error))
+                candidate = {"status": "failed", "facts": [], "warnings": []}
+            # 仅用二维结果判定成功，不能让三维几何或无效证据掩盖空识别。
+            usable = bool(quick_summary({"ai": candidate, "documents": result["documents"]}))
+            event("quick.finished", provider=provider, usable=usable, status=candidate.get("status"),
+                  elapsed_ms=round((time.monotonic() - started) * 1000))
+            if usable and candidate.get("status") == "completed":
+                best = candidate
+                break
+            if usable and not best["facts"]:
+                best = candidate
+        result["ai"] = best
+        result["warnings"].extend(best["warnings"])
+    result["quick_data"] = quick_summary(result)
+
+
+async def assess_drawing(job_id, result, output, records, providers, **kwargs):
+    """仅在图纸提取阶段失败时切换服务。工艺规划失败不重复发送图纸。"""
+    for provider in providers:
+        if provider == "paddle":
+            await extract_documents(job_id, result, output, records, use_ocr=True, use_ai=True, quick=False)
+        payload = {key: value for key, value in result.items() if key != "cad_material"}
+        if (payload.get("geometry") or {}).get("preview_only"):
+            payload["geometry"] = None
+        try:
+            data = await run_cancellable(job_id, extract_requirements, payload, output,
+                                         qwen=provider == "qwen", **kwargs)
+        except (ValueError, KeyError, OSError, httpx.HTTPError) as error:
+            if provider != "qwen" or "paddle" not in providers:
+                raise
+            event("drawing.fallback", level="WARNING", **error_metadata(error))
+            continue
+        if provider == "qwen" and "paddle" in providers and data.get("planning_status") == "skipped":
+            event("drawing.fallback", level="WARNING", failed_pages=data.get("failed_pages", []))
+            continue
+        return data
+    raise ValueError("没有可用的图纸识别服务")
 
 
 async def run_pending():
@@ -265,7 +311,9 @@ async def run_pending():
         job.lease_expires_at = utc_now() + timedelta(
             seconds=(4 if hoops_reader(config) else 3) * config.analysis_timeout_seconds
             + config.paddleocr_poll_timeout
-            + config.ai_total_timeout
+            + 2 * config.ai_total_timeout
+            + getattr(config, "plan_primary_timeout", 300)
+            + getattr(config, "ai_request_timeout", 120)
             + 90
             + 300
         )
@@ -332,9 +380,9 @@ async def run_pending():
                 }
                 if len(stems) > 1:
                     result["warnings"].append("图纸与模型文件主名不同，请核实零件及修订是否一致。")
-                await extract_documents(job.id, result, output, records, use_ocr=job.is_use_ocr,
-                                        use_ai=job.is_use_ai, quick=quick)
                 if quick:
+                    await extract_documents(job.id, result, output, records, use_ocr=job.is_use_ocr,
+                                            use_ai=job.is_use_ai, quick=True)
                     user = await current_actor(job, schema)
                     async with get_session_context() as session:
                         part = await repo.part(session, job.part_id, user, ANALYZE, lock=True)
@@ -362,9 +410,7 @@ async def run_pending():
                     async with get_session_context() as session:
                         catalogue = await matching_catalog(session, org_id, user, ANALYZE)
                     validate_rule_bindings(rules, catalogue)
-                    ai_input = {key: value for key, value in result.items() if key != "cad_material"}
-                    if preview_only:
-                        ai_input["geometry"] = None
+                    providers = quick_providers(config) if result["documents"] else ("geometry",)
                     await mark(job.id, "提取制造要求并估算整件工艺")
                     process_rules = [
                         {**item.model_dump(mode="json"), "pricing_mode_code": mode}
@@ -382,11 +428,10 @@ async def run_pending():
                             for key, value in input_specs.items()
                             if key in {"material", "stock_length", "stock_width", "stock_height"}
                         }
-                        result["ai"] = await run_cancellable(
-                            job.id,
-                            extract_requirements,
-                            ai_input,
-                            output,
+                        result["ai"] = await assess_drawing(
+                            job.id, result, output, records, providers,
+                            vision_scope=(schema, str(org_id), str(user.user_id),
+                                          tuple(row["sha256"] for row in records if row["kind"] in ("pdf", "drawing"))),
                             quantity=quantity,
                             process_rules=process_rules,
                             manufacturing_processes=[dict(row) for row in catalogue],

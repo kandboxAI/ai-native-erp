@@ -2,13 +2,14 @@
 import { computed, ref, shallowRef } from "vue";
 import type { ManualField, ManualCost, ProcessCostKey, ProcessCostRow, QuoteLine } from "./api";
 import { ElMessage } from "element-plus";
-import { requiresWeight } from "./validation";
 import { displayedMaterial, tierAmount, commonCosts, type CommonCosts, pastedCosts, storedUnitPrice, toolingShare, unitCost } from "./manualCost";
 
 import { savedDetails, pricingError, costDetails, keepOriginal, toolingAmount, sheetHeaders, operations, parameters, extra, operationCost, type Column, type CostDraft } from "./costSheet";
+import ComponentRows from "./ComponentRows.vue";
 import MaterialRows from "./MaterialRows.vue";
 import type { MaterialOption } from "./manualCost";
 import ContinuousCostRows from "./ContinuousCostRows.vue";
+import { displayValue, editNumber, vSheetValue } from "./sheetValue";
 import { useSheetNavigation } from "./useSheetNavigation";
 
 const props = defineProps<{
@@ -26,7 +27,6 @@ const props = defineProps<{
   invalid?: boolean;
   useStoredPrices?: boolean;
   hidden?: string[];
-  toolingRequired?: boolean;
   currency: string;
   unit: string;
   disabled?: boolean;
@@ -76,23 +76,40 @@ function field(key: (typeof parameters)[number][0]) {
 }
 const scroll = ref<HTMLElement>();
 const groups = computed(() => props.drafts ?? (props.currentDraft ? [props.currentDraft] : []));
-const { handlers, revealCurrent } = useSheetNavigation(scroll, () => groups.value, visibleHeaders);
+const { handlers, keydown, revealCurrent } = useSheetNavigation(scroll, () => groups.value, visibleHeaders);
+const scale = computed(() => props.widths?.__scale ?? 90);
+function fitSheet() {
+  if (!scroll.value) return;
+  const available = scroll.value.getBoundingClientRect().width;
+  const percent = Math.max(60, Math.min(125, Math.floor((available - 18) * 100 / tableWidth.value)));
+  emit("update:widths", { ...props.widths, __scale: percent });
+  scroll.value.scrollLeft = 0;
+}
+function columnWidth(key: string) {
+  const defaults: Record<string, number> = {
+    description: 96, drawing: 132, quantity: 52, name: 152, net: 72,
+    weight: 68, material: 76, processing: 74, price: 84, amount: 100, engineering_note: 160
+  };
+  return props.widths?.[key] ?? defaults[key] ?? (visibleOps.value.some(([id]) => id === key) ? 52 : 68);
+}
+const tableWidth = computed(() => visibleHeaders.value.reduce((sum, [key]) => sum + columnWidth(key), 1));
 const sizing = computed(() => ({
-  "--material-width": Math.max(200, props.widths?.name ?? 264) + "px",
-  "--amount-width": shown("amount") ? (props.widths?.amount ?? 120) + "px" : "0px",
-  "--price-width": (props.widths?.price ?? 104) + "px",
-  "--processing-width": (props.widths?.processing ?? 92) + "px",
-  ...(props.drafts && shown("drawing") ? { "--drawing-width": (props.widths?.drawing ?? 146) + "px" } : {}),
+  zoom: scale.value / 100,
+  "--material-width": columnWidth("name") + "px",
+  "--amount-width": shown("amount") ? columnWidth("amount") + "px" : "0px",
+  "--price-width": columnWidth("price") + "px",
+  "--processing-width": columnWidth("processing") + "px",
+  ...(props.drafts && shown("drawing") ? { "--drawing-width": columnWidth("drawing") + "px" } : {}),
 }));
 function resize(e: PointerEvent, key: string) {
   const grip = e.currentTarget as HTMLElement;
   const head = grip.parentElement!;
   const start = head.offsetWidth;
-  const min = key === "name" ? 200 : ["price", "amount", "processing","drawing"].includes(key) ? 92 : 64;
+  const min = key === "name" ? 112 : ["price", "amount", "processing","drawing"].includes(key) ? 68 : 44;
   grip.setPointerCapture(e.pointerId);
   grip.onpointermove = move => {
     const delta = (move.clientX - e.clientX) * (key === "price" || key === "amount" || key === "processing" ? -1 : 1);
-    const width = Math.max(min, Math.min(480, start + delta));
+    const width = Math.max(min, Math.min(480, Math.round(start + delta * 100 / scale.value)));
     emit("update:widths", { ...props.widths, [key]: width });
   };
   grip.onlostpointercapture = () => { grip.onpointermove = null; };
@@ -101,7 +118,7 @@ const detail = shallowRef<{ draft: CostDraft; tier: number; stored: boolean }>()
 const detailOpen = ref(false);
 function showDetail(event: MouseEvent) {
   const cell = (event.target as HTMLElement).closest<HTMLTableCellElement>("tbody td.total");
-  if (!cell) return;
+  if (!cell || cell.closest(".parts")) return;
   const id = cell.closest("tbody")?.dataset.id;
   const draft = props.drafts ? props.drafts.find(d => d.line.id === id) : props.currentDraft;
   if (!draft) return;
@@ -115,7 +132,7 @@ const detailData = computed(() => {
   const { draft, tier, stored } = detail.value;
   if (props.readonly) return savedDetails(draft, tier);
   const row = draft.breakdown[tier];
-  const common = commonCosts(draft.form, draft.materials);
+  const common = commonCosts(draft.form, draft.materials, draft.components);
   const tooling = toolingAmount(draft);
   return {
     title: draft.line.drawing_no + " · " + row.quantity + draft.line.unit_name,
@@ -192,7 +209,7 @@ function fillEmpty() {
         </template>
         <div class="column-heading">
           <strong>勾选要显示的列</strong>
-          <el-button link @click="emit('update:widths', {})">重置列宽</el-button>
+          <el-button link @click="emit('update:widths', {})">重置尺寸</el-button>
           <el-button link type="primary" @click="emit('update:hidden', [])">全部显示</el-button>
         </div>
         <el-checkbox-group v-model="selected" class="column-options">
@@ -207,6 +224,12 @@ function fillEmpty() {
         </el-checkbox-group>
         <small>数量与单件价格固定显示。隐藏列仍计价，粘贴按可见列顺序。</small>
       </el-popover>
+      <label v-if="widths" class="sheet-size">格子大小
+        <select :value="scale" aria-label="格子大小" @change="emit('update:widths', { ...widths, __scale: Number(($event.target as HTMLSelectElement).value) })">
+          <option v-for="value in [...new Set([60, 70, 80, 90, 100, 110, 125, scale])].sort((a, b) => a - b)" :key="value" :value="value">{{ value }}%</option>
+        </select>
+      </label>
+      <el-button v-if="widths" size="small" @click="fitSheet">适应全表</el-button>
       <el-button-group size="small">
         <el-button @click="locate('start')">材料</el-button>
         <el-button :disabled="!processTarget" @click="locate('surface')">加工工序</el-button>
@@ -216,20 +239,20 @@ function fillEmpty() {
       <el-popover v-if="!readonly" :width="330" trigger="hover">
         <template #reference><el-button link type="primary" size="small">快捷操作</el-button></template>
         拖选或 Shift + 点击选择区域，拖右下角向下填充。Ctrl + D 向下填充，Delete 清空数值，Ctrl + Z / Y 撤销或重做。
-        Enter 上下换行，Tab 切列，Ctrl + Enter 保存并继续。拖动表头边缘调整列宽，点击单件价格查看明细。
+        方向键在数值格间移动，Enter 上下换行，Tab 切列，Ctrl + Enter 保存并继续。拖动表头边缘调整列宽，点击单件价格查看明细。
       </el-popover>
       <el-button v-if="!readonly && rows.length > 1" size="small" :disabled="disabled" @click="fillEmpty"
         >用主档补齐空白费用</el-button
       >
       <span v-if="hidden?.some(id => columnKeys.some(key => key === id))" class="hidden-hint">隐藏列仍计价，粘贴按可见列顺序</span>
       <span v-if="!readonly"
-        >尺寸 mm · 重量 kg · 材料费用按原料重量 × 材料价格自动计算。开模费按数量分摊，其他档留空沿用主档。</span
+        >尺寸 mm · 重量 kg · 工序金额显示取整，计算保留小数。开模费按数量分摊，其他档留空沿用主档。</span
       >
     </div>
     <div ref="scroll" class="scroll" :style="sizing">
-      <table aria-label="各数量档单件费用明细" @click="showDetail" v-on="!readonly && !disabled ? handlers : {}">
+      <table :style="{ width: tableWidth + 'px' }" @keydown.capture="!readonly && !disabled && keydown($event)" aria-label="各数量档单件费用明细" @click="showDetail" v-on="!readonly && !disabled ? handlers : {}">
         <colgroup>
-          <col v-for="[key] in visibleHeaders" :key="key" :style="widths?.[key] ? { width: widths[key] + 'px' } : {}" />
+          <col v-for="[key] in visibleHeaders" :key="key" :style="{ width: columnWidth(key) + 'px' }" />
         </colgroup>
         <thead>
           <tr>
@@ -271,6 +294,9 @@ function fillEmpty() {
             >
               <template #material><slot name="material" /></template>
             </ContinuousCostRows>
+            <ComponentRows v-if="(!readonly && draft.line.id === line.id) || draft.components?.length"
+              :draft="draft" :headers="visibleHeaders" :library="library" :currency="currency"
+              :disabled="disabled" :readonly="readonly" @activate="emit('activate', draft)" />
             <MaterialRows v-if="(!readonly && draft.line.id === line.id) || draft.materials?.length"
               :items="draft.materials || []" :rows="draft.breakdown" :cols="visibleHeaders.length"
               :library="library" :currency="currency" :unit="draft.line.unit_name" :disabled="disabled" :readonly="readonly"
@@ -291,7 +317,10 @@ function fillEmpty() {
             </td>
             <td v-for="[key, label, precision, max] in visibleParams" :key="key">
               <template v-if="!i && !(key === 'height_mm' && form.shape === 'round')">
-                <template v-if="readonly">{{ form[field(key)] ?? "—" }}</template>
+                <template v-if="readonly">{{ displayValue(form[field(key)], key) || "—" }}</template>
+                <input v-else-if="key === 'density'" v-sheet-value:density="form.density" class="cell"
+                  inputmode="decimal" :aria-label="label" :disabled="disabled"
+                  @input="editNumber($event, { digits: precision, max }, value => form.density = value)" />
                 <el-input-number
                   v-else
                   v-model="form[field(key)]"
@@ -307,47 +336,49 @@ function fillEmpty() {
             </td>
             <td v-if="shown('net')">
               <template v-if="!i">
-                <template v-if="readonly">{{ line.weight_kg ?? "—" }}</template>
-                <el-input-number v-else v-model="line.weight_kg" :disabled="disabled"
-                  aria-label="零件净重 (kg)" :placeholder="requiresWeight(line) ? '必填' : '可留空'"
-                  :min="0" :max="1000000" :precision="6" :controls="false" />
+                <template v-if="readonly">{{ displayValue(line.weight_kg, "weight") || "—" }}</template>
+                <input v-else v-sheet-value:weight="line.weight_kg" class="cell" inputmode="decimal" :disabled="disabled"
+                  aria-label="零件净重 (kg)" placeholder="可留空"
+                  @input="editNumber($event, { digits: 6, max: 1000000 }, n => line.weight_kg = n ?? null)" />
               </template>
             </td>
-            <td v-if="shown('weight')">{{ i ? "" : (common?.weight ?? "—") }}</td>
+            <td v-if="shown('weight')">{{ i ? "" : (common?.weight?.toFixed(3) ?? "—") }}</td>
             <td v-if="shown('material')" class="material-col">
               {{ displayedMaterial(line, row.quantity, common, useStoredPrices) }}
             </td>
             <td v-for="([key, label], j) in visibleOps" :key="key" @paste.capture="paste($event, i, j)">
               <template v-if="readonly">{{
-                (amount(i, key) ?? (key === "tooling" ? tooling : key === "surface" ? common?.surface : undefined))?.toFixed(2) ?? "—"
+                (amount(i, key) ?? (key === "tooling" ? tooling : key === "surface" ? common?.surface : undefined))?.toFixed(0) ?? "—"
               }}</template>
-              <el-input-number
-                v-else
-                :model-value="amount(i, key)"
-                :precision="2"
-                @update:model-value="setAmount(i, key, $event)"
+              <input v-else v-sheet-value:fee="amount(i, key)" class="cell" inputmode="decimal"
+                :title="String(amount(i, key) ?? '')"
+                @input="editNumber($event, { digits: 2, max: 100000000 }, n => setAmount(i, key, n))"
                 :aria-label="row.quantity + unit + label"
-                :min="0"
-                :max="100000000"
                 :disabled="disabled"
-                :controls="false"
                 :placeholder="
-                  key === 'surface' ? common?.surface?.toFixed(2) : key === 'tooling' && i
-                    ? (tooling?.toFixed(2) ?? '同主档')
-                    : key === 'tooling' && toolingRequired
-                      ? '必填'
-                      : ''
+                  key === 'surface' ? common?.surface?.toFixed(0) : key === 'tooling' && i
+                    ? (tooling?.toFixed(0) ?? '同主档')
+                    : ''
                 "
               />
             </td>
-            <td v-if="shown('processing')" class="processing-col">{{ operationCost(row, fields, common?.surface) }}</td>
+            <td v-if="shown('processing')" class="processing-col">{{ displayValue(operationCost(row, fields, common?.surface), "fee") }}</td>
             <td class="total">
               <span v-if="readonly">{{ rowPrice(i)?.toFixed(2) ?? "待填写" }}</span>
               <button v-else type="button" class="price-link" title="查看单件价格明细">{{ invalid ? "待核对" : (rowPrice(i)?.toFixed(2) ?? "待填写") }}</button>
             </td>
             <td v-if="shown('amount')" class="amount-col">{{ invalid ? "待核对" : tierAmount(rowPrice(i), row.quantity) }}</td>
+            <td v-if="shown('engineering_note')">
+              <template v-if="!i">
+                <span v-if="readonly" class="material">{{ line.engineering_note }}</span>
+                <input v-else v-model="line.engineering_note" class="sheet-note" aria-label="工程内部备注" maxlength="1000" :disabled="disabled" :title="line.engineering_note" />
+              </template>
+            </td>
           </tr>
         </tbody>
+        <ComponentRows v-if="!drafts && currentDraft && (!readonly || currentDraft.components?.length)"
+          :draft="currentDraft" :headers="visibleHeaders" :library="library" :currency="currency"
+          :disabled="disabled" :readonly="readonly" />
         <MaterialRows v-if="!drafts && (currentDraft || common?.materials?.length)"
           :items="currentDraft?.materials || common?.materials || []" :rows="rows" :cols="visibleHeaders.length"
           :library="library" :currency="currency" :unit="unit" :disabled="disabled" :readonly="readonly" />
@@ -372,18 +403,10 @@ function fillEmpty() {
         <strong>{{ row.quantity }} {{ unit }}</strong>
         <label v-for="[key, label] in extra" :key="key"
           >{{ label }}
-          <span v-if="readonly">{{ row.costs[key]?.toFixed(2) ?? "—" }}</span>
-          <el-input-number
-            v-else
-            v-model="row.costs[key]"
-            :precision="2"
-            :min="0"
-            :max="100000000"
-            :disabled="disabled"
-            size="small"
-            :controls="false"
-            :aria-label="row.quantity + unit + label"
-          />
+          <span v-if="readonly">{{ row.costs[key]?.toFixed(0) ?? "—" }}</span>
+          <input v-else v-sheet-value:fee="row.costs[key]" class="extra-fee" inputmode="decimal"
+            :disabled="disabled" :aria-label="row.quantity + unit + label" :title="String(row.costs[key] ?? '')"
+            @input="editNumber($event, { digits: 2, max: 100000000 }, n => row.costs[key] = n)" />
         </label>
         <span v-if="!readonly || (row.tooling_amount ?? tooling) != null">每件开模费 {{ toolingShare(row.tooling_amount ?? tooling, row.quantity).toFixed(2) }}</span>
       </div>
@@ -476,10 +499,10 @@ label {
   scroll-padding-inline-end: calc(var(--amount-width) + var(--price-width) + var(--processing-width) + 4px);
 }
 table {
-  width: 100%;
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   border-left: 1px solid var(--el-border-color);
   border-top: 1px solid var(--el-border-color);
@@ -493,11 +516,13 @@ td,
   padding: 3px;
   text-align: right;
   white-space: nowrap;
-  min-width: 62px;
+  min-width: 0;
 }
 thead th {
   text-align: center;
-  padding: 9px 5px;
+  padding: 6px 2px;
+  white-space: normal;
+  overflow-wrap: anywhere;
   background: var(--el-fill-color-light);
 }
 thead .surface {
@@ -656,28 +681,30 @@ tbody tr:hover td:not(.total, .processing-col) {
 :deep(.el-input-number input) {
   text-align: right;
 }
-/* 宽屏尽量在同一屏展示 A–AO，窄屏保持足够的金额录入宽度。 */
-@media (min-width: 2100px) {
-  table {
-    font-size: 12px;
-  }
-  .text {
-    max-width: 140px;
-  }
-  th,
-  td,
-  :slotted(td) {
-    padding-inline: 2px;
-    min-width: 52px;
-  }
-  .scroll :deep(.el-input-number) {
-    width: clamp(58px, 2.52vw, 88px);
-  }
-  .scroll :deep(.el-input-number .el-input__wrapper) {
-    padding-inline: 2px;
-  }
-  .scroll :deep(.el-input-number input) {
-    font-size: 12px;
-  }
+.sheet-size select {
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  background: var(--el-bg-color);
+  color: inherit;
+  height: 24px;
 }
+.scroll :deep(.el-input-number) { width: 100%; min-width: 0; }
+.scroll :deep(.el-input-number .el-input__wrapper) { padding-inline: 2px; }
+.scroll :deep(input) { font-size: 12px; min-width: 0; }
+.extra-fee, .scroll :deep(.sheet-note), .scroll .cell {
+  width: 100%;
+  height: 30px;
+  padding-inline: 2px;
+  color: var(--el-text-color-primary);
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color);
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+.extra-fee { width: 86px; height: 26px; text-align: right; }
+.scroll .cell { text-align: right; }
+.scroll :deep(.sheet-note:focus), .scroll .cell:focus { outline: 1px solid var(--el-color-primary); }
+.scroll :deep(.price-link) { padding-inline: 0; }
+.scroll :deep(.material-input) { gap: 3px; }
+.scroll :deep(.material-input .el-input__wrapper) { padding-inline: 4px; }
 </style>

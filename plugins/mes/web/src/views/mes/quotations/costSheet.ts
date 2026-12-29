@@ -1,9 +1,10 @@
-import type { AdditionalMaterial, ManualField, ProcessCostKey, ProcessCostRow, QuoteLine } from "./api";
-import { processRows, storedUnitPrice, materialLines, purchaseCents, purchasePrice, chargeCents, commonCosts, costForm, costIssue, stockForm, toolingShare, unitCost, type CostRow } from "./manualCost";
+import type { CostComponent, AdditionalMaterial, ManualField, ProcessCostKey, ProcessCostRow, QuoteLine } from "./api";
+import { componentLines, componentPrice, processRows, storedUnitPrice, materialLines, purchaseCents, purchasePrice, chargeCents, commonCosts, costForm, costIssue, stockForm, toolingShare, unitCost, type CostRow } from "./manualCost";
 
 export type CostDraft = CostRow & {
   line: QuoteLine;
   materials?: AdditionalMaterial[];
+  components?: CostComponent[];
   fields?: ManualField[];
   tooling?: number;
   breakdown: ProcessCostRow[];
@@ -20,6 +21,7 @@ export function savedCostRow(line: QuoteLine): CostDraft {
     line, material: line.quoted_material || "", baseline: "", breakdown,
     form: costForm(line), fields: process?.fields_snapshot,
     materials: materialLines(cost, breakdown),
+    components: componentLines(cost, breakdown),
     tooling: process?.tooling_amount == null ? undefined : Number(process.tooling_amount)
   };
 }
@@ -37,7 +39,7 @@ export function savedDetails(draft: CostDraft, tier: number) {
   const price = storedUnitPrice(draft.line, tier);
   const saved = draft.line.manual_cost;
   const process = saved && "mode" in saved ? saved : undefined;
-  const common = commonCosts(draft.form, draft.materials);
+  const common = commonCosts(draft.form, draft.materials, draft.components);
   const material = process?.rows.find(r => Number(r.quantity) === row.quantity)?.costs.material;
   const parts = !process && tier ? [] : costDetails(row, draft.tooling, common, draft.fields);
   if (material != null) {
@@ -64,7 +66,7 @@ export function setTooling(row: CostDraft, value?: number) {
   else row.tooling = value;
 }
 export function pricingKey(row: CostDraft) {
-  return JSON.stringify([row.material, row.form, row.breakdown, toolingAmount(row), row.materials]);
+  return JSON.stringify([row.material, row.form, row.breakdown, toolingAmount(row), row.materials, row.components]);
 }
 export function keepOriginal(row: CostDraft) {
   return row.originalPricing != null && !row.repriceLegacy && pricingKey(row) === row.originalPricing;
@@ -128,6 +130,7 @@ export function sheetHeaders(fees: readonly FeeHeader[]) {
     ["processing", "工序费用", "#ffc000"],
     ["price", "单件价格", "#ffc000"],
     ["amount", "总价", ""],
+    ["engineering_note", "备注", ""],
   ] as const;
 }
 export const headers = sheetHeaders(operations);
@@ -136,11 +139,15 @@ export type Header = (typeof headers)[number];
 export type SheetKey = Header[0];
 export type SheetLine = { draft: CostDraft; tier: number };
 
-export function pricingError(row: CostDraft, common = commonCosts(row.form, row.materials)) {
+export function pricingError(row: CostDraft, common = commonCosts(row.form, row.materials, row.components)) {
   if (keepOriginal(row)) return "";
   const issue = costIssue(row.form, common);
   if (issue) return issue;
-  if (row.fields && !common.materials?.length && common.material == null && row.breakdown.some(r =>
+  for (const part of common.components ?? []) {
+    const missing = row.breakdown.find(r => !componentPrice(part, r.quantity, row.fields));
+    if (missing) return "组件「" + part.name + "」" + (part.rows.length > 1 ? missing.quantity + " 档" : "") + "缺少有效计价费用，免费填 0";
+  }
+  if (row.fields && !common.components?.length && !common.materials?.length && common.material == null && row.breakdown.some(r =>
     Object.entries(r.costs).some(([, amount]) => amount != null) && chargeCents(r, row.fields, false, common.surface) == null))
     return "参考列不计价，请补充计价费用，免费填 0";
   if (row.breakdown.some(r => (unitCost(r, toolingAmount(row), common, row.fields) ?? 0) > 100000000))
@@ -198,6 +205,11 @@ export function pasteSheet(text: string, lines: SheetLine[], columns: Header[]) 
     const line = lines[i];
     const [key, label] = columns[j];
     const prefix = line.draft.line.drawing_no + " · " + line.draft.breakdown[line.tier].quantity + " · " + label + "，";
+    if (key === "engineering_note" && !line.tier) {
+      if (raw.length > 1000) throw Error(prefix + "备注最多 1000 个字符");
+      writes.push(() => { line.draft.line.engineering_note = raw; });
+      return;
+    }
     if (key === "name" && !line.tier) {
       if (raw.length > 128) throw Error(prefix + "材料名称最多 128 个字符");
       writes.push(() => {
@@ -263,6 +275,21 @@ export function reuseCosts(target: CostDraft, source: CostHistory, currency: str
     const total = row?.tooling_amount ?? saved?.tooling_amount;
     return { quantity, costs: amounts, tooling_amount: total == null ? undefined : Number(total) };
   });
+  const components = componentLines(cost, rows);
+  for (const part of components) {
+    for (const tier of part.rows) {
+      for (const key of Object.keys(tier.costs) as ProcessCostKey[]) {
+        const old = saved?.fields_snapshot?.find(f => f.id === key);
+        const next = target.fields?.find(f => f.id === key);
+        if ((target.fields && !next && !["finishing","other"].includes(key)) ||
+            (old?.pricing ?? "unit") !== (next?.pricing ?? "unit")) {
+          delete tier.costs[key];
+          skipped.add(part.name + " · " + (old?.name ?? key));
+        }
+      }
+    }
+  }
+  target.components = components;
   target.material = source.quoted_material;
   target.form = stockForm(costForm({ ...target.line, manual_cost: cost }));
   if (target.fields && !target.fields.some(f => f.id === "surface" && f.pricing === "unit")) {
@@ -296,6 +323,12 @@ export function costDetails(row: ProcessCostRow, tooling?: number, common?: Retu
   };
   const material = common?.material;
   if (material != null) add("材料费（自动）", material);
+  for (const component of common?.components ?? []) {
+    const price = componentPrice(component, row.quantity, fields);
+    if (price) parts.push({ name: "组件 · " + component.name,
+      formula: "用量 " + component.usage + (price.spread ? "，含分摊 " + price.spread.toFixed(2) : ""),
+      amount: price.subtotal.toFixed(2) });
+  }
   for (const item of common?.materials ?? []) {
     const cents = purchaseCents(item, row.quantity);
     if (cents != null) parts.push({ name: "附加材料 · " + item.name,

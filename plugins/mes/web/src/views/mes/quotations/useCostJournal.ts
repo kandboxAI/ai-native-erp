@@ -7,13 +7,14 @@ export function snapshot(r: CostDraft) {
   return JSON.stringify([
     r.material, r.form, r.breakdown, r.tooling, r.repriceLegacy, r.line.weight_kg,
     r.line.additional_items?.map(f => [f.item_code, f.engineering_amount]),
-    r.line.engineering_note, r.materials,
+    r.line.engineering_note, r.materials, r.components,
   ]);
 }
 function restore(r: CostDraft, data: string) {
-  const [material, form, breakdown, tooling, legacy, weight, fees, note, materials] = JSON.parse(data);
+  const [material, form, breakdown, tooling, legacy, weight, fees, note, materials, components] = JSON.parse(data);
   r.material = material;
   r.materials = materials ?? r.materials;
+  r.components = components ?? r.components;
   r.form = form;
   for (const tier of breakdown) delete tier.costs.material;
   r.breakdown = breakdown;
@@ -28,7 +29,7 @@ function restore(r: CostDraft, data: string) {
 
 // 本机数据不作为可信输入，只接受当前表单支持的数值和数量档。
 function validSnapshot(row: CostDraft, data: string) {
-  const [name, form, tiers, tooling, legacy, weight, fees, note, materials] = JSON.parse(data);
+  const [name, form, tiers, tooling, legacy, weight, fees, note, materials, components] = JSON.parse(data);
   const amount = (n: unknown) => n == null || (typeof n === "number" && Number.isFinite(n) && n >= 0);
   const stock = new Set<string>(["diameter_mm", "cny_price_per_kg", "surface_area_mm2", "surface_rate_per_m2", ...parameters.map(([k]) => k)]);
   const keys = new Set<string>(["material","other","finishing", ...(row.fields?.map(f => f.id) ?? operations.map(([k]) => k))]);
@@ -37,6 +38,15 @@ function validSnapshot(row: CostDraft, data: string) {
     Object.entries(form).every(([k,v]) => k === "shape" || (stock.has(k) && amount(v))) &&
     amount(tooling) && amount(weight) && (legacy == null || typeof legacy === "boolean") &&
     (note == null || typeof note === "string") &&
+    (components == null || (Array.isArray(components) && components.length <= 100 && components.every(c =>
+      typeof c?.name === "string" && typeof c.material === "string" && typeof c.drawing_no === "string" &&
+      typeof c.note === "string" && amount(c.usage) && amount(c.weight_kg) && c.parameters &&
+      ["block","round"].includes(c.parameters.shape) &&
+      Object.entries(c.parameters).every(([k,v]) => k === "shape" || (stock.has(k) && amount(v))) &&
+      Array.isArray(c.rows) && (c.rows.length === 1 || c.rows.length === row.breakdown.length) &&
+      c.rows.every((t: CostDraft["breakdown"][number], i: number) => t?.quantity === row.breakdown[i].quantity &&
+        amount(t.tooling_amount) && t.costs && typeof t.costs === "object" && !Array.isArray(t.costs) &&
+        Object.entries(t.costs).every(([k,v]) => k !== "material" && keys.has(k) && amount(v)))))) &&
     (materials == null || (Array.isArray(materials) && materials.length <= 100 && materials.every(m =>
       typeof m?.name === "string" && typeof m.unit_name === "string" && amount(m.usage) && amount(m.unit_price) &&
       Array.isArray(m.tier_prices) && m.tier_prices.length === row.breakdown.length - 1 &&

@@ -26,8 +26,9 @@ context: ContextVar[dict] = ContextVar("analysis_log_context", default={})
 def safe_text(value: object, limit: int = 600) -> str:
     text = str(value)
     config = settings()
-    for secret in (config.ai_api_key, config.paddleocr_access_token):
-        if key := secret.get_secret_value():
+    for secret in (config.ai_api_key, config.paddleocr_access_token, getattr(config, "qwen_api_key", None),
+                   getattr(config, "openai_api_key", None)):
+        if secret and (key := secret.get_secret_value()):
             text = text.replace(key, "[REDACTED]")
     text = re.sub(r"https?://[^\s<>\"']+", "[URL]", text)
     text = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", text)

@@ -174,12 +174,35 @@ class AdditionalMaterial(StrictBody):
     tier_prices: list[MaterialTierPrice] = Field(default_factory=list, max_length=4)
 
 
+class ComponentCost(StrictBody):
+    """内部自制组件。用量按每件成品填写，各档 quantity 为成品数量。"""
+    name: str = Field(min_length=1, max_length=128)
+    drawing_no: str = Field(default="", max_length=128)
+    material: str = Field(default="", max_length=128)
+    usage: Quantity
+    weight_kg: Weight | None = None
+    note: str = Field(default="", max_length=1000)
+    parameters: CostParameters = Field(default_factory=CostParameters)
+    rows: list[ProcessCostTier] = Field(min_length=1, max_length=5)
+
+    @model_validator(mode="after")
+    def validate_component(self):
+        params = self.parameters
+        if params.minutes is not None or any("material" in r.costs for r in self.rows):
+            raise ValueError("组件禁止手填材料费和历史工时")
+        if any(v is not None for v in (params.length_mm, params.width_mm, params.height_mm, params.diameter_mm)):
+            if not self.material or not params.has_stock or params.price_per_kg is None:
+                raise ValueError("组件算料请补齐材料、尺寸、密度和材料价格")
+        return self
+
+
 class ProcessCost(StrictBody):
     """各档单件费用共用一笔开模总额，按各自的询价数量独立分摊。"""
     mode: Literal["process", "casting"]
     tooling_amount: Money | None = None
     fields_snapshot: FieldList | None = None
     parameters: CostParameters | None = None
+    components: list[ComponentCost] = Field(default_factory=list, max_length=100)
     additional_materials: list[AdditionalMaterial] = Field(default_factory=list, max_length=100)
     rows: list[ProcessCostTier] = Field(min_length=1, max_length=5)
 
@@ -190,6 +213,11 @@ class ProcessCost(StrictBody):
         if len({r.quantity for r in self.rows}) != len(self.rows):
             raise ValueError("工序核价数量档不能重复")
         optional_tiers = {r.quantity for r in self.rows[1:]}
+        for component in self.components:
+            # 单行组件共用同一组费用，数量字段仅用主档数量作快照锚点。旧版分档组件保留原价。
+            expected = self.rows[:1] if len(component.rows) == 1 else self.rows
+            if [r.quantity for r in component.rows] != [r.quantity for r in expected]:
+                raise ValueError("组件数量档必须与成品逐档对应")
         for item in self.additional_materials:
             quantities = {p.quantity for p in item.tier_prices}
             if len(quantities) != len(item.tier_prices) or not quantities <= optional_tiers:
@@ -207,7 +235,7 @@ class ProcessCost(StrictBody):
             f.id == "surface" and f.pricing == "unit" for f in self.fields_snapshot
         ):
             raise ValueError("按面积计价需要启用按件计费的表面处理列")
-        if not self.additional_materials and not have_surface and not have_material and not (params and params.minutes is not None) and any(not row.costs for row in self.rows):
+        if not self.components and not self.additional_materials and not have_surface and not have_material and not (params and params.minutes is not None) and any(not row.costs for row in self.rows):
             raise ValueError("每档至少填写一项单件费用，免费填 0")
         if self.mode == "casting" and any("casting" not in row.costs for row in self.rows):
             raise ValueError("铸造件每档都需填写供应商铸造单价")

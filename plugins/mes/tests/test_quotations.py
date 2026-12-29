@@ -1138,7 +1138,7 @@ def test_notification_error_rolls_back_submission(store, monkeypatch):
         assert saved.status_code == quote["status_code"]
 
 
-@pytest.mark.parametrize("scenario", ["local", "local_pdf", "cloud", "disabled", "missing_permission", "timeout", "revoked"])
+@pytest.mark.parametrize("scenario", ["local", "local_pdf", "cloud", "qwen", "disabled", "missing_permission", "timeout", "revoked"])
 def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
     from unittest.mock import AsyncMock
     from pydantic import SecretStr
@@ -1146,7 +1146,11 @@ def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
     from app.modules.mes import quotation_recognition as jobs
     config = NS(quotation_auto_recognition="local" if scenario.startswith("local") else "cloud", storage=tmp_path,
                 analysis_timeout_seconds=30, paddleocr_poll_timeout=60, ai_total_timeout=30,
-                ai_api_key=SecretStr("offline"), paddleocr_access_token=SecretStr("offline"))
+                quick_provider="paddle", ai_api_key=SecretStr("offline"), paddleocr_access_token=SecretStr("offline"))
+    if scenario == "qwen":
+        config.quick_provider, config.quick_paddle_fallback = "qwen", True
+        config.qwen_model, config.qwen_base_url = "qwen4-max", "https://qwen.invalid/v1"
+        config.qwen_api_key, config.paddleocr_access_token = SecretStr("offline"), SecretStr("")
     monkeypatch.setattr(module, "cnc_settings", lambda: config)
     monkeypatch.setattr(jobs, "settings", lambda: config)
     quote = submit(store)
@@ -1188,8 +1192,9 @@ def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
         assert scenario == "cloud"
         return {"warnings":[]}
     def ai(payload, *args, **kwargs):
-        assert scenario == "cloud" and kwargs["quick"] and "geometry" not in payload
-        return {"warnings":[], "facts":[{"key":"material","value":"铜"}]}
+        assert scenario in {"cloud", "qwen"} and kwargs["quick"] and "geometry" not in payload
+        assert kwargs["qwen"] == (scenario == "qwen")
+        return {"status":"completed", "warnings":[], "facts":[{"key":"material","value":"铜"}]}
     monkeypatch.setattr(jobs.worker, "cloud_ocr", ocr)
     monkeypatch.setattr(jobs.worker, "extract_requirements", ai)
     with use_tenant_schema("t_test"):
@@ -1202,7 +1207,7 @@ def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
     else:
         assert task["status_code"] == "completed"
         assert task["quick_data"]["area_mm2"] == 5000
-        if scenario == "cloud":
+        if scenario in {"cloud", "qwen"}:
             assert task["quick_data"]["material"] == "铜"
         else:
             assert task["quick_data"]["material"] == "AL6061"
@@ -1292,8 +1297,8 @@ def test_engineering_submission_validates_before_commit(store):
     assert submitted["lines"][0]["status_code"] == "review"
 
 
-@pytest.mark.parametrize("weight", [None, "0"])
-def test_engineering_requires_positive_net_weight_before_review(store, weight):
+def test_engineering_rejects_zero_weight_before_review(store):
+    weight = "0"
     quote = submit(store)
     with Session(store.engine) as session:
         file = session.scalar(select(MesQuotationFile))
@@ -1323,7 +1328,7 @@ def test_partial_engineering_submit_lets_review_start_while_remaining_lines_cont
     first, second = quote["lines"]
     quote = run(service.engineering(quote["id"], EngineeringBody(version_no=quote["version_no"], lines=[
         dict(id=first["id"], quoted_material="AL6082", weight_kg="0.5", unit_price="12.80"),
-        dict(id=second["id"], quoted_material="AL6082", unit_price="8.50", weight_kg=None),
+        dict(id=second["id"], quoted_material="AL6082", unit_price=None, weight_kg=None),
     ]), store.user, submit=True))
     assert quote["status_code"] == "pricing"
     assert quote["lines"][0]["status_code"] == "review" and quote["lines"][1]["status_code"] == "pending"
@@ -2238,9 +2243,9 @@ def test_casting_tier_prices_no_model_and_tooling_overrides(store):
         EngineeringBody(version_no=1, lines=[payload])
 
 
-@pytest.mark.parametrize("name,role,requires", [
-    ("A.png", "drawing", False), ("A.dxf", None, False), ("A.step", "extra", True), ("A.stp", None, True)])
-def test_manual_weight_requirement_depends_on_actual_file(store, monkeypatch, name, role, requires):
+@pytest.mark.parametrize("name,role", [
+    ("A.png", "drawing"), ("A.dxf", None), ("A.step", "extra"), ("A.stp", None), ("A.stp", "model")])
+def test_manual_weight_is_optional_for_all_files(store, monkeypatch, name, role):
     quote = submit(store)
     with Session(store.engine) as session:
         file = session.scalar(select(MesQuotationFile))
@@ -2253,12 +2258,8 @@ def test_manual_weight_requirement_depends_on_actual_file(store, monkeypatch, na
         id=quote["lines"][0]["id"], quoted_material="6061", manual_cost=dict(
             shape="block", width_mm=30, length_mm=60, height_mm=10, density="2.7",
             price_per_kg=20, minutes=15, hourly_rate=100))])
-    if requires:
-        with pytest.raises(AppException, match="单件净重"):
-            run(service.engineering(quote["id"], request, store.user, submit=True))
-    else:
-        result = run(service.engineering(quote["id"], request, store.user, submit=True))
-        assert result["lines"][0]["weight_kg"] is None and result["lines"][0]["status_code"] == "review"
+    result = run(service.engineering(quote["id"], request, store.user, submit=True))
+    assert result["lines"][0]["weight_kg"] is None and result["lines"][0]["status_code"] == "review"
 
 
 def test_workstation_partial_save_is_scoped_and_versioned(store):
@@ -2323,7 +2324,43 @@ def test_unified_cost_ignores_legacy_labor_and_sums_tier_charges():
         with pytest.raises(ValueError):
             ProcessCost(mode="process", parameters=incomplete, rows=rows)
 
-def test_internal_materials_reprice_by_tier_and_do_not_export(store):
+def test_shared_component_and_optional_tooling(store):
+    item = store.body.lines[0]
+    item.quantity, item.quantity_tiers = Decimal(100), [Decimal(250)]
+    item.requested_item_codes = ["tooling"]
+    quote = submit(store)
+    line = quote["lines"][0]
+    cost = dict(mode="process", rows=[dict(quantity=q, costs={}) for q in [100, 250]],
+                components=[dict(name="支架", usage=8, rows=[dict(quantity=100, costs={"cnc3": 5})]),
+                            dict(name="底座", usage=2, rows=[dict(quantity=100, costs={"cnc3": 10}, tooling_amount=1000)])])
+    body = EngineeringBody(version_no=quote["version_no"], lines=[
+        dict(id=line["id"], quoted_material="AL5052", fees=[dict(item_code="tooling", amount=None)],
+             manual_cost=cost, quantity_tiers=[dict(id=line["quantity_tiers"][0]["id"], unit_price=1)])])
+    result = run(service.engineering(quote["id"], body, store.user, submit=True))
+    saved = result["lines"][0]
+    assert Decimal(saved["unit_price"]) == 70
+    assert Decimal(saved["quantity_tiers"][0]["unit_price"]) == 64
+    assert len(saved["manual_cost"]["components"][0]["rows"]) == 1
+    approved = run(service.approve(quote["id"], approval(result), store.reviewer))
+    final = final_approval(submit_final_review(approved, store.user), store.final)
+    assert final["adjustments"]["additional_items"] == []
+
+
+def test_component_assembly_cost():
+    from app.modules.mes.quotation_schemas import ProcessCost
+    parts = [dict(name=f"组件{i}", usage=usage, rows=[dict(quantity=2500, costs={"cnc3": value})])
+             for i, (usage, value) in enumerate([(8, 17), (1, 40), (1, 55)])]
+    def cost(items):
+        return ProcessCost(mode="process", rows=[dict(quantity=2500, costs={})], components=items)
+    assert module.calculate_manual_cost(cost(parts))["unit_price"] == "231.00"
+    for bad in (dict(usage=0), dict(rows=[dict(quantity=50, costs={"cnc3": 2})]),
+                dict(rows=[dict(quantity=2500, costs={"material": 3})])):
+        with pytest.raises(ValueError):
+            cost([{**parts[0], **bad}])
+
+
+@pytest.mark.parametrize("assembly", [False, True])
+def test_internal_materials_reprice_by_tier_and_do_not_export(store, assembly):
     from app.modules.mes.quotation_schemas import ProcessCost
     item = store.body.lines[0]
     item.quantity = Decimal(100)
@@ -2335,7 +2372,10 @@ def test_internal_materials_reprice_by_tier_and_do_not_export(store):
              tier_prices=[dict(quantity=250, unit_price="0.40"), dict(quantity=1000, unit_price=0)]),
         dict(name="CLS-M3-2", unit_name="个", usage=2, unit_price="0.30"),
     ]
-    cost = dict(mode="process", additional_materials=parts, tooling_amount=10000,
+    components = [dict(name="PRIVATE-COMP", material="PRIVATE-MAT", usage=2,
+                       rows=[dict(quantity=n, costs={"cnc3": 5}, tooling_amount=1000 if n == 100 else None)
+                             for n in (100, 250, 1000)])] if assembly else []
+    cost = dict(mode="process", additional_materials=parts, components=components, tooling_amount=10000,
                 rows=[dict(quantity=n, costs={"cnc3": 10}) for n in (100, 250, 1000)])
     body = EngineeringBody(version_no=quote["version_no"], is_workstation_save=True, lines=[
         dict(id=line["id"], quoted_material="AL5052-H32", unit_price=1, manual_cost=cost,
@@ -2344,15 +2384,17 @@ def test_internal_materials_reprice_by_tier_and_do_not_export(store):
     saved = run(service.engineering(quote["id"], body, store.user))
     current = saved["lines"][0]
     assert current["manual_cost"]["additional_materials"][0]["name"] == "CLS-M4-2"
-    assert Decimal(current["unit_price"]) == Decimal("115.10")
+    if assembly:
+        assert current["manual_cost"]["components"][0]["name"] == "PRIVATE-COMP"
+    assert Decimal(current["unit_price"]) == Decimal("135.10" if assembly else "115.10")
     assert {Decimal(t["quantity"]): Decimal(t["unit_price"]) for t in current["quantity_tiers"]} == {
-        250: Decimal("54.20"), 1000: Decimal("20.60")}
+        250: Decimal("68.20" if assembly else "54.20"), 1000: Decimal("31.60" if assembly else "20.60")}
     reviewed = run(service.command(quote["id"], "finish", QuotationCommand(version_no=saved["version_no"]), store.user))
     approved = run(service.approve(quote["id"], approval(reviewed), store.reviewer))
     final = final_approval(submit_final_review(approved, store.user), store.final)
     book = load_workbook(BytesIO(workbook(final)))
     assert book.active["E13"].value == "AL5052-H32"
-    assert all("CLS-M" not in str(cell.value) for sheet in book for row in sheet for cell in row)
+    assert all("PRIVATE-" not in str(cell.value) and "CLS-M" not in str(cell.value) for sheet in book for row in sheet for cell in row)
     for quantities in ([250,250], [999], [100]):
         bad = dict(parts[0], tier_prices=[dict(quantity=n, unit_price=1) for n in quantities])
         with pytest.raises(ValueError, match="分档单价"):
@@ -2559,3 +2601,7 @@ def test_serial_lead_time_by_tier():
     assert partial["days"] is None and "汇率" in partial["missing"] and "CNC三轴" in partial["missing"]
     line.quoted_material, line.surface_treatment, line.heat_treatment = "", "无", "-"
     assert estimate_lead(line, "CNY", None, rates)[0]["fixed_days"] == 3
+    line.manual_cost["components"] = [dict(usage="2", material="钢", rows=[
+        dict(quantity=str(q), costs=dict(cnc3="40", surface="5", heat="2")) for q in (100, 101)])]
+    combined = estimate_lead(line, "CNY", None, rates)[0]
+    assert combined["hours"] == 200 and combined["fixed_days"] == 9 and combined["days"] == 29

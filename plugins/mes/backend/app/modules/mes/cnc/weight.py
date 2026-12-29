@@ -17,6 +17,25 @@ def positive_decimal(value):
     return number if number.is_finite() and number > 0 else None
 
 
+def material_removal(specs: Specs, geometry: dict | None) -> dict | None:
+    """单件方料去除量，只使用毫米制实体净体积，不以包围盒代替。"""
+    if not geometry or geometry.get("preview_only") or geometry.get("units") != "mm":
+        return None
+    net = positive_decimal(geometry.get("volume_mm3"))
+    dimensions = (specs.stock_length, specs.stock_width, specs.stock_height)
+    if not net or not all(dimensions):
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 50
+        stock = prod(dimensions)
+        if stock < net:
+            return None
+        removed = stock - net
+        return dict(stock_mm3=str(stock), net_mm3=str(net), removed_mm3=str(removed),
+                    removed_liters=str((removed / Decimal("1000000")).quantize(WEIGHT_PRECISION)),
+                    removal_percent=str((removed * 100 / stock).quantize(Decimal("0.01"))))
+
+
 def estimate_weight(specs: Specs, quantity: int, geometry: dict | None = None) -> dict:
     """均匀材质的单件/整批重量；净体积优先，外接尺寸仅作实心外形估重。"""
     geometry = geometry or {}

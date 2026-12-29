@@ -29,15 +29,9 @@ export function lineEditable(line: Quote["lines"][number]) {
   return !line.status_code || ["pending", "returned"].includes(line.status_code);
 }
 
-export function requiresWeight(line: Quote["lines"][number]) {
-  return line.files?.some(file => file.role_key === "model" ||
-    (file.kind === "model" && file.role_key !== "drawing" &&
-      !/\.(png|jpe?g|dxf|dwg|ai|psd)$/i.test(file.name))) ?? false;
-}
-
 export function validWeight(line: Quote["lines"][number]) {
   const weight = line.weight_kg;
-  return weight == null ? !requiresWeight(line) : Number.isFinite(weight) && weight > 0;
+  return weight == null || (Number.isFinite(weight) && weight > 0);
 }
 
 export function requestedFeeGroups(lines: Quote["lines"]) {
@@ -78,7 +72,7 @@ export function lineReady(line: Quote["lines"][number]) {
   return (
     !!line.quoted_material.trim() &&
     validWeight(line) &&
-    (line.additional_items || []).every(i => !i.is_requested ||
+    (line.additional_items || []).every(i => !i.is_requested || (i.item_code === "tooling" && i.engineering_amount == null) ||
       (i.engineering_amount != null && Number.isFinite(i.engineering_amount) && i.engineering_amount >= 0)) &&
     line.unit_price != null &&
     Number.isFinite(line.unit_price) &&
@@ -110,7 +104,7 @@ export function validateEngineering(quote: Quote) {
     if (missing)
       throw Error(`${missing.drawing_no}：请填写大于 0 的单件净重（kg）`);
     for (const line of quote.lines.filter(lineEditable)) {
-      const fee = line.additional_items?.find(item => item.is_requested && item.engineering_amount == null);
+      const fee = line.additional_items?.find(item => item.is_requested && item.item_code !== "tooling" && item.engineering_amount == null);
       if (fee)
         throw Error(`${line.drawing_no}：请填写${fee.item_name_snapshot || fee.item_code}的工程金额，不收费请填 0`);
     }

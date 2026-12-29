@@ -7,7 +7,33 @@ from uuid import uuid4
 import pytest
 
 from app.modules.mes.cnc.schemas import Specs
-from app.modules.mes.cnc.weight import estimate_weight
+from app.modules.mes.cnc.weight import estimate_weight, material_removal
+
+
+@pytest.mark.parametrize("dims,net,liters,percent", [
+    ((145, 85, 120), "144743.717805", "1.334256", "90.21"),
+    ((165, 235, 115), "449534.431257", "4.009591", "89.92"),
+])
+def test_stock_removal(dims, net, liters, percent):
+    stock = Specs(stock_length=dims[0], stock_width=dims[1], stock_height=dims[2])
+    geometry = dict(units="mm", volume_mm3=net)
+    result = material_removal(stock, geometry)
+    assert (result["removed_liters"], result["removal_percent"]) == (liters, percent)
+    for change in (dict(preview_only=True), dict(volume_mm3=9999999), dict(units="inch"), dict(volume_mm3=None)):
+        assert material_removal(stock, geometry | change) is None
+
+
+def test_missing_work_review():
+    from app.modules.mes.cnc.quote_review import quote_alerts
+    from app.modules.mes.cnc.schemas import Operation
+    specs = Specs(treatment="Black Anodizing")
+    analysis = {"ai": {"facts": [dict(key="requirement", value="HELICOIL M4"),
+                                  dict(key="heat_treatment", value="淬火")]}}
+    ops = [Operation(name="螺套底孔", unit_hours=0)]
+    assert len(quote_alerts(specs, ops, analysis)) == 4
+    ops = [Operation(name=name, unit_hours=1) for name in ("黑色阳极氧化", "热处理", "安装螺套")]
+    assert not quote_alerts(specs, ops, analysis)
+    assert not quote_alerts(Specs(treatment="无需表面处理"), [], {})
 
 
 def specs(**overrides):

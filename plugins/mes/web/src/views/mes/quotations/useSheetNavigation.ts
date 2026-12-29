@@ -21,7 +21,7 @@ function sheetIndex(cell: Cell) {
 }
 function valueOf(cell: Cell) {
   const input = cell.querySelector("input");
-  return input ? input.value : cell.textContent?.trim() ?? "";
+  return input ? input.dataset.exact ?? input.value : cell.textContent?.trim() ?? "";
 }
 
 export function useSheetNavigation(
@@ -213,10 +213,16 @@ export function useSheetNavigation(
       fill(top === bottom && !erase ? top - 1 : top, bottom, !!erase);
       return;
     }
+    const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+    const arrow = horizontal || event.key === "ArrowUp" || event.key === "ArrowDown";
+    if (arrow) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
     if (ctrl) return;
     const tab = event.key === "Tab";
-    if (!tab && !["Enter", "ArrowDown", "ArrowUp"].includes(event.key)) return;
-    if (event.shiftKey && event.key.startsWith("Arrow") && anchor) {
+    if (!tab && !arrow && event.key !== "Enter") return;
+    if (event.shiftKey && arrow && !horizontal && anchor) {
       event.preventDefault();
       const edge = selection.length ? selection[event.key === "ArrowDown" ? selection.length - 1 : 0][0] : anchor;
       const row = sheetRows(cell)[sheetIndex(edge) + (event.key === "ArrowDown" ? 1 : -1)];
@@ -227,10 +233,14 @@ export function useSheetNavigation(
     anchor = undefined;
     const rows = sheetRows(cell);
     const width = rowOf(cell).cells.length;
-    const step = (event.key === "ArrowUp" || (event.key !== "ArrowDown" && event.shiftKey) ? -1 : 1) * (tab ? 1 : width);
+    const backwards = arrow ? ["ArrowUp", "ArrowLeft"].includes(event.key) : event.shiftKey;
+    const step = (backwards ? -1 : 1) * (tab || horizontal ? 1 : width);
     const start = sheetIndex(cell) * width + cell.cellIndex;
     for (let pos = start + step; pos >= width && pos < rows.length * width; pos += step) {
-      const next = rows[Math.floor(pos / width)].cells[pos % width].querySelector<HTMLInputElement>(inputSelector);
+      const row = rows[Math.floor(pos / width)];
+      if (horizontal && row !== rowOf(cell)) break;
+      const next = row.cells[pos % width]?.querySelector<HTMLInputElement>(inputSelector + ", .sheet-note");
+      if (next?.disabled) continue;
       if (!next) continue;
       event.preventDefault();
       next.focus({ preventScroll: true });
@@ -248,5 +258,5 @@ export function useSheetNavigation(
     const top = tr.getBoundingClientRect().top - container.getBoundingClientRect().top;
     if (top < head || top + tr.offsetHeight > container.clientHeight) container.scrollTop += top - head;
   }
-  return { handlers: { focusin, mousedown: down, mouseover: over, copy, paste, keydown }, revealCurrent };
+  return { handlers: { focusin, mousedown: down, mouseover: over, copy, paste }, keydown, revealCurrent };
 }

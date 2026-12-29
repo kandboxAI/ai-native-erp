@@ -1,4 +1,4 @@
-import type { AdditionalMaterial, ManualField, ManualCost, ProcessCost, ProcessCostRow, QuoteLine } from "./api";
+import type { CostComponent, AdditionalMaterial, ManualField, ManualCost, ProcessCost, ProcessCostRow, QuoteLine } from "./api";
 
 export type MaterialOption = {
   name: string;
@@ -205,10 +205,55 @@ export function purchaseTotalCents(items: AdditionalMaterial[], quantity: number
   }
   return total;
 }
-export type CommonCosts = { materials?: AdditionalMaterial[]; weight?: number; material?: number; surface?: number };
-export function commonCosts(form: Partial<ManualCost> = {}, materials?: AdditionalMaterial[]): CommonCosts {
+// 组件数量档以成品数量为键，不能把用量乘进开模费或其他整批费用。
+export function componentLines(cost: QuoteLine["manual_cost"], rows: ProcessCostRow[]): CostComponent[] {
+  if (!cost || !("mode" in cost)) return [];
+  return (cost.components ?? []).map(c => ({
+    name: c.name, drawing_no: c.drawing_no || "", note: c.note || "", material: c.material || "",
+    usage: Number(c.usage), weight_kg: c.weight_kg == null ? undefined : Number(c.weight_kg),
+    parameters: Object.fromEntries(Object.entries(c.parameters || {}).filter(([,v]) => v != null)
+      .map(([key, v]) => [key, key === "shape" ? v : Number(v)])),
+    rows: (c.rows.length === 1 ? rows.slice(0, 1) : rows).map(({ quantity }, i) => {
+      const saved = c.rows.find(r => Number(r.quantity) === quantity) ?? c.rows[0];
+      const tooling = saved.tooling_amount ?? (!i ? c.rows[0].tooling_amount : undefined);
+      return { quantity, tooling_amount: tooling == null ? undefined : Number(tooling),
+        costs: Object.fromEntries(Object.entries(saved.costs).map(([key, v]) => [key, Number(v)])) };
+    })
+  }));
+}
+
+export function componentPrice(item: CostComponent, quantity: number, fields?: ManualField[]) {
+  const row = item.rows.length === 1 ? item.rows[0] : item.rows.find(r => r.quantity === quantity);
+  if (!row || !item.usage || item.usage < 0) return;
+  const common = commonCosts(item.parameters);
+  if (costIssue(item.parameters, common)) return;
+  const tooling = row.tooling_amount ?? item.rows[0].tooling_amount;
+  let spread = Math.round(toolingShare(tooling, quantity) * 100);
+  let priced = tooling != null || common.material != null;
+  let cents = Math.round((common.material ?? 0) * 100);
+  if (common.surface != null && row.costs.surface == null) {
+    cents += Math.round(common.surface * 100);
+    priced = true;
+  }
+  for (const [key, amount] of Object.entries(row.costs)) {
+    if (amount == null) continue;
+    const field = fields?.find(f => f.id === key);
+    if (field?.pricing === "reference") continue;
+    if (fields && !field && !["finishing","other"].includes(key)) return;
+    priced = true;
+    if (field?.pricing === "spread") spread += Math.round(toolingShare(amount, quantity) * 100);
+    else cents += Math.round(amount * 100);
+  }
+  if (!priced) return;
+  const subtotal = rounded(BigInt(cents) * scaled(item.usage, 3), BigInt(1000)) + spread;
+  return { unit: (cents + spread / item.usage) / 100, subtotal: subtotal / 100, spread: spread / 100 };
+}
+
+export type CommonCosts = { components?: CostComponent[]; materials?: AdditionalMaterial[]; weight?: number; material?: number; surface?: number };
+export function commonCosts(form: Partial<ManualCost> = {}, materials?: AdditionalMaterial[], components?: CostComponent[]): CommonCosts {
   const { shape, length_mm, width_mm, height_mm, diameter_mm, density, price_per_kg } = form;
   const result: CommonCosts = materials?.length ? { materials } : {};
+  if (components?.length) result.components = components;
   if (form.surface_area_mm2 && form.surface_rate_per_m2 != null) {
     // mm² 转 m²，面积及费率各六位小数，结果按分四舍五入。
     result.surface = rounded(scaled(form.surface_area_mm2, 6) * scaled(form.surface_rate_per_m2, 6),
@@ -230,7 +275,15 @@ export function commonCosts(form: Partial<ManualCost> = {}, materials?: Addition
   return result;
 }
 
-export function costIssue(form: Partial<ManualCost>, common: CommonCosts) {
+export function costIssue(form: Partial<ManualCost>, common: CommonCosts): string {
+  for (const [i, part] of (common.components ?? []).entries()) {
+    const prefix = "组件 " + (i + 1) + " · ";
+    if (!part.name.trim() || !part.usage || part.usage <= 0) return prefix + "请填写组件名称和正数用量";
+    const stock = commonCosts(part.parameters);
+    const issue = costIssue(part.parameters, stock);
+    if (issue) return prefix + issue;
+    if (stock.material != null && !part.material.trim()) return prefix + "请填写算料所用材料";
+  }
   for (const [i, item] of (common.materials ?? []).entries()) {
     if (!item.name.trim() || !item.unit_name.trim() || !item.usage || item.unit_price == null)
       return "请补齐第 " + (i + 1) + " 行附加材料的名称、用量、单位和采购单价";
@@ -273,8 +326,18 @@ export function unitCost(row: ProcessCostRow, tooling?: number, common: CommonCo
     if (extra == null) return;
     cents = (cents ?? 0) + extra;
   }
+  for (const component of common.components ?? []) {
+    const part = componentPrice(component, row.quantity, fields);
+    if (!part) return;
+    cents = (cents ?? 0) + Math.round(part.subtotal * 100);
+  }
   if (cents == null) return;
   return (cents + Math.round(toolingShare(row.tooling_amount ?? tooling, row.quantity) * 100)) / 100;
+}
+
+export function structuredCloneComponents(components: CostComponent[]): CostComponent[] {
+  // 草稿为 Vue 代理，按接口 JSON 快照复制，避免保存后继续共享可编辑对象。
+  return JSON.parse(JSON.stringify(components));
 }
 
 export function processInputs(
@@ -283,8 +346,9 @@ export function processInputs(
   form: Partial<ManualCost> = {},
   fields?: ManualField[],
   materials?: AdditionalMaterial[],
+  components?: CostComponent[],
 ): ProcessCost | undefined {
-  const common = commonCosts(form, materials);
+  const common = commonCosts(form, materials, components);
   if (
     costIssue(form, common) ||
     !rows.length ||
@@ -300,6 +364,7 @@ export function processInputs(
   return {
     mode: "process",
     ...(fields && { fields_snapshot: fields }),
+    ...(components?.length && { components: structuredCloneComponents(components) }),
     ...(materials?.length && { additional_materials: materials.map(m => ({
       ...m, name: m.name.trim(), unit_name: m.unit_name.trim(),
       tier_prices: m.tier_prices.filter(p => p.unit_price != null).map(p => ({ ...p })),
@@ -327,7 +392,7 @@ export function manualChanges(
     engineering_unit_price: amount,
     quantity_tiers: line.quantity_tiers?.map((tier) => {
       if ("mode" in inputs) {
-        const price = unitCost(inputs.rows.find(r => r.quantity === tier.quantity)!, inputs.tooling_amount, commonCosts(inputs.parameters, inputs.additional_materials), inputs.fields_snapshot)!;
+        const price = unitCost(inputs.rows.find(r => r.quantity === tier.quantity)!, inputs.tooling_amount, commonCosts(inputs.parameters, inputs.additional_materials, inputs.components), inputs.fields_snapshot)!;
         return { ...tier, unit_price: price, engineering_unit_price: price };
       }
       return tier.unit_price == null
