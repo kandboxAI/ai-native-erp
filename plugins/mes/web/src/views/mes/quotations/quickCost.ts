@@ -4,7 +4,9 @@ import { materialDefaults, type MaterialOption } from "./manualCost";
 
 export function quickData(line: QuoteLine) {
   if (line.recognition)
-    return line.recognition.status_code === "completed" ? line.recognition.quick_data ?? undefined : undefined;
+    return (line.recognition.status_code === "completed" || line.recognition.has_retained_data)
+      && line.recognition.quick_data && Object.keys(line.recognition.quick_data).length
+      ? line.recognition.quick_data : undefined;
   const record = line.cnc_records?.[0];
   if (record?.is_quick && record.status_code === "completed" && !record.is_stale)
     return record.quick_data ?? undefined;

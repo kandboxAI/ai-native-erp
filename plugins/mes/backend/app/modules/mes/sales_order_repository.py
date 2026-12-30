@@ -39,9 +39,9 @@ class SalesOrderRepository:
                 same_route_requirements(original_line, QuoteLine),
                 func.lower(func.trim(original_line.quoted_material)) == func.lower(func.trim(QuoteLine.quoted_material)))
             .correlate(Quote, QuoteLine, CncQuote).exists())
-        fields = ("shape", "length_mm", "width_mm", "height_mm", "diameter_mm", "minutes")
+        from .cutting_materials import manual_reference
         row = (await session.execute(select(QuoteLine.adopted_cnc_quote_id, CncQuote.inputs_snapshot,
-            QuoteLine.weight_kg, *(QuoteLine.manual_cost[key].as_string() for key in fields))
+            QuoteLine.weight_kg, QuoteLine.manual_cost)
             .select_from(Line).join(Order, Order.id == Line.order_id)
             .join(QuoteLine, QuoteLine.id == Line.quotation_line_id)
             .join(Quote, Quote.id == QuoteLine.quotation_id)
@@ -56,9 +56,9 @@ class SalesOrderRepository:
                 *scoped_conditions(Order, user, "mes:sales_order:release")))).one_or_none()
         if row is None:
             raise AppException("来源报价已失效或无权访问，请核对客户订单", 409)
-        identifier, snapshot, weight, *params = row
-        if params[0]:
-            return None, dict(zip(fields, params), weight_kg=weight)
+        identifier, snapshot, weight, cost = row
+        if cost:
+            return None, manual_reference(cost, weight)
         if identifier is None:
             return None, None
         if not isinstance(snapshot, dict):

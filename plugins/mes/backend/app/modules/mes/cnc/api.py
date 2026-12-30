@@ -13,7 +13,7 @@ from app.core.response import success_response
 from app.core.exceptions import AppException
 from ..drawing_formats import drawing_limits_mb
 from .config import plan_targets, quick_providers, settings
-from .native_cad import converter, dwg_converter, hoops_reader
+from .native_cad import dwg_converter, general_converter, hoops_reader, parasolid_reader
 from .pricing import IncompleteQuote
 from .repository import LIST, MANAGE, ANALYZE, APPROVE, RULES
 from .rules import ApplyRules, ManualFieldsEdit, NewQuoteProcess, RulesEdit
@@ -43,7 +43,8 @@ async def health(user=Depends(require_permissions([LIST]))):
             "ocr_configured": bool(providers),
             "ocr": config.qwen_model if "qwen" in providers else config.paddleocr_model,
             "dwg_configured": dwg_converter(config) is not None,
-            "native_cad_configured": converter(config) is not None,
+            "native_cad_configured": general_converter(config) is not None,
+            "parasolid_configured": parasolid_reader(config) is not None,
             "hoops_reader_configured": hoops_reader(config) is not None,
             "cad_available": hoops_reader(config) is not None or importlib.util.find_spec("OCP") is not None,
         }

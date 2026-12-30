@@ -112,6 +112,8 @@ class MesQuotationLine(QuotationFields, table=True):
     quantity: Decimal = Field(sa_type=Numeric(18, 3), sa_column_kwargs={"comment": "询价数量；单位由 unit_name 明确，不代表订购上限"})
     unit_name: str = Field(default="件", max_length=16, sa_column_kwargs={"comment": "客户询价计量单位文本；不冒充 md_unit 字典值"})
     customer_material: str = Field(default="", max_length=128, sa_column_kwargs={"comment": "客户要求材料；保留原始要求"})
+    customer_dimensions: str = Field(default="", max_length=128, sa_column_kwargs={
+        "server_default": "", "comment": "客户成品外形尺寸；默认毫米，供图纸审核，不作毛坯尺寸"})
     quoted_material: str = Field(default="", max_length=128, sa_column_kwargs={"comment": "工程采用材料；与客户要求分开保存"})
     manual_cost: dict | None = Field(default=None, sa_type=JSONB(none_as_null=True),
         sa_column_kwargs={"comment": "工程人工核价参数；毛坯尺寸mm、密度g/cm³、每kg材料单价、分钟/件及小时费率，未税且币种同询价；仅供内部核价"})
@@ -179,6 +181,13 @@ class MesQuotationRecognition(QuotationFields, table=True):
     status_code: str = Field(default="queued", max_length=20, sa_column_kwargs={"comment": "字典 mes_cnc_job_status；快速识别状态"})
     stage: str = Field(default="等待识别", max_length=200, sa_column_kwargs={"comment": "识别进度或脱敏错误提示"})
     is_automatic: bool = Field(sa_column_kwargs={"comment": "是否由提交工程报价触发"})
+    is_drawing_review: bool = Field(default=False, sa_column_kwargs={
+        "server_default": text("false"), "comment": "是否由业务在草稿阶段主动发起图纸审核"})
+    reviewed_by: UUID | None = audit_user_field("图纸审核确认人；租户用户", ondelete="RESTRICT")
+    reviewed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"comment": "业务人员确认本次识别与客户要求的时间"})
+    review_hash: str | None = Field(default=None, max_length=64,
+        sa_column_kwargs={"comment": "确认时客户要求及图纸来源的摘要；用于变更后取消确认状态"})
     is_cloud_allowed: bool = Field(sa_column_kwargs={"comment": "入队时是否允许将二维主图发送至文档和模型服务"})
     lease_expires_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True),
         sa_column_kwargs={"comment": "后台执行租约到期时间，超时后不自动重发付费请求"})

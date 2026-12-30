@@ -289,6 +289,186 @@ def test_persistence_and_engineer_receives_customer_requirements(store):
     assert page["items"][0]["updated_at"] == loaded["updated_at"]
 
 
+def test_drawing_review_draft_confirmation_and_invalidation(store):
+    from app.modules.mes.quotation_schemas import DrawingReviewRetry
+    from app.modules.mes.quotation_recognition import authorized_source
+    sales = NS(**{**vars(store.user), "permissions": ["mes:quotation:list", "mes:quotation:manage"],
+                  "enabled_plugin_keys": ["mes"]})
+    draft = create(store)
+    attach(store, draft)
+    line_id = draft["lines"][0]["id"]
+
+    def save(previous, **changes):
+        line = dict(store.body.lines[0].model_dump(), id=line_id,
+                    files=[dict(attachment_id=store.attachment_id, kind="pdf")])
+        line.update(changes)
+        body = QuotationBody(title="草稿", customer_id=store.customer_id, currency="EUR",
+                             version_no=previous["version_no"], lines=[line], review_drawings=True)
+        return run(service.save(draft["id"], body, sales))
+
+    queued = save(draft)
+    task_id = UUID(queued["lines"][0]["recognition"]["id"])
+    async def check_worker():
+        async with store.sessions() as session:
+            job = await session.get(MesQuotationRecognition, task_id)
+            assert job.is_drawing_review and not job.is_cloud_allowed
+            assert len(await authorized_source(session, job, sales)) == 1
+            job.status_code, job.quick_data = "completed", {"material": "6061", "density": 2.7}
+            await session.commit()
+    run(check_worker())
+    detail = run(service.detail(draft["id"], sales))
+    assert detail["lines"][0]["recognition"]["quick_data"] == {"material": "6061"}
+    assert detail["lines"][0]["customer_material"] == "6082"
+    with pytest.raises(AppException):
+        run(service.drawing_reviews(draft["id"], NS(**{**vars(sales), "permissions": ["mes:quotation:list"]})))
+    with pytest.raises(AppException, match="原件"):
+        save(queued, drawing_revision="B", confirm_recognition_id=task_id)
+    confirmed = save(queued, customer_material="6061", confirm_recognition_id=task_id)
+    assert confirmed["lines"][0]["recognition"]["reviewed_at"]
+    changed = save(confirmed, customer_dimensions="20×30×40")
+    assert not changed["lines"][0]["recognition"]["reviewed_at"]
+    submitted = run(service.command(draft["id"], "submit", QuotationCommand(version_no=changed["version_no"]), sales))
+    body = DrawingReviewRetry(version_no=submitted["version_no"], line_id=line_id, recognition_id=task_id)
+    with pytest.raises(AppException, match="状态"):
+        run(service.drawing_reviews(draft["id"], sales, retry=body))
+    with pytest.raises(AppException, match="状态"):
+        run(service.drawing_reviews(draft["id"], sales))
+    assert not run(service.detail(draft["id"], sales))["lines"][0].get("recognition")
+    assert run(service.recognition_progress(draft["id"], store.user))["lines"][0]["recognition"]["id"] == str(task_id)
+    with Session(store.engine) as db:
+        assert db.execute(select(MesQuotationRecognition)).scalar_one().reviewed_by == sales.user_id
+
+
+def test_drawing_review_retry_only_latest_failure(store, monkeypatch):
+    from app.modules.mes.quotation_schemas import DrawingReviewRetry
+    draft = create(store)
+    attach(store, draft)
+    line_id = draft["lines"][0]["id"]
+    line = dict(store.body.lines[0].model_dump(), id=line_id,
+                files=[dict(attachment_id=store.attachment_id, kind="pdf", role_key="drawing")])
+    body = QuotationBody(title="客户询价", customer_id=store.customer_id, version_no=draft["version_no"],
+                         lines=[line], review_drawings=True)
+    saved = run(service.save(draft["id"], body, store.user))
+    task_id = UUID(saved["lines"][0]["recognition"]["id"])
+    def retry():
+        return run(service.drawing_reviews(draft["id"], store.user, retry=DrawingReviewRetry(
+            version_no=saved["version_no"], line_id=line_id, recognition_id=task_id)))
+    with pytest.raises(AppException, match="任务"):
+        retry()
+    with Session(store.engine) as session:
+        session.get(MesQuotationRecognition, task_id).status_code = "failed"
+        session.commit()
+    saved = run(service.save(draft["id"], body.model_copy(update={"version_no": saved["version_no"]}), store.user))
+    assert saved["lines"][0]["recognition"]["id"] == str(task_id)
+    monkeypatch.setattr(module, "cnc_settings", lambda: NS(quotation_auto_recognition="off"))
+    with pytest.raises(AppException, match="已关闭"):
+        retry()
+    monkeypatch.setattr(module, "cnc_settings", lambda: NS(quotation_auto_recognition="local"))
+    result = retry()["lines"]
+    assert len(result) == 1 and result[0]["id"] == line_id
+    assert result[0]["recognition"]["status_code"] == "queued"
+    assert UUID(result[0]["recognition"]["id"]) != task_id
+    with pytest.raises(AppException, match="任务"):
+        retry()
+    assert run(service.detail(draft["id"], store.user))["version_no"] == saved["version_no"]
+
+
+def test_returned_drawing_correction_reuses_same_original_and_keeps_engineering_record(store):
+    draft = create(store)
+    attach(store, draft)
+    line_id = draft["lines"][0]["id"]
+    line = dict(store.body.lines[0].model_dump(), id=line_id,
+                files=[dict(attachment_id=store.attachment_id, kind="pdf", role_key="drawing")])
+    def body(version, **fields):
+        return QuotationBody(title="客户询价", customer_id=store.customer_id, version_no=version,
+                             lines=[{**line, **fields}])
+    quote = run(service.save(draft["id"], body(draft["version_no"]), store.user, submit=True))
+    with Session(store.engine) as session:
+        task = session.execute(select(MesQuotationRecognition)).scalar_one()
+        task.status_code, task.quick_data = "completed", {"material": "6061", "volume_mm3": 5}
+        original_id = task.id
+        session.commit()
+    returned = run(service.command(quote["id"], "return", QuotationCommand(
+        version_no=quote["version_no"], note="核对材料"), store.user))
+    result = run(service.save(quote["id"], body(returned["version_no"], customer_material="6061",
+                                              confirm_recognition_id=original_id), store.user))
+    assert result["lines"][0]["recognition"]["reviewed_at"]
+    assert result["lines"][0]["recognition"]["quick_data"] == {"material": "6061"}
+    with Session(store.engine) as session:
+        assert session.get(MesQuotationRecognition, original_id).reviewed_by is None
+        assert all(t.status_code == "completed" for t in session.execute(select(MesQuotationRecognition)).scalars())
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "completed", "failed", "unavailable"])
+def test_submit_during_drawing_review(store, monkeypatch, status):
+    draft = create(store)
+    attach(store, draft)
+    line = dict(store.body.lines[0].model_dump(), id=draft["lines"][0]["id"],
+                files=[dict(attachment_id=store.attachment_id, kind="pdf", role_key="drawing")])
+    body = QuotationBody(title="客户询价", customer_id=store.customer_id, version_no=draft["version_no"],
+                         lines=[line], review_drawings=True)
+    saved = run(service.save(draft["id"], body, store.user))
+    with Session(store.engine) as session:
+        task = session.execute(select(MesQuotationRecognition)).scalar_one()
+        task.status_code = "failed" if status == "unavailable" else status
+        if status == "completed":
+            task.quick_data = {"material": "与录入不符"}
+        session.commit()
+    if status == "unavailable":
+        async def unavailable(*args, **kwargs):
+            raise RuntimeError("queue unavailable")
+        monkeypatch.setattr(service, "recognition_rows", unavailable)
+    submit = body.model_copy(update={"version_no": saved["version_no"], "review_drawings": False})
+    result = run(service.save(draft["id"], submit, store.user, submit=True))
+    assert result["status_code"] == "pending"
+    assert result["lines"][0]["customer_material"] == line["customer_material"]
+    if status in {"queued", "running", "completed"}:
+        with Session(store.engine) as session:
+            assert session.execute(select(MesQuotationRecognition)).scalar_one().is_drawing_review
+
+
+def test_drawing_review_disabled_or_failed_does_not_block_business_save(store, monkeypatch):
+    body = store.body.model_copy(update={"review_drawings": True})
+    monkeypatch.setattr(module, "cnc_settings", lambda: NS(quotation_auto_recognition="off"))
+    assert "已关闭" in run(service.save(None, body, store.user))["review_message"]
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("worker failure")
+    monkeypatch.setattr(module, "cnc_settings", lambda: NS(quotation_auto_recognition="local"))
+    monkeypatch.setattr(service, "recognition_rows", unavailable)
+    result = run(service.save(None, body, store.user))
+    assert "已保存" in result["review_message"] and run(service.detail(result["id"], store.user))["status_code"] == "draft"
+
+
+def test_paddle_supplement_is_explicit_and_retains_previous(store, monkeypatch):
+    from app.modules.mes.quotation_recognition import supplement_result
+    from pydantic import SecretStr
+    quote = submit(store)
+    user = cnc_reader(store)
+    for key in (module.MANAGE, module.ANALYZE):
+        user.permissions.append(key)
+        user.permission_scopes[key] = "organization"
+    with Session(store.engine) as session:
+        task = session.execute(select(MesQuotationRecognition)).scalar_one()
+        task.status_code, task.quick_data = "completed", {"material":"AL6061"}
+        task_id = task.id
+        session.commit()
+    body = QuotationRecognitionBody(version_no=quote["version_no"], line_ids=[quote["lines"][0]["id"]],
+                                    paddle_recognition_id=task_id)
+    call = lambda: run(service.recognition_progress(quote["id"], user, body))
+    with pytest.raises(AppException, match="云端"):
+        call()
+    monkeypatch.setattr(module, "cnc_settings", lambda: NS(paddleocr_access_token=SecretStr("mock"), ai_api_key=SecretStr("mock")))
+    body = body.model_copy(update={"cloud_allowed":True})
+    new = call()["lines"][0]["recognition"]
+    assert new["status_code"] == "queued" and not new["quick_data"]
+    with pytest.raises(AppException, match="任务"):
+        call()
+    with Session(store.engine) as session:
+        base = session.get(MesQuotationRecognition, UUID(new["id"])).quick_data["_paddle_base"]
+        data, stage = supplement_result(base, {"material":"AL5083", "weight_kg":2})
+        assert data["material"] == "AL6061" and data["weight_kg"] == 2 and data["warnings"]
+
+
 def test_recognition_submit_retry_and_manual_independence(store, monkeypatch):
     draft = create(store)
     attach(store, draft)
@@ -1138,7 +1318,7 @@ def test_notification_error_rolls_back_submission(store, monkeypatch):
         assert saved.status_code == quote["status_code"]
 
 
-@pytest.mark.parametrize("scenario", ["local", "local_pdf", "cloud", "qwen", "disabled", "missing_permission", "timeout", "revoked"])
+@pytest.mark.parametrize("scenario", ["local", "local_pdf", "cloud", "qwen", "supplement", "disabled", "missing_permission", "timeout", "revoked"])
 def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
     from unittest.mock import AsyncMock
     from pydantic import SecretStr
@@ -1159,6 +1339,21 @@ def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
     if scenario == "disabled":
         config.quotation_auto_recognition = "off"
     job_id = UUID(run(service.recognition_progress(quote["id"], store.user))["lines"][0]["recognition"]["id"])
+    if scenario == "supplement":
+        config.quick_provider, config.quick_paddle_fallback = "qwen", False
+        config.qwen_model, config.qwen_base_url = "qwen4-max", "https://qwen.invalid/v1"
+        config.qwen_api_key = SecretStr("offline")
+        with Session(store.engine) as session:
+            original = session.get(MesQuotationRecognition, job_id)
+            original.status_code, original.quick_data = "completed", {"material":"AL6061"}
+            session.commit()
+        actor = cnc_reader(store)
+        for key in (module.MANAGE, module.ANALYZE):
+            actor.permissions.append(key)
+            actor.permission_scopes[key] = "organization"
+        request = QuotationRecognitionBody(version_no=quote["version_no"], line_ids=[quote["lines"][0]["id"]],
+                                           cloud_allowed=True, paddle_recognition_id=job_id)
+        job_id = UUID(run(service.recognition_progress(quote["id"], actor, request))["lines"][0]["recognition"]["id"])
     async def claim(session):
         job = await session.get(MesQuotationRecognition, job_id)
         return job if job.status_code == "queued" else None
@@ -1166,7 +1361,8 @@ def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(jobs, "get_session_context", store.sessions)
     monkeypatch.setattr(jobs.worker, "get_session_context", store.sessions)
     monkeypatch.setattr(jobs, "is_plugin_enabled_for_schema", AsyncMock(return_value=True))
-    actor = NS(**vars(store.user))
+    if scenario != "supplement":
+        actor = NS(**vars(store.user))
     if scenario == "missing_permission":
         actor.permissions = ["mes:quotation:list"]
     monkeypatch.setattr(jobs.worker, "load_actor", AsyncMock(return_value=actor))
@@ -1189,10 +1385,12 @@ def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
         monkeypatch.setattr(jobs.worker, "parse_inputs", AsyncMock(return_value=parsed,
             side_effect=TimeoutError() if scenario == "timeout" else None))
     def ocr(*args, **kwargs):
-        assert scenario == "cloud"
+        assert scenario in {"cloud", "supplement"}
         return {"warnings":[]}
     def ai(payload, *args, **kwargs):
-        assert scenario in {"cloud", "qwen"} and kwargs["quick"] and "geometry" not in payload
+        assert scenario in {"cloud", "qwen", "supplement"} and kwargs["quick"] and "geometry" not in payload
+        if scenario == "supplement":
+            assert payload["ocr"]["status"] == "completed"
         assert kwargs["qwen"] == (scenario == "qwen")
         return {"status":"completed", "warnings":[], "facts":[{"key":"material","value":"铜"}]}
     monkeypatch.setattr(jobs.worker, "cloud_ocr", ocr)
@@ -1207,7 +1405,11 @@ def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
     else:
         assert task["status_code"] == "completed"
         assert task["quick_data"]["area_mm2"] == 5000
-        if scenario in {"cloud", "qwen"}:
+        if scenario == "supplement":
+            assert task["quick_data"]["material"] == "AL6061"
+            assert "_paddle_base" not in task["quick_data"]
+            assert any("差异" in warning for warning in task["quick_data"]["warnings"])
+        elif scenario in {"cloud", "qwen"}:
             assert task["quick_data"]["material"] == "铜"
         else:
             assert task["quick_data"]["material"] == "AL6061"

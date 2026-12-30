@@ -1,4 +1,4 @@
-import type { MesOrderDefinition } from "@plugins/mes/web/src/api/mes";
+import type { MesOrderDefinition, MesCuttingLine } from "@plugins/mes/web/src/api/mes";
 
 export type OperationDefinition = MesOrderDefinition["operations"][number];
 let nextKey = 0;
@@ -18,6 +18,10 @@ export function operation(index: number) {
     operation_description: "",
     assigned_user_name: "",
     purchase_kind_key: null as "semi" | "blank" | null,
+    purchase_lines: [] as MesCuttingLine[],
+    purchase_source_key: null as string | null,
+    purchase_usage: null as number | null,
+    purchase_unit_code: null as string | null,
     purchase_material: null as string | null,
     purchase_specification: null as string | null,
     is_quality_required: false,
@@ -55,6 +59,17 @@ export function operationPayload(
     if (!no || !name) throw Error(`请补全第 ${index + 1} 道工序的编号和名称`);
     if (numbers.has(no)) throw Error("工序编号不能重复");
     numbers.add(no);
+    if (row.purchase_kind_key && row.purchase_lines?.length) {
+      for (const [i, line] of row.purchase_lines.entries()) {
+        if (!line.material?.trim() || !line.usage || !line.unit_code)
+          throw Error(`请补全第 ${i + 1} 行下料材料、单件用量和单位`);
+      }
+    } else if (row.purchase_kind_key && row.purchase_source_key) {
+      if (!row.purchase_unit_code || !row.purchase_usage)
+        throw Error(`请补全第 ${index + 1} 道工序的单件用量和下料单位`);
+      if (row.purchase_source_key !== "main" && !row.purchase_material?.trim())
+        throw Error(`请补全第 ${index + 1} 道工序的下料材料`);
+    }
     if (
       row.planned_quantity != null &&
       (!Number.isFinite(row.planned_quantity) || row.planned_quantity <= 0)
@@ -81,10 +96,17 @@ export function operationPayload(
         ? row.assigned_user_name || undefined
         : undefined,
       purchase_kind_key: row.purchase_kind_key || null,
+      purchase_lines: row.purchase_kind_key ? row.purchase_lines?.map(line => ({
+        ...line, material: line.material?.trim() || null,
+        specification: line.specification?.trim() || null,
+      })) : [],
       purchase_material: row.purchase_kind_key ? row.purchase_material?.trim() || null : null,
-      purchase_specification: row.purchase_specification?.trim() || null,
+      purchase_source_key: row.purchase_kind_key ? row.purchase_source_key || null : null,
+      purchase_usage: row.purchase_kind_key ? row.purchase_usage ?? null : null,
+      purchase_unit_code: row.purchase_kind_key ? row.purchase_unit_code || null : null,
+      purchase_specification: row.purchase_kind_key ? row.purchase_specification?.trim() || null : null,
       is_quality_required: row.purchase_kind_key
-        ? row.purchase_kind_key === "semi"
+        ? row.purchase_lines?.length ? row.purchase_lines.some(m => m.is_quality_required) : row.purchase_kind_key === "semi"
         : (row.is_quality_required ?? false),
       operation_description: row.operation_description?.trim() || undefined,
     };

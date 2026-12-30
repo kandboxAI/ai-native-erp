@@ -413,7 +413,7 @@ class SalesOrderService:
         products = []
         number = f"PO-{utc_now():%Y%m%d}-{uuid7().hex[-12:]}"
         items, to_create, routes = {}, [], {}
-        requirements = {}
+        requirements, references, snapshots = {}, {}, []
         process_catalogue = None
         units = await dictionary_service.options(["md_unit"])
         unit_names = {item["item_code"]: item["item_name"] for item in units.get("md_unit", [])}
@@ -425,11 +425,11 @@ class SalesOrderService:
                 raise AppException(f"{source.drawing_no_snapshot}：超过订单尚未安排的数量", 409)
             adopted, manual = await repo.production_basis(session, order, source, user)
             if manual:
-                size = (f"Φ{manual['diameter_mm']} × {manual['length_mm']}" if manual["shape"] == "round"
-                        else f"{manual['length_mm']} × {manual['width_mm']} × {manual['height_mm']}")
+                references[source.id] = manual
+                size = manual["specification"] or "待确认"
                 weight_note = f"单件净重 {manual['weight_kg']} kg" if manual["weight_kg"] is not None else "单件净重待确认"
-                requirements[source.id] = (f"人工核价参考：毛坯 {size} mm，{weight_note}，"
-                                           f"预计加工 {manual['minutes']} 分钟/件。请复核并配置生产工序。")
+                minutes = f"，预计加工 {manual['minutes']} 分钟/件" if manual["minutes"] is not None else ""
+                requirements[source.id] = f"人工核价参考：毛坯 {size}，{weight_note}{minutes}。请复核并配置生产工序。"
             routes[source.id] = production_operations(adopted, source.drawing_no_snapshot, value.quantity)
             if routes[source.id]:
                 if process_catalogue is None:
@@ -457,6 +457,11 @@ class SalesOrderService:
         for index, value in enumerate(body.lines, 1):
             source = lines[value.order_line_id]
             item = items[source.id]
+            ref = references.get(source.id, {})
+            snapshots.append([dict(source_key="main", name="主材料", drawing_no=source.drawing_no_snapshot,
+                material=source.material_snapshot.strip(), specification=ref.get("specification"), usage="1",
+                unit_code=item.unit_code, unit_name=unit_names.get(item.unit_code, item.unit_code)),
+                *(dict(row, unit_code=matching_unit(row["unit_name"], unit_names)) for row in ref.get("materials", []))])
             drawings = []
             for binding in await quotes.files(session, source.quotation_line_id):
                 original, content = await files.read_content(session, binding.attachment_id, user=user)
@@ -477,7 +482,7 @@ class SalesOrderService:
         created = await production.create_production_in_session(session, ProductionOrderCreate(
             org_id=order.org_id, production_order_no=number, project_name=order.customer_po_no or order.order_no,
             customer_id=order.customer_id, products=products, note=f"来源客户订单 {order.order_no}"), user,
-            source_order_id=order.id, source_line_ids=[value.order_line_id for value in body.lines])
+            material_snapshots=snapshots, source_order_id=order.id, source_line_ids=[value.order_line_id for value in body.lines])
         batch = Batch(org_id=order.org_id, order_id=order.id, production_order_id=UUID(created["id"]),
             production_order_no_snapshot=number, idempotency_key=body.idempotency_key, request_hash=request_hash(body),
             created_by=user.user_id, updated_by=user.user_id)

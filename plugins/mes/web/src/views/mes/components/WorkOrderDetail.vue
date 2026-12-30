@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CuttingReferences from "./CuttingReferences.vue";
 import { computed, ref, watch } from "vue";
 import { hasPerms } from "@/utils/auth";
 import { message } from "@/utils/message";
@@ -229,6 +230,7 @@ watch(
             formatMesDate(detail.updated_at)
           }}</el-descriptions-item></el-descriptions
         >
+        <CuttingReferences :materials="detail.cutting_materials || []" :quantity="Number(detail.planned_quantity)" />
         <p class="muted">
           工单关闭时按末道工序结算成品产量；进行中的产出请查看下方各工序报工。
         </p>

@@ -13,6 +13,7 @@ export type ImportItem = Pick<
   | "drawing_no"
   | "description"
   | "customer_material"
+  | "customer_dimensions"
   | "surface_treatment"
   | "note"
 > & { quantity: number | string; row_no: number; quantity_tiers?: (string | number)[]; requested_item_codes?: string[]; requested_item_names?: string[]; heat_treatment?: string };
@@ -41,6 +42,7 @@ export const isBlank = (line: QuoteLine) =>
   !line.drawing_no &&
   !line.description &&
   !line.customer_material &&
+  !line.customer_dimensions &&
   !line.heat_treatment &&
   !line.surface_treatment &&
   !line.note &&
@@ -95,6 +97,7 @@ export function mergeExcel(lines: QuoteLine[], items: ImportItem[]) {
       description: item.description,
       customer_material: item.customer_material,
       heat_treatment: item.heat_treatment ?? line.heat_treatment ?? "",
+      customer_dimensions: item.customer_dimensions ?? line.customer_dimensions ?? "",
       surface_treatment: item.surface_treatment,
       note: item.note || "",
     });
@@ -180,10 +183,12 @@ function combineRows(rows: MergeRow[], options: AdditionalItemOption[]) {
     const isQuantity = mode === "primary" || mode === "tier";
     if (isQuantity) {
       for (const field of ["drawing_revision", "unit_name", "description", "customer_material",
-        "surface_treatment", "heat_treatment", "note"] as const) {
-        if (merged[field]?.trim() && line[field]?.trim() && merged[field].trim() !== line[field].trim())
-          throw Error(line.drawing_no + " 与主货品的版本、单位、描述、材料、处理要求或备注不一致");
-        if (!merged[field]?.trim()) merged[field] = line[field];
+        "surface_treatment", "heat_treatment", "customer_dimensions", "note"] as const) {
+        const actual = line[field]?.trim();
+        const original = merged[field]?.trim();
+        if (original && actual && original !== actual)
+          throw Error(line.drawing_no + " 与主货品的版本、单位、描述、材料、成品尺寸、处理要求或备注不一致");
+        if (!original && actual) merged[field] = line[field] ?? "";
       }
       quantities.push(line.quantity, ...(line.quantity_tiers || []).map(t => t.quantity));
     } else if (line.quantity_tiers?.length) {
@@ -239,6 +244,7 @@ export function planExcel(items: ImportItem[], options: AdditionalItemOption[]):
     const line: QuoteLine = {
       ...newLine(), drawing_no: source.drawing_no, quantity: Number(source.quantity),
       description: source.description, customer_material: source.customer_material,
+      customer_dimensions: source.customer_dimensions ?? "",
       surface_treatment: source.surface_treatment, heat_treatment: source.heat_treatment ?? "",
       note: source.note,
       quantity_tiers: (source.quantity_tiers || []).map(q => ({ quantity: Number(q), unit_price: null })),
@@ -270,6 +276,7 @@ export function previewExcel(lines: QuoteLine[], rows: ExcelRow[], options: Addi
       items.push({
         ...main.source, quantity: merged.quantity, quantity_tiers: quantities.slice(1),
         description: merged.description, customer_material: merged.customer_material,
+        customer_dimensions: main.source.customer_dimensions == null ? undefined : merged.customer_dimensions,
         note: merged.note, heat_treatment: main.source.heat_treatment == null ? undefined : merged.heat_treatment,
         surface_treatment: merged.surface_treatment,
         requested_item_codes: merged.additional_items.map(f => f.item_code),

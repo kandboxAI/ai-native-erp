@@ -30,7 +30,7 @@ from .material_ai import select_material
 from .material_matching import material_basis
 from .observability import event, job_trace, bind_job, error_metadata
 from .ocr import cloud_ocr
-from .native_cad import ConversionError, extension, hoops_enabled, hoops_reader, input_kind, is_native, normalize_step, prepare_inputs
+from .native_cad import ConversionError, extension, hoops_enabled, hoops_reader, input_kind, is_native, normalize_step, parasolid_reader, prepare_inputs
 from .pricing import IncompleteQuote
 from .quick import quick_summary
 from ..quotation_models import MesQuotationRecognition
@@ -195,7 +195,7 @@ async def parse_inputs(job_id, manifest, output, config):
         elif any(row.get("input_kind") == "drawing" for row in records):
             raise ConversionError("二维图纸渲染失败，请检查图纸或导出 PDF") from error
         elif step or required:
-            raise ConversionError("STEP 解析未完成，请检查转换结果是否为有效单实体") from error
+            raise ConversionError("STEP 解析未完成，请检查转换结果是否为有效闭合实体") from error
         else:
             raise
     if fallback:
@@ -204,11 +204,19 @@ async def parse_inputs(job_id, manifest, output, config):
         raise ConversionError("PDF 未能完整解析，请检查图纸或按图号拆分后重试")
     if has_model and (not result.get("geometry") or (required and result["geometry"].get("file_id") != required)):
         if not pdf:
-            raise ConversionError("未取得有效单实体，请检查网格封闭性或 STEP 模型")
+            raise ConversionError("未取得有效闭合实体，请检查网格封闭性或 STEP 模型")
         result["geometry"] = None
         result["geometry_fallback"] = "三维模型未解析成功，当前仅依据 PDF 及填写的参数生成参考报价，未使用模型体积或表面积。"
         result["warnings"].append(result["geometry_fallback"])
     return result
+
+
+def fallback_error(error):
+    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
+        return "timeout"
+    if isinstance(error, httpx.HTTPError):
+        return "api_error"
+    return None
 
 
 async def extract_documents(key, result, output, records, *, use_ocr, use_ai, quick, providers=None):
@@ -254,18 +262,27 @@ async def extract_documents(key, result, output, records, *, use_ocr, use_ai, qu
                     {"documents": result["documents"], "ocr": result.get("ocr", {})},
                     output, quick=True, qwen=provider == "qwen", progress=report_progress, progress_file=cloud_progress,
                 )
-            except (ValueError, KeyError, OSError, httpx.HTTPError) as error:
+            except (ValueError, KeyError, OSError, httpx.HTTPError, TimeoutError) as error:
                 event("ai.failed", level="ERROR", provider=provider, **error_metadata(error))
-                candidate = {"status": "failed", "facts": [], "warnings": []}
-            # 仅用二维结果判定成功，不能让三维几何或无效证据掩盖空识别。
-            usable = bool(quick_summary({"ai": candidate, "documents": result["documents"]}))
+                reason = fallback_error(error)
+                candidate = {"status": "failed", "facts": [], "warnings": [],
+                             "fallback_reasons": [reason] if reason else []}
+            rejected = {}
+            summary = quick_summary({"ai": candidate, "documents": result["documents"]}, diagnostics=rejected)
+            usable = bool(summary)
+            reasons = sorted(set(candidate.get("fallback_reasons", [])))
+            switch = provider == "qwen" and "paddle" in providers and bool(reasons) and candidate["status"] != "completed"
             event("quick.finished", provider=provider, usable=usable, status=candidate.get("status"),
+                  fields=sorted(set(summary) - {"warnings"}), rejected=rejected,
+                  facts=len(candidate["facts"]), warning_count=len(candidate["warnings"]),
+                  fallback=switch, failure_reasons=reasons,
                   elapsed_ms=round((time.monotonic() - started) * 1000))
-            if usable and candidate.get("status") == "completed":
+            if not best["facts"] or (usable and candidate["status"] == "completed"):
                 best = candidate
+            if not switch:
                 break
-            if usable and not best["facts"]:
-                best = candidate
+            event("quick.fallback", level="WARNING", provider=provider, target="paddle",
+                  reasons=reasons, failed_pages=candidate.get("failed_pages", []))
         result["ai"] = best
         result["warnings"].extend(best["warnings"])
     result["quick_data"] = quick_summary(result)
@@ -282,13 +299,14 @@ async def assess_drawing(job_id, result, output, records, providers, **kwargs):
         try:
             data = await run_cancellable(job_id, extract_requirements, payload, output,
                                          qwen=provider == "qwen", **kwargs)
-        except (ValueError, KeyError, OSError, httpx.HTTPError) as error:
-            if provider != "qwen" or "paddle" not in providers:
+        except (ValueError, KeyError, OSError, httpx.HTTPError, TimeoutError) as error:
+            reason = fallback_error(error)
+            if provider != "qwen" or "paddle" not in providers or not reason:
                 raise
-            event("drawing.fallback", level="WARNING", **error_metadata(error))
+            event("drawing.fallback", level="WARNING", reasons=[reason], **error_metadata(error))
             continue
-        if provider == "qwen" and "paddle" in providers and data.get("planning_status") == "skipped":
-            event("drawing.fallback", level="WARNING", failed_pages=data.get("failed_pages", []))
+        if provider == "qwen" and "paddle" in providers and data.get("fallback_reasons"):
+            event("drawing.fallback", level="WARNING", reasons=data["fallback_reasons"], failed_pages=data.get("failed_pages", []))
             continue
         return data
     raise ValueError("没有可用的图纸识别服务")
@@ -309,7 +327,7 @@ async def run_pending():
         config = settings()
         job.status_code, job.stage = "running", "核对权限与原件"
         job.lease_expires_at = utc_now() + timedelta(
-            seconds=(4 if hoops_reader(config) else 3) * config.analysis_timeout_seconds
+            seconds=((4 if hoops_reader(config) else 3) + int(bool(parasolid_reader(config)))) * config.analysis_timeout_seconds
             + config.paddleocr_poll_timeout
             + 2 * config.ai_total_timeout
             + getattr(config, "plan_primary_timeout", 300)
@@ -395,8 +413,9 @@ async def run_pending():
                         part.version_no += 1
                         part.updated_by = user.user_id
                         current.updated_at = utc_now()
-                        if result["quick_data"]:
-                            current.status_code, current.stage = "completed", "快速识别完成，请在人工核价工作台复核"
+                        if result["quick_data"] or result.get("ai", {}).get("status") == "completed":
+                            current.status_code = "completed"
+                            current.stage = "快速识别完成，请在人工核价工作台复核" if result["quick_data"] else "已识别，无可用核价参数，请人工核对"
                             current.error = None
                         else:
                             current.status_code, current.stage = "failed", "未识别到可带入的核价参数"

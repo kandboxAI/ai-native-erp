@@ -373,6 +373,7 @@ async function uploadDrawings() {
           </template>
         </el-table-column>
         <el-table-column prop="source.customer_material" label="客户材料" min-width="158" show-overflow-tooltip />
+        <el-table-column prop="source.customer_dimensions" label="成品尺寸 (mm)" min-width="128" show-overflow-tooltip />
         <el-table-column prop="source.surface_treatment" label="表面处理" min-width="143" show-overflow-tooltip />
         <el-table-column prop="source.heat_treatment" label="热处理" min-width="100" show-overflow-tooltip />
       </el-table>
@@ -538,7 +539,7 @@ async function uploadDrawings() {
   gap: 8px;
 }
 
-.quotation-imports > .el-button {
+.quotation-imports > :deep(.el-button) {
   margin-left: 0;
 }
 

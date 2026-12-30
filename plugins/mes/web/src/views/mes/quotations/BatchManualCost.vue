@@ -44,7 +44,8 @@ const props = defineProps<{
   savedRate?: number | string | null;
   persist: (lines: QuoteLine[], rate?: number) => Promise<QuoteLine[]>;
 }>();
-const emit = defineEmits<{ retry: [lines: QuoteLine[]] }>();
+import { canSupplement } from "./api";
+const emit = defineEmits<{ retry: [lines: QuoteLine[]]; supplement: [line: QuoteLine] }>();
 function updateTooling(value?: number) {
   setTooling(current.value, value);
 }
@@ -684,6 +685,8 @@ async function save(mode: "next" | "all" | "direct") {
         <span>未保存 {{ dirty.filter(Boolean).length }} 项</span>
         <div v-if="recognitionSummary.total" class="recognition-progress">
           <strong>AI 识别 {{ recognitionSummary.completed }}/{{ recognitionSummary.total }}</strong>
+          <el-button v-if="canRetry && current && canSupplement(current.line)" link type="primary"
+            :disabled="saving || recognizing" @click="emit('supplement', current.line)">当前货品 PaddleOCR 补识别</el-button>
           <span v-if="recognitionSummary.queued">排队 {{ recognitionSummary.queued }}</span>
           <span v-if="recognitionSummary.running">识别中 {{ recognitionSummary.running }}</span>
           <span v-if="recognitionSummary.cancelled">已停止 {{ recognitionSummary.cancelled }}</span>

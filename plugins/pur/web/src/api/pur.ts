@@ -36,6 +36,10 @@ export interface Demand {
   product: string;
   drawing: string;
   material: string | null;
+  material_source?: string | null;
+  cutting_operation_id?: string;
+  material_count?: number;
+  completed_count?: number;
   specification: string | null;
   quantity: number;
   unit: string;

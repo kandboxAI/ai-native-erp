@@ -12,7 +12,8 @@ from .xlsx_import import open_import_workbook
 SIX_HEADERS = ("图号", "描述", "数量", "客户材料", "表面处理", "客户备注")
 LEGACY_HEADERS = (*SIX_HEADERS[:-1], "重量（kg）", SIX_HEADERS[-1])
 BASE_HEADERS = (*SIX_HEADERS, "热处理")
-HEADERS = (*BASE_HEADERS, "数量2", "数量3", "数量4", "数量5", "附加项目")
+TIER_HEADERS = (*BASE_HEADERS, "数量2", "数量3", "数量4", "数量5", "附加项目")
+HEADERS = (*TIER_HEADERS, "成品尺寸（mm）")
 MAX_ROWS = 500
 SHEET = "货品清单"
 
@@ -23,7 +24,7 @@ def import_template():
     sheet.title = SHEET
     sheet.append(HEADERS)
     sheet.freeze_panes = "A2"
-    sheet.auto_filter.ref = "A1:L501"
+    sheet.auto_filter.ref = "A1:M501"
     sheet.sheet_view.showGridLines = True
     edge = Side(style="thin", color="B8C6D8")
     cell_border = Border(left=edge, right=edge, top=edge, bottom=edge)
@@ -39,7 +40,7 @@ def import_template():
             cell.border = cell_border
             cell.alignment = Alignment(wrap_text=True, vertical="center")
             cell.number_format = "0.###" if cell.column in (3, 8, 9, 10, 11) else "@"
-    for key, width in zip("ABCDEFGHIJKL", (28, 36, 16, 24, 36, 42, 32, 14, 14, 14, 14, 36), strict=True):
+    for key, width in zip("ABCDEFGHIJKLM", (28, 36, 16, 24, 36, 42, 32, 14, 14, 14, 14, 36, 26), strict=True):
         sheet.column_dimensions[key].width = width
     validation = DataValidation(type="decimal", operator="greaterThan", formula1="0", allow_blank=True)
     validation.errorTitle = "请核对数量"
@@ -55,6 +56,7 @@ def import_template():
         ("填写说明", "只导入“货品清单”页，第 1 行列名和顺序不要修改。"),
         ("必填", "图号、描述、数量、客户材料。热处理、表面处理和客户备注可留空。"),
         ("客户备注", "填写客户对本项货品的补充要求，最多 1000 字；与工程内部说明分开保存。"),
+        ("成品尺寸（mm）", "可选。按长×宽×高填写，如 120×80×12，或填写外径如 Φ30。仅供图纸审核，不能填写毛坯尺寸。"),
         ("数量", "数量大于 0，最多 3 位小数，不超过 1000000。"),
         ("图号", "按文本填写以保留前导零；同图号可分行写不同数量，数量档要求须一致。首个货品数量为主档，最多五档、500 行，不填写公式。"),
         ("分行报价", "同图号可另写一行，客户备注填写启用的附加项目名称或识别别名。预览中确认用途，附加项目行不计入数量档。"),
@@ -88,10 +90,10 @@ def inspect_import(content, options=()):
         if SHEET not in book.sheetnames and len(book.worksheets) != 1:
             raise AppException("缺少“货品清单”工作表，请使用固定模板", 422)
         sheet = book[SHEET] if SHEET in book.sheetnames else book.worksheets[0]
-        if sheet.max_column not in (len(HEADERS), 7, 6) or not sheet.max_row or sheet.max_row > MAX_ROWS+1:
+        if sheet.max_column not in (len(HEADERS), len(TIER_HEADERS), 7, 6) or not sheet.max_row or sheet.max_row > MAX_ROWS+1:
             raise AppException("请使用系统下载的货品模板，最多导入 500 项货品", 422)
         header = tuple(str(cell.value or "").strip() for cell in next(sheet.iter_rows(min_row=1, max_row=1)))
-        if header not in (HEADERS, BASE_HEADERS, SIX_HEADERS, LEGACY_HEADERS):
+        if header not in (HEADERS, TIER_HEADERS, BASE_HEADERS, SIX_HEADERS, LEGACY_HEADERS):
             raise AppException(f"列名或顺序不正确，请按：{'、'.join(HEADERS)}填写", 422)
         items, errors = [], []
         total = 0
@@ -109,7 +111,7 @@ def inspect_import(content, options=()):
             heat = values[6] if len(values) >= 7 else None
             def text(value):
                 return "" if value is None else str(value).strip()
-            names = [v.strip() for v in re.split(r"[,，、;；\n]", text(values[11])) if v.strip()] if len(values) == 12 else []
+            names = [v.strip() for v in re.split(r"[,，、;；\n]", text(values[11])) if v.strip()] if len(values) >= 12 else []
             unknown = [name for name in names if not codes.get(name.casefold())]
             if unknown:
                 errors.append(dict(row_no=row_no, message="未启用或未知附加项目（请检查名称和别名是否唯一）：" + "、".join(unknown)))
@@ -122,8 +124,11 @@ def inspect_import(content, options=()):
             try:
                 value = QuotationLineBody(drawing_no=text(number), quantity=quantity, description=text(description),
                     quantity_tiers=tiers, requested_item_codes=list(dict.fromkeys(requested)),
+                    customer_dimensions=text(values[12]) if header == HEADERS else "",
                     customer_material=text(material), surface_treatment=text(treatment), heat_treatment=text(heat), note=text(note))
-                item = value.model_dump(mode="json", exclude={"id", "files"})
+                item = value.model_dump(mode="json", exclude={"id", "files", "confirm_recognition_id"})
+                if header != HEADERS:
+                    item.pop("customer_dimensions")
                 item["requested_item_names"] = [labels_by_code[code] for code in item["requested_item_codes"]]
                 if len(values) < 7:
                     item.pop("heat_treatment")  # 老模板没有此列，合并时保留已有要求。
@@ -132,6 +137,7 @@ def inspect_import(content, options=()):
             except ValidationError as error:
                 labels = {"quantity_tiers": "数量档最多五档，数量须为有效正数", "quantity": "数量须大于 0、最多 3 位小数且不超过 1000000", "note": "客户备注最多 1000 字",
                     "heat_treatment": "热处理最多 256 字", "surface_treatment": "表面处理最多 500 字"}
+                labels["customer_dimensions"] = "成品尺寸最多 128 字"
                 messages = list(dict.fromkeys("同图号数量档重复或无效" if not item["loc"] else labels.get(str(item["loc"][0]), f"{item['loc'][0]} 内容超长或格式不正确") for item in error.errors()))
                 errors.append(dict(row_no=row_no, message="；".join(messages)))
         if not items and not errors:

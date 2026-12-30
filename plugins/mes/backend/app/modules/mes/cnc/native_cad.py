@@ -15,7 +15,7 @@ class ConversionError(RuntimeError):
 
 
 def hoops_enabled(config) -> bool:
-    return getattr(config, "cad_engine", "auto") == "auto"
+    return getattr(config, "cad_engine", "open") == "auto"
 
 
 def hoops_reader(config) -> Path | None:
@@ -31,7 +31,7 @@ def _configured_converter(config) -> tuple[str, Path]:
     has_legacy = exchanger or getattr(config, "opensw_python", "")
     if hoops_enabled(config) and path and not (getattr(config, "hoops_reader_path", "") and has_legacy):
         return "hoops_exchange", Path(path)
-    if exchanger:
+    if exchanger and getattr(config, "cad_engine", "open") != "open":
         return "exchanger", Path(exchanger)
     return "opensw", Path(getattr(config, "opensw_python", ""))
 
@@ -44,8 +44,18 @@ def _executable(path: Path) -> Path | None:
     return path
 
 
-def converter(config) -> Path | None:
+def parasolid_reader(config) -> Path | None:
+    if getattr(config, "cad_engine", "open") != "legacy":
+        return _executable(Path(getattr(config, "parasolid_python", "")))
+    return None
+
+
+def general_converter(config) -> Path | None:
     return hoops_reader(config) or _executable(_configured_converter(config)[1])
+
+
+def converter(config) -> Path | None:
+    return general_converter(config) or parasolid_reader(config)
 
 
 def dwg_converter(config) -> Path | None:
@@ -145,6 +155,20 @@ def prepare_geometry(records: list[dict], config) -> str | None:
     if paired:
         paired["geometry_source"] = "paired_step"
         return paired["id"]
+    if extension(native["name"]) in {"x_t", "x_b"} and (reader := parasolid_reader(config)):
+        source = Path(native["path"])
+        target = source.with_suffix(".kit.step")
+        try:
+            digest = _convert_to_step(source, target, "parasolid_kit", reader, config.analysis_timeout_seconds,
+                                      unit=getattr(config, "parasolid_unit", "m"))
+        except ConversionError as error:
+            if not _executable(_configured_converter(config)[1]) or isinstance(error.__cause__, subprocess.TimeoutExpired):
+                raise
+            native["conversion_warning"] = "parasolid-kit 未能完成校验，已切换备用转换器。"
+        else:
+            native.update(converter="parasolid_kit", geometry_source="converted_step", step_path=str(target),
+                          step_sha256=digest, parasolid_unit=getattr(config, "parasolid_unit", "m"))
+            return native["id"]
     engine, path = _configured_converter(config)
     exe = _executable(path)
     if not exe:
@@ -172,12 +196,16 @@ def normalize_step(item: dict, bounds: list[float], config) -> dict:
                 step_path=str(target), step_sha256=digest, original_bounds=bounds)
 
 
-def _convert_to_step(source: Path, target: Path, engine: str, exe: Path, timeout: int) -> str:
+def _convert_to_step(source: Path, target: Path, engine: str, exe: Path, timeout: int, *, unit="m") -> str:
     # 转换目标必须由本次任务生成。
     if target.exists() or target.is_symlink():
         raise ConversionError("转换目标已存在，请重新创建解析任务")
     if engine == "hoops_exchange":
         command = [str(exe), str(source.resolve()), str(target.resolve())]
+    elif engine == "parasolid_kit":
+        adapter = Path(__file__).resolve().with_name("parasolid_adapter.py")
+        command = [str(exe), "-I", str(adapter), source.name, target.name, unit,
+                   "x-t" if extension(source.name) == "x_t" else "x-b", str(upload_limit(source.name))]
     elif engine == "opensw":
         adapter = Path(__file__).resolve().with_name("opensw_adapter.py")
         command = [str(exe), "-I", str(adapter), source.name, target.name, str(upload_limit(source.name))]
@@ -201,6 +229,8 @@ def _convert_to_step(source: Path, target: Path, engine: str, exe: Path, timeout
     except subprocess.TimeoutExpired as error:
         raise ConversionError("本地 CAD 转换超时，请提供配套 STEP") from error
     except (OSError, subprocess.CalledProcessError) as error:
+        if engine == "parasolid_kit":
+            raise ConversionError("Parasolid 未通过转换校验，请核对版本或提供配套 STEP") from error
         if engine == "opensw":
             raise ConversionError("本地 CAD 转换失败，文件版本或实体结构暂不支持，请提供配套 STEP") from error
         raise ConversionError("本地 CAD 转换失败，请核对文件版本、转换器授权或提供配套 STEP") from error

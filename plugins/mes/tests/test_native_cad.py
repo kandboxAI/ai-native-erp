@@ -19,7 +19,7 @@ def record(tmp_path, ext):
 
 
 def config(path=""):
-    return SimpleNamespace(exchanger_path=path, analysis_timeout_seconds=45)
+    return SimpleNamespace(cad_engine="auto", exchanger_path=path, analysis_timeout_seconds=45)
 
 
 def test_native_plan_without_converter():
@@ -155,3 +155,194 @@ def test_nx_recognized_single_transmit_and_invalid_payloads():
                 data.replace(compressed, bytes(len(compressed)))):
         with pytest.raises((ValueError, zlib.error)):
             nx_transmit(bad)
+
+
+@pytest.mark.parametrize(("ext", "fmt"), [("x_t", "x-t"), ("X_B", "x-b")])
+def test_open_parasolid_isolated_and_paired_priority(tmp_path, monkeypatch, ext, fmt):
+    item = record(tmp_path, ext)
+    cfg = SimpleNamespace(hoops_reader_path=sys.executable, exchanger_path=sys.executable,
+                          hoops_exchange_path=sys.executable, analysis_timeout_seconds=60)
+    assert native_cad.hoops_reader(cfg) is None and native_cad.converter(cfg) is None
+    cfg.parasolid_python = sys.executable
+    cfg.parasolid_unit = "mm"
+    assert native_cad.prepare_geometry([item, dict(id="pair", kind="step")], cfg) == "pair"
+
+    def convert(args, **options):
+        assert args[1] == "-I" and args[2].endswith("parasolid_adapter.py")
+        assert args[5:7] == ["mm", fmt]
+        (Path(options["cwd"]) / args[4]).write_bytes(b"ISO-10303-21;")
+
+    monkeypatch.setattr(subprocess, "run", convert)
+    assert native_cad.prepare_geometry([item], cfg) == "native"
+    assert item["converter"] == "parasolid_kit" and item["parasolid_unit"] == "mm"
+    assert Path(item["path"]).read_bytes() == b"fixture"
+
+
+def test_open_kit_failure_discards_partial_step(tmp_path, monkeypatch):
+    item = record(tmp_path, "x_t")
+    cfg = SimpleNamespace(parasolid_python=sys.executable, opensw_python=sys.executable, analysis_timeout_seconds=60)
+
+    def convert(args, **options):
+        if args[2].endswith("parasolid_adapter.py"):
+            (tmp_path / args[4]).write_bytes(b"partial")
+            raise subprocess.CalledProcessError(2, args)
+        assert args[2].endswith("opensw_adapter.py")
+        (tmp_path / args[4]).write_bytes(b"ISO-10303-21;")
+
+    monkeypatch.setattr(subprocess, "run", convert)
+    native_cad.prepare_geometry([item], cfg)
+    assert item["converter"] == "opensw" and item["conversion_warning"]
+    assert Path(item["step_path"]).read_bytes() == b"ISO-10303-21;"
+
+
+@pytest.mark.parametrize("offset", [15, 10, 5])
+def test_multi_body_metrics_only_for_separate_solids(tmp_path, offset):
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    src = tmp_path / "pair.step"
+    writer = STEPControl_Writer()
+    for x in (0, offset):
+        writer.Transfer(BRepPrimAPI_MakeBox(gp_Pnt(x, 0, 0), 10, 20, 30).Shape(), STEPControl_AsIs)
+    writer.Write(str(src))
+    before = src.read_bytes()
+    g = analysis.parse_solid(src, tmp_path, "pair")
+    assert src.read_bytes() == before and g["solid_count"] == 2
+    if offset == 15:
+        assert g["bounds"] == pytest.approx([25, 20, 30])
+        assert g["volume_mm3"] == pytest.approx(12000)
+        assert g["area_mm2"] == pytest.approx(4400)
+        assert len(g["bodies"]) == 2
+    else:
+        assert g["preview_only"] and not g["features"]
+        assert not {"volume_mm3", "area_mm2", "bounds", "bodies"}.intersection(g)
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_iges_sew_requires_complete_shell(tmp_path, closed):
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.IGESControl import IGESControl_Writer
+    from OCP.TopAbs import TopAbs_FACE
+
+    path = tmp_path / "surfaces.igs"
+    writer = IGESControl_Writer("MM", 0)
+    faces = list(analysis.subshapes(BRepPrimAPI_MakeBox(10, 20, 30).Shape(), TopAbs_FACE))
+    for face in (faces if closed else faces[:-1]):
+        writer.AddShape(face)
+    writer.Write(str(path))
+    if closed:
+        g = analysis.parse_solid(path, tmp_path, "box")
+        assert g["volume_mm3"] == pytest.approx(6000) and "缝合" in g["topology_warning"]
+    else:
+        with pytest.raises(ValueError, match="闭合"):
+            analysis.parse_solid(path, tmp_path, "open")
+
+
+def test_reindex_preserves_all_original_edges(monkeypatch):
+    pytest.importorskip("OCP")
+    from OCP import BRepCheck
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_EDGE
+    from app.modules.mes.cnc import step_topology as topology
+
+    def polygon(coords):
+        tool = BRepBuilderAPI_MakePolygon()
+        for x, y in coords:
+            tool.Add(gp_Pnt(x, y, 0))
+        tool.Close()
+        return tool.Wire()
+
+    maker = BRepBuilderAPI_MakeFace(polygon([(0, 0), (10, 0), (10, 10), (0, 10)]))
+    maker.Add(polygon([(5, 0.1), (4.999998, 0.1), (2, 3), (5, 6), (8, 3)]))
+    face = maker.Face()
+    assert topology._reindex_planar_loop(face) is None
+    # 仅模拟短首边导致的初次嵌套误判。移动起点后的面由真实 OCCT 检查。
+    monkeypatch.setattr(BRepCheck, "BRepCheck_Face", lambda f: SimpleNamespace(
+        ClassifyWires=lambda: BRepCheck.BRepCheck_InvalidImbricationOfWires,
+    ))
+    fixed = topology._reindex_planar_loop(face)
+    assert fixed is not None
+    before = list(topology.subshapes(face, TopAbs_EDGE))
+    after = list(topology.subshapes(fixed, TopAbs_EDGE))
+    assert len(before) == len(after) == 9
+    assert all(any(e.IsEqual(candidate) for candidate in after) for e in before)
+    assert topology.precise_properties(fixed) == pytest.approx(topology.precise_properties(face))
+
+
+def test_parallel_integration_matches_serial_and_falls_back(monkeypatch):
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeTorus
+    from app.modules.mes.cnc import step_topology as topology
+
+    shape = BRepPrimAPI_MakeTorus(10, 2).Shape()
+    expected = topology.precise_properties(shape)
+    assert topology.reread_properties(shape) == pytest.approx(expected, rel=1e-12)
+
+    def unavailable(*args, **kwargs):
+        raise OSError("not available")
+
+    monkeypatch.setattr(subprocess, "Popen", unavailable)
+    assert topology.reread_properties(shape) == expected
+
+
+def test_trimmed_extents_do_not_shrink_curved_extrema_to_mesh():
+    pytest.importorskip("OCP")
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+    from app.modules.mes.cnc import step_topology as topology
+
+    shape = BRepPrimAPI_MakeSphere(10).Shape()
+    bounds = topology.shape_bounds(shape)
+    # 稀疏预览未覆盖球体极值，仍须保留解析尺寸。
+    assert topology.trimmed_extents(shape, bounds, [-7, -7, -7, 7, 7, 7]) == pytest.approx(bounds)
+
+
+def test_parasolid_return_edge_only_normalizes_isolated_leaf(monkeypatch):
+    from dataclasses import make_dataclass
+    from app.modules.mes.cnc.parasolid_adapter import _normalize_cylinder_loops
+
+    def row(**fields):
+        return make_dataclass("Record", list(fields))(**fields)
+
+    class Cylinder:
+        pass
+
+    class Line:
+        pass
+
+    monkeypatch.setitem(sys.modules, "parasolid_kit.brep.geometry", SimpleNamespace(
+        CylinderSurface=Cylinder, LineCurve=Line,
+    ))
+    monkeypatch.setitem(sys.modules, "parasolid_kit.brep.topology", SimpleNamespace(
+        Sense=SimpleNamespace(POSITIVE=1, NEGATIVE=-1),
+    ))
+    # 直线 0 在环 0 内折返，直线 1～3 由两环共用。
+    ends = [(0, 1), (1, 2), (2, 3), (3, 1)]
+    links = [(0, 4), (1, 7), (2, 6), (3, 5)]
+    loops = (row(face=0, half_edges=(0, 1, 2, 3, 4)), row(face=1, half_edges=(5, 6, 7)))
+    edges = tuple(row(id=i, half_edges=links[i], start_vertex=a, end_vertex=b, curve=0)
+                  for i, (a, b) in enumerate(ends))
+    halves = []
+    for loop in loops:
+        ids = loop.half_edges
+        for j, i in enumerate(ids):
+            edge = next(n for n, pair in enumerate(links) if i in pair)
+            side = links[edge].index(i)
+            halves.append(row(id=i, edge=edge, vertex=ends[edge][1-side], sense=1-2*side, curve=None,
+                              other=links[edge][1-side], forward=ids[(j+1) % len(ids)], backward=ids[j-1]))
+    model = row(complete=True, topology=row(valid=True, closed_edge_ring_count=4),
+                bodies=(row(edges=(0, 1, 2, 3), vertices=(0, 1, 2, 3)),), shells=(),
+                vertices=tuple(row(id=i) for i in range(4)), surfaces=[row(definition=Cylinder())],
+                curves=[row(definition=Line())], faces=[row(surface=0), row(surface=0)],
+                loops=loops, half_edges=halves, edges=edges)
+    result = _normalize_cylinder_loops(model)
+    assert len(result.edges) == len(result.vertices) == 3
+    assert result.loops[0].half_edges == (0, 1, 2)
+    assert result.half_edges[0].backward == 2 and result.half_edges[2].forward == 0
+    assert all(result.half_edges[h.other].other == h.id for h in result.half_edges)
+    assert model.edges == edges and len(model.edges) == 4
+    halves[4].sense = halves[0].sense
+    assert _normalize_cylinder_loops(model) is model

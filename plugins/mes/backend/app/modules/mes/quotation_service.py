@@ -21,6 +21,7 @@ from app.modules.file.service import service as files, register_file_scene, regi
 from .dictionary_specs import QUOTATION_ADDITIONAL_ITEM_DICT
 from .quotation_models import MesQuotationAdditionalItem, MesQuotation, MesQuotationLine, MesQuotationCnc, MesQuotationEvent, MesQuotationRecognition
 from .quotation_repository import repository as repo
+from .quotation_drawing_review import confirm_review, drawing_hash, review_info
 from .quotation_alerts import alert_snapshot, publish_quote_alert
 from .quotation_schemas import ProcessCost, Weight
 from .manual_fields import active_snapshot, default_fields, saved_fields
@@ -32,7 +33,7 @@ from .sales_order_repository import repository as orders
 from .cnc.repository import repository as cnc_repo, LIST, MANAGE, ANALYZE
 from .cnc.models import CncPart, CncDrawingFile, CncAnalysisJob
 from .cnc.service import SCENE as CNC_SCENE
-from .cnc.config import settings as cnc_settings
+from .cnc.config import paddle_available, settings as cnc_settings
 from .cnc.drafts import analysis_plan
 from .cnc.native_cad import input_kind
 from .cnc.schemas import AnalysisRequest
@@ -189,6 +190,8 @@ def source_hash(line, bindings, *, legacy=False):
         values.append(sorted((str(row.attachment_id), row.role_key) for row in bindings))
     if line.heat_treatment:
         values.append(line.heat_treatment)
+    if getattr(line, "customer_dimensions", ""):
+        values.append({"customer_dimensions": line.customer_dimensions})
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -529,25 +532,100 @@ class QuotationService:
         # 不在公开网络请求期间保持数据库会话及事务。
         return await exchange_rates.get(base, quote_currency)
 
-    async def recognition_rows(self, session, quote, lines, user, *, mode=None, automatic=False):
+    async def recognition_rows(self, session, quote, lines, user, *, mode=None, automatic=False,
+                               drawing_review=False, sales_only=False, retry_id=None, supplement=False):
         bindings, latest = await repo.recognition_sources(session, quote, lines)
         result = []
         for line in lines:
             sources = bindings.get(line.id, [])
-            digest = recognition_hash(line, sources)
             task = latest.get(line.id)
+            digest = drawing_hash(line, sources) if task and task.is_drawing_review else recognition_hash(line, sources)
             same = task and task.source_hash == digest
-            if mode and sources and not (same and (automatic or task.status_code in {"queued", "running"})):
+            allowed = {"failed", "cancelled", "completed"} if supplement else {"failed", "cancelled"}
+            if retry_id is not None and (not sources or not same or task.id != retry_id or task.status_code not in allowed):
+                raise AppException("图纸或识别任务已变化，请刷新后重试", 409)
+            if supplement:
+                if mode != "cloud" or not paddle_available(cnc_settings()):
+                    raise AppException("请先启用云识别并配置 PaddleOCR 和配套 AI 服务", 409)
+                if not any(f.role_key == "drawing" or (not f.role_key and f.kind == "pdf") for f in sources):
+                    raise AppException("补充识别需要二维主图", 422)
+            # 匹配其他图纸时不重发已失败的原件。提交后工程识别仍可独立排队。
+            reuse = same and (task.status_code in {"queued", "running"} or
+                              (drawing_review and retry_id is None and task.status_code in {"failed", "cancelled"}) or
+                              (drawing_review and task.status_code == "completed" and task.is_drawing_review) or
+                              (automatic and (not task.is_drawing_review or task.status_code == "completed")))
+            if mode and sources and (supplement or not reuse):
+                digest = drawing_hash(line, sources) if drawing_review else recognition_hash(line, sources)
+                # 仅保留已校验的同源建议。后台任务可跨重启，补识别不覆盖原值。
+                initial = {"_paddle_base": task.quick_data.get("_paddle_base", task.quick_data)} if supplement else {}
                 task = MesQuotationRecognition(org_id=quote.org_id, line_id=line.id, source_hash=digest,
+                    quick_data=initial, stage="等待 PaddleOCR 补充识别" if supplement else "等待识别",
                     auth_user_id=user.auth_user_id, created_by=user.user_id, updated_by=user.user_id,
-                    is_automatic=automatic, is_cloud_allowed=mode == "cloud")
+                    is_automatic=automatic, is_drawing_review=drawing_review, is_cloud_allowed=mode == "cloud")
                 repo.add(session, task)
                 same = True
             if task and same:
-                result.append(dict(id=str(line.id), recognition=dict(id=str(task.id), stage=task.stage,
-                    status_code=task.status_code, created_at=task.created_at,
-                    quick_data=task.quick_data if task.status_code == "completed" else None)))
+                result.append(dict(id=str(line.id), recognition=review_info(task, line, sources, sales_only=sales_only)))
         return result
+
+    async def drawing_reviews(self, identifier, user, *, retry=None):
+        for key in ("mes:quotation:list", "mes:quotation:manage"):
+            require(user, key)
+        async with get_session_context() as session:
+            quote = await repo.get(session, identifier, user, "mes:quotation:manage", lock=retry is not None)
+            check_status(quote, {"draft"})
+            lines = await repo.lines(session, quote)
+            if retry:
+                version(quote, retry.version_no)
+                lines = [line for line in lines if line.id == retry.line_id]
+                if not lines:
+                    raise AppException("货品不属于当前询价", 422)
+                mode = cnc_settings().quotation_auto_recognition
+                if mode == "off":
+                    raise AppException("图纸识别已关闭，可直接提交工程报价", 409)
+                rows = await self.recognition_rows(session, quote, lines, user, mode=mode,
+                    drawing_review=True, sales_only=True, retry_id=retry.recognition_id, supplement=retry.supplement_paddle)
+                await session.commit()
+            else:
+                rows = await self.recognition_rows(session, quote, lines, user, sales_only=True)
+            return dict(lines=rows)
+
+    async def confirm_drawings(self, session, quote, lines, confirmations, user, *, previous=None):
+        selected = [line for line in lines if line.id in confirmations]
+        bindings, latest = await repo.recognition_sources(session, quote, selected)
+        if len(selected) != len(confirmations):
+            raise AppException("请核对本询价的货品", 409)
+        for line in selected:
+            task = latest.get(line.id)
+            sources = bindings.get(line.id, [])
+            if not task or task.id != confirmations[line.id] or not sources:
+                raise AppException("原件或识别结果已变化，请重新审核", 409)
+            original = drawing_hash(line, sources)
+            if task.is_drawing_review:
+                if task.source_hash != original:
+                    raise AppException("原件已变化，请重新审核", 409)
+            elif task.source_hash != recognition_hash(line, sources):
+                # 工程退回的旧识别记录包含旧客户要求。核实原件未变后复用结果，不改写工程记录。
+                if not previous or previous.get(line.id) != (original, task.source_hash) or task.status_code != "completed":
+                    raise AppException("原件或识别结果已变化，请重新审核", 409)
+                task = MesQuotationRecognition(org_id=quote.org_id, line_id=line.id, source_hash=original,
+                    auth_user_id=user.auth_user_id, created_by=user.user_id, updated_by=user.user_id,
+                    is_automatic=False, is_drawing_review=True, is_cloud_allowed=False,
+                    status_code="completed", stage="已复用同一原件的识别结果", quick_data=task.quick_data)
+                repo.add(session, task)
+            confirm_review(task, line, sources, user)
+
+    async def attach_recognition(self, session, quote, result, user, sales_only):
+        try:
+            async with session.begin_nested():
+                rows = await self.recognition_rows(session, quote, await repo.lines(session, quote), user,
+                                                   sales_only=sales_only)
+                records = {row["id"]: row["recognition"] for row in rows}
+                for line in result["lines"]:
+                    if line["id"] in records:
+                        line["recognition"] = records[line["id"]]
+        except Exception as error:
+            logging.getLogger(__name__).warning("快速识别进度不可用 %s %s", quote.id, type(error).__name__)
 
     async def schedule_recognition(self, session, quote, lines, user):
         # 不读原件、不访问解析器。提交事务成功后任务才可见，队列未升级/异常只回滚保存点。
@@ -578,7 +656,11 @@ class QuotationService:
                 if len(lines) != len(ids):
                     raise AppException("请只选择本询价中仍可报价的货品", 409)
                 mode = "cloud" if body.cloud_allowed else "local"
-            rows = await self.recognition_rows(session, quote, lines, user, mode=mode)
+            supplement_id = body.paddle_recognition_id if body else None
+            if supplement_id and (len(lines) != 1 or mode != "cloud"):
+                raise AppException("每次请选择一项货品并确认云端补充识别", 422)
+            rows = await self.recognition_rows(session, quote, lines, user, mode=mode,
+                                               retry_id=supplement_id, supplement=bool(supplement_id))
             if body:
                 await session.commit()
             return dict(lines=rows)
@@ -757,16 +839,8 @@ class QuotationService:
             quote = await repo.get(session, identifier, user, "mes:quotation:list")
             result = await self.data(session, quote, user)
             result.update(await repo.detail_actions(session, quote, user))
-            if "mes:quotation:price" in user.permissions and await repo.visible(session, quote.id, user, "mes:quotation:price"):
-                try:
-                    async with session.begin_nested():
-                        rows = await self.recognition_rows(session, quote, await repo.lines(session, quote), user)
-                        records = {row["id"]: row["recognition"] for row in rows}
-                        for line in result["lines"]:
-                            if line["id"] in records:
-                                line["recognition"] = records[line["id"]]
-                except Exception as error:
-                    logging.getLogger(__name__).warning("快速识别进度不可用 %s %s", quote.id, type(error).__name__)
+            if result["can_price"] or (result["can_manage"] and quote.status_code == "draft"):
+                await self.attach_recognition(session, quote, result, user, not result["can_price"])
             return result
 
     async def customers(self, org_id, user):
@@ -794,6 +868,9 @@ class QuotationService:
         return dict(attachment_id=ticket["id"], name=name, size=len(content), kind=kind)
 
     async def save(self, identifier, body, user, *, submit=False):
+        if not submit and (body.review_drawings or any(v.confirm_recognition_id for v in body.lines)):
+            require(user, "mes:quotation:list")
+            require(user, "mes:quotation:manage")
         require(user, "mes:quotation:manage")
         check_requirements(body.lines)
         if submit:
@@ -828,6 +905,7 @@ class QuotationService:
                 line.sequence_no = -line.sequence_no
             await session.flush()
             retained = set()
+            previous_reviews = {}
             existing_fees = await repo.line_additional_items(session, current.keys())
             names = {o["item_code"]: o["item_name"] for o in await self.fee_options(session)} if any(v.requested_item_codes for v in body.lines) else {}
             removed = current.keys() - {v.id for v in body.lines}
@@ -842,6 +920,8 @@ class QuotationService:
                     repo.add(session, line)
                     await session.flush()
                 previous_bindings = await repo.files(session, line.id)
+                if not submit and value.confirm_recognition_id:
+                    previous_reviews[line.id] = (drawing_hash(line, previous_bindings), recognition_hash(line, previous_bindings))
                 previous_source = source_hash(line, previous_bindings)
                 old_files = {row.attachment_id for row in previous_bindings}
                 entries = []
@@ -869,6 +949,8 @@ class QuotationService:
                 assign_file_roles(entries)
                 for key in ("drawing_no", "drawing_revision", "description", "quantity", "unit_name", "customer_material", "heat_treatment", "surface_treatment", "note"):
                     setattr(line, key, getattr(value, key))
+                if "customer_dimensions" in value.model_fields_set:
+                    line.customer_dimensions = value.customer_dimensions
                 line.sequence_no, line.updated_by, line.updated_at = index, user.user_id, utc_now()
                 line.adopted_cnc_quote_id = None
                 await repo.replace_files(session, line, value.files, user)
@@ -920,9 +1002,32 @@ class QuotationService:
                     line.status_code = "pending"
             self.touch(session, quote, user, "submit" if submit else "save")
             await session.flush()
+            confirmations = {v.id: v.confirm_recognition_id for v in body.lines if v.confirm_recognition_id}
+            if not submit and confirmations:
+                await self.confirm_drawings(session, quote, await repo.lines(session, quote), confirmations, user,
+                                            previous=previous_reviews)
+                await session.flush()
+            review_message = ""
             if submit:
                 await self.schedule_recognition(session, quote, submitted_lines, user)
+            elif body.review_drawings:
+                try:
+                    mode = cnc_settings().quotation_auto_recognition
+                    if mode == "off":
+                        review_message = "图纸识别已关闭，可人工核对"
+                    else:
+                        async with session.begin_nested():
+                            await self.recognition_rows(session, quote, await repo.lines(session, quote), user,
+                                                        mode=mode, drawing_review=True)
+                            await session.flush()
+                except Exception as error:
+                    logging.getLogger(__name__).warning("图纸审核入队失败 %s %s", quote.id, type(error).__name__)
+                    review_message = "图纸审核暂不可用，草稿已保存，可稍后重试"
             result = await self.data(session, quote, user)
+            if not submit:
+                await self.attach_recognition(session, quote, result, user, sales_only=True)
+                if review_message:
+                    result["review_message"] = review_message
             alert = alert_snapshot(quote, user, "engineering") if submit else None
             if alert:
                 await publish_quote_alert(session, user, alert)

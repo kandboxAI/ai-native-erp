@@ -70,7 +70,28 @@ export type MesOperationProgress = {
   status_label: string;
 };
 
+export type MesCuttingLine = {
+  source_key: string | null;
+  material: string | null;
+  specification: string | null;
+  usage: number | null;
+  unit_code: string | null;
+  is_quality_required: boolean;
+};
+
+export type MesCuttingMaterial = {
+  source_key: string;
+  name: string;
+  drawing_no: string;
+  material: string;
+  specification: string | null;
+  usage: string;
+  unit_code: string | null;
+  unit_name: string;
+};
+
 export type MesWorkOrder = {
+  cutting_materials?: MesCuttingMaterial[];
   is_process_change_pending?: boolean;
   display_status_key?: string;
   processing_type_code?: "in_house" | "outsourced" | "purchased";
@@ -700,6 +721,10 @@ export function createMesWorkOrder(data: {
     assigned_user_id?: string;
     assigned_user_name?: string;
     purchase_kind_key?: "semi" | "blank" | null;
+    purchase_lines?: MesCuttingLine[];
+    purchase_usage?: number | null;
+    purchase_unit_code?: string | null;
+    purchase_source_key?: string | null;
     purchase_material?: string | null;
     purchase_specification?: string | null;
     is_quality_required?: boolean;
@@ -747,6 +772,7 @@ export function getMesWorkOrder(id: string) {
 }
 
 export type MesOrderDefinition = Parameters<typeof createMesWorkOrder>[0] & {
+  cutting_materials?: MesCuttingMaterial[];
   suggested_outsource_process?: { process_id: string; operation_name: string; requirement_id?: string | null } | null;
   drawing_match?: { item_no: string; item_name: string };
   drawing_files?: MesProductDrawing[];

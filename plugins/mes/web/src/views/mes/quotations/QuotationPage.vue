@@ -2,6 +2,9 @@
 import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import { actionMessage } from "@/utils/message";
 import QuotationImports from "./QuotationImports.vue";
+import DrawingReview from "./DrawingReview.vue";
+import { canSupplement } from "./api";
+import { reviewStatus, sourceOf, submissionReminder, type ReviewKey, type ReviewValues } from "./drawingReview";
 import CncAdoptionPanel from "./CncAdoptionPanel.vue";
 import QuantityTiers from "./QuantityTiers.vue";
 import QuoteRules from "../quoting/components/QuoteRules.vue";
@@ -123,9 +126,45 @@ function createCustomerOrder(row: Quote) {
 const lineKeyword = ref(""),
   linePage = ref(1),
   linePageSize = ref(20);
+const onlyDrawingIssues = ref(false);
+const reviewRow = ref<QuoteLine>();
+const savedLines = computed(() => new Map(reviewOriginal.value?.lines.map(line => [line.id, line])));
+const showDrawingReview = computed(() => !!draft.value && hasPerms("mes:quotation:manage") &&
+  draft.value.status_code === "draft" && draft.value.can_manage !== false && ["sales", "view"].includes(mode.value));
+const drawingStates = computed(() => new Map((draft.value?.lines ?? []).map(line =>
+  [line, reviewStatus(line, savedLines.value.get(line.id))])));
+function drawingStatus(line: QuoteLine) {
+  return drawingStates.value.get(line) ?? reviewStatus(line, savedLines.value.get(line.id));
+}
+function mismatch(line: QuoteLine, field: ReviewKey) {
+  if (!showDrawingReview.value) return false;
+  const state = drawingStatus(line);
+  return !state.confirmed && state.mismatches.includes(field);
+}
+const issueCount = computed(() => draft.value?.lines.filter(line => drawingStatus(line).needsReview).length ?? 0);
+const reviewProgress = computed(() => {
+  if (!showDrawingReview.value || !draft.value) return;
+  const stats = { total: 0, completed: 0, running: 0, queued: 0, failed: 0, waiting: 0, check: 0 };
+  for (const line of draft.value.lines) {
+    if (!line.files.some(file => file.role_key !== "extra")) continue;
+    stats.total++;
+    const state = drawingStatus(line);
+    const status = line.recognition?.status_code;
+    if (state.stale || !status) stats.waiting++;
+    else if (status === "queued") stats.queued++;
+    else if (status === "running") stats.running++;
+    else if (state.data) {
+      stats.completed++;
+      if (state.needsReview) stats.check++;
+    } else stats.failed++;
+  }
+  if (!stats.total) return;
+  // 只计算有主文件的货品，按真实识别结果计数，不估算单张图纸的进度。
+  return { ...stats, percent: Math.floor(stats.completed * 100 / stats.total) };
+});
 const filteredLines = computed(() =>
   (draft.value?.lines || []).filter((line) =>
-    matchesDrawing(line, lineKeyword.value),
+    matchesDrawing(line, lineKeyword.value) && (!onlyDrawingIssues.value || !showDrawingReview.value || drawingStatus(line).needsReview),
   ),
 );
 const visibleLines = computed(() =>
@@ -140,6 +179,7 @@ function detailRowKey(line: QuoteLine) {
 }
 async function addGoods() {
   if (!draft.value) return;
+  onlyDrawingIssues.value = false;
   lineKeyword.value = "";
   draft.value.lines.push(newLine());
   await nextTick();
@@ -404,10 +444,55 @@ const canCnc = computed(
     ),
 );
 let generation = 0;
+const savingReview = ref(false);
+let reviewWrite: Promise<void> | undefined;
+let reviewTimer: ReturnType<typeof setTimeout> | undefined;
+let attemptedSource = "";
+const changedDrawings = computed(() => {
+  if (!business.value || !draft.value || !showDrawingReview.value) return "";
+  const changed = draft.value.lines.filter(line => {
+    if (!line.files.some(file => file.role_key !== "extra")) return false;
+    const saved = savedLines.value.get(line.id);
+    return !saved || sourceOf(saved) !== sourceOf(line);
+  });
+  return changed.length ? JSON.stringify(changed.map(sourceOf)) : "";
+});
+const readyForReview = computed(() => {
+  if (!changedDrawings.value || !draft.value) return "";
+  try {
+    validateRequirements(draft.value);
+    return changedDrawings.value;
+  } catch {
+    return "";
+  }
+});
+watch([readyForReview, busy, importBusy, savingReview, mergeOpen, reviewRow], () => {
+  clearTimeout(reviewTimer);
+  const source = readyForReview.value;
+  if (!source) attemptedSource = "";
+  if (!source || attemptedSource === source || busy.value || importBusy.value ||
+      savingReview.value || mergeOpen.value || reviewRow.value) return;
+  const token = generation;
+  reviewTimer = setTimeout(() => {
+    if (!active || token !== generation || busy.value || importBusy.value || readyForReview.value !== source) return;
+    attemptedSource = source;
+    savingReview.value = true;
+    reviewWrite = save(undefined, true).catch(() => {
+      if (active && token === generation) ElMessage.warning("自动保存未成功，可手动保存或直接提交工程报价");
+    }).finally(() => {
+      savingReview.value = false;
+      reviewWrite = undefined;
+    });
+  }, 650);
+});
 async function run(action: () => Promise<void>) {
   if (busy.value || importBusy.value || adoptionBusy.value) return;
+  const token = generation;
   busy.value = true;
   try {
+    // 仅串行化同一草稿的版本写入，不轮询或等待识别任务。
+    if (reviewWrite) await reviewWrite;
+    if (!active || token !== generation) return;
     await action();
   } catch (cause) {
     if (cause !== "cancel" && cause !== "close") {
@@ -482,6 +567,8 @@ async function loadPage() {
   exportForm.value = undefined;
   draft.value = undefined;
   reviewOriginal.value = undefined;
+  reviewRow.value = undefined;
+  onlyDrawingIssues.value = false;
   priceAdjustmentReason.value = "";
   applyRate.value = null;
   selected.value = [];
@@ -536,7 +623,11 @@ async function loadPage() {
       error.value = (cause as Error).message || "加载询价失败";
   }
 }
-watch(() => route.fullPath, loadPage, { immediate: true });
+watch(() => route.fullPath, () => {
+  if (savingReview.value && route.path === "/mes/quotations" && route.query.mode === "sales" &&
+      draft.value?.id && route.query.quote_id === draft.value.id) return;
+  return loadPage();
+}, { immediate: true });
 onActivated(() => {
   active = true;
   void loadPage();
@@ -565,7 +656,8 @@ const progress = createCncProgressPoller({
     document.visibilityState !== "hidden" &&
     route.path === "/mes/quotations" &&
     draft.value?.id &&
-    ["mes:quotation:list", "mes:quotation:price"].every(hasPerms)
+    hasPerms("mes:quotation:list") && (showDrawingReview.value ||
+      (mode.value === "engineering" && draft.value.can_price !== false && hasPerms("mes:quotation:price")))
       ? { key: `${generation}:${draft.value.id}`, quote: draft.value }
       : undefined,
   paused: () => busy.value || importBusy.value || adoptionBusy.value,
@@ -573,7 +665,7 @@ const progress = createCncProgressPoller({
     const quote = draft.value!;
     const calls: Promise<CncProgress>[] = [];
     if (pendingRecognition(quote))
-      calls.push(request<CncProgress>(`/${id}/recognition`).then(result => {
+      calls.push(request<CncProgress>(`/${id}/${showDrawingReview.value ? "drawing-review" : "recognition"}`).then(result => {
         // 换图或退回重提后，不把新原件的结果套在仍打开的旧表单上。
         const tasks = new Map(result.lines.map(item => [item.id, item.recognition]));
         return { lines: quote.lines.flatMap(line => {
@@ -613,6 +705,7 @@ watch(draft, () => {
 const syncProgress = () => progress.sync();
 onMounted(() => document.addEventListener("visibilitychange", syncProgress));
 onBeforeUnmount(() => {
+  clearTimeout(reviewTimer);
   active = false;
   generation++;
   progress.dispose();
@@ -693,24 +786,69 @@ async function voidQuote(row: Quote) {
     await listing();
   }
 }
-async function save() {
+async function save(confirmation?: { line: QuoteLine; values: ReviewValues }, automatic = false) {
   if (!draft.value) return;
-  validateRequirements(draft.value);
   const old = draft.value;
+  const token = generation;
+  const pending = confirmation ? { ...old, lines: old.lines.map(line =>
+    line === confirmation.line ? { ...line, ...confirmation.values } : line) } : old;
+  validateRequirements(pending);
+  const payload = requirements(pending);
   const result = normalize(
     await request<Quote>(
       old.id ? `/${old.id}` : "",
       old.id ? "put" : "post",
-      requirements(old),
+      { ...payload, review_drawings: !!changedDrawings.value,
+        lines: payload.lines.map(item => confirmation && item.id === confirmation.line.id
+          ? { ...item, confirm_recognition_id: confirmation.line.recognition?.id } : item) },
     ),
   );
-  draft.value = result;
-  if (!old.id)
+  if (generation !== token || draft.value !== old) return;
+  reviewRow.value = undefined;
+  reviewOriginal.value = JSON.parse(JSON.stringify(result));
+  const created = !old.id;
+  if (automatic) {
+    // 保留输入焦点及保存期间继续编辑的客户要求。服务端按提交顺序返回货品。
+    Object.assign(old, { id: result.id, quote_no: result.quote_no, version_no: result.version_no });
+    result.lines.forEach((item, index) => {
+      Object.assign(old.lines[index], { id: item.id, recognition: item.recognition });
+    });
+    progress.sync();
+  } else draft.value = result;
+  if (created)
     await router.replace({
       path: "/mes/quotations",
       query: { quote_id: result.id, mode: "sales" },
     });
-  ElMessage.success("保存成功");
+  if (result.review_message) ElMessage.warning(result.review_message);
+  else if (!automatic) ElMessage.success(confirmation ? "客户要求已保存并确认" : "保存成功");
+}
+async function confirmDrawing(values: ReviewValues) {
+  const line = reviewRow.value;
+  const quote = draft.value;
+  if (!quote?.id || !line?.recognition || !quote.lines.includes(line) || !drawingStatus(line).data) return;
+  if (business.value) return save({ line, values });
+}
+function canRetryDrawing(line: QuoteLine) {
+  return business.value && !!line.id && !!line.recognition &&
+    ["failed", "cancelled"].includes(line.recognition.status_code) && !drawingStatus(line).stale;
+}
+async function retryDrawing(line: QuoteLine, supplement = false) {
+  const quote = draft.value;
+  if (!quote?.id || !line.recognition || !quote.lines.includes(line) || !business.value) return;
+  if (supplement ? !canSupplement(line) || drawingStatus(line).stale : !canRetryDrawing(line)) return;
+  if (supplement) await confirmPaddle();
+  if (draft.value !== quote) return;
+  const result = await request<CncProgress>(`/${quote.id}/drawing-review/retry`, "post", {
+    ...(supplement ? { supplement_paddle: true } : {}),
+    version_no: quote.version_no, line_id: line.id, recognition_id: line.recognition.id,
+  });
+  if (draft.value !== quote) return;
+  const task = result.lines.find(row => row.id === line.id)?.recognition;
+  if (task) {
+    line.recognition = task;
+    ElMessage.success("该货品已重新排队识别");
+  }
 }
 async function savePrice(notify = true, changes?: QuoteLine[], rate?: number) {
   const token = generation,
@@ -776,7 +914,13 @@ async function action(key: string) {
     !priceAdjustmentReason.value.trim()
   )
     throw Error("调整报价时请填写改价说明");
-  if (key === "submit") validateRequirements(draft.value!, true);
+  if (key === "submit") {
+    validateRequirements(draft.value!, true);
+    const reminder = submissionReminder(draft.value!.lines, savedLines.value);
+    if (reminder) await ElMessageBox.confirm(
+      reminder + "。可按当前录入的客户要求继续提交，AI 不会自动修改内容。",
+      "图纸审核提醒", { type: "warning", confirmButtonText: "继续提交", cancelButtonText: "返回核对" });
+  }
   if (key === "finish") validateEngineering(draft.value!);
   if (key === "approve") validateApproval(draft.value!);
   if (key === "final_approve") validateFinalApproval(draft.value!);
@@ -875,13 +1019,20 @@ async function revise() {
   await show(result, "sales");
 }
 const recognizing = ref(false);
-async function analyze(lines = manualLines.value) {
+function confirmPaddle() {
+  return ElMessageBox.confirm("仅将该货品的二维主图发送至 PaddleOCR 和配套 AI 服务，可能产生费用。只补充缺失的建议，保留已有值。确认有权发送并继续吗？",
+    "PaddleOCR 补充识别", { type: "warning", confirmButtonText: "补充识别", cancelButtonText: "取消" });
+}
+async function analyze(lines = manualLines.value, supplement = false) {
   const quote = draft.value;
   if (!quote?.id || !canCnc.value || recognizing.value || !lines.length) return;
   const token = generation;
   recognizing.value = true;
   try {
-    await ElMessageBox.confirm(
+    if (supplement) {
+      if (lines.length !== 1 || !canSupplement(lines[0])) return;
+      await confirmPaddle();
+    } else await ElMessageBox.confirm(
       `对选中的 ${lines.length} 项进行快速识别。二维主图将发送至配置的云识别服务，启用备用方案时也可能发送至 PaddleOCR 和备用 AI 服务。三维模型在本地解析，已填写的报价不会被覆盖。继续吗？`,
       "AI 快速识别", { type: "warning" },
     );
@@ -889,6 +1040,7 @@ async function analyze(lines = manualLines.value) {
     const result = await request<CncProgress>(`/${quote.id}/recognition`, "post", {
       version_no: quote.version_no,
       cloud_allowed: true,
+      ...(supplement ? { paddle_recognition_id: lines[0].recognition?.id } : {}),
       line_ids: lines.map(line => line.id),
     });
     if (!active || token !== generation || draft.value?.id !== quote.id) return;
@@ -1210,7 +1362,7 @@ async function exportQuote() {
         <el-form-item label="询价说明"
           ><el-input v-model="draft.note" maxlength="1000" /></el-form-item
       ></el-form>
-      <section class="quotation-panel erp-list-panel">
+      <section class="quotation-panel erp-list-panel" :inert="savingReview || undefined">
         <div class="quotation-toolbar">
           <h3>
             {{
@@ -1274,8 +1426,9 @@ async function exportQuote() {
             @apply="(value) => { detailTable?.clearSelection(); if (draft) draft.lines = value; }"
             @busy="(value) => (importBusy = value)"
           >
-            <el-button :disabled="busy || importBusy || selected.length < 2"
-              @click="openMerge">合并货品（{{ selected.length }}）</el-button>
+            <ActionButton intent="create" :disabled="busy || importBusy || selected.length < 2"
+              :title="selected.length < 2 ? '请至少勾选两项货品' : '合并选中的货品'"
+              @click="openMerge">合并货品（{{ selected.length }}）</ActionButton>
             <ActionButton intent="create" @click="addGoods"
               >添加货品</ActionButton
             >
@@ -1291,7 +1444,8 @@ async function exportQuote() {
               :org-id="draft.org_id" :version-no="draft.version_no"
               :lines="workstationLines" :source-lines="draft.lines" :disabled="busy" :persist="saveWorkstation"
               :saved-rate="draft.manual_exchange_rate" :recognizing="recognizing"
-              :can-retry="canCnc" :recognition-message="progressMessage" @retry="analyze" />
+              :can-retry="canCnc" :recognition-message="progressMessage" @retry="analyze"
+              @supplement="line => analyze([line], true)" />
             <el-button
               v-if="canCnc"
               type="primary"
@@ -1308,7 +1462,7 @@ async function exportQuote() {
           >批量增加项目</el-button>
         </div>
         <p v-if="business" class="quotation-muted">
-          同一图号可点击「增加 / 编辑数量档」填写最多五档，模具费等在「附加项目」选择。已有重复行可勾选后合并。按同名图号配对，每项最多 20 份附件，AI 报价只使用主图纸和主模型。自动报价支持 PDF、图片、DXF、单实体 STEP / IGES 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。
+          同一图号可点击「增加 / 编辑数量档」填写最多五档，模具费等在「附加项目」选择。已有重复行可勾选后合并。按同名图号配对，每项最多 20 份附件，AI 报价只使用主图纸和主模型。自动报价支持 PDF、图片、DXF、STEP / IGES（分离多实体按整体汇总） 和封闭网格。DWG、SLDPRT、PRT、X_T、X_B 单独解析需相应转换器。
         </p>
         <p v-if="price" class="quotation-muted">
           单件净重和开模费可留空。完成报价并保存后自动生成最终交期，已完成的货品可先提交初审。
@@ -1320,6 +1474,28 @@ async function exportQuote() {
           复审可填写价格系数。留空则沿用初审系数；填写后按工程原价重新计算对客单价，不必退回初审。
           固定金额不随系数变化。增加项目或折扣需要调整时退回业务补充。
         </p>
+        <DrawingReview v-if="showDrawingReview && reviewRow && draft.id" :line="reviewRow" :quote-id="draft.id"
+          :editable="business" :busy="busy" :confirmed="drawingStatus(reviewRow).confirmed"
+          :confirmable="business && reviewRow.recognition?.status_code === 'completed' && !!Object.keys(reviewRow.recognition.quick_data ?? {}).length"
+          @close="reviewRow = undefined" @confirm="values => run(() => confirmDrawing(values))" />
+        <p v-if="business" class="quotation-muted">
+          {{ savingReview ? "正在保存草稿…" : "主图纸或主模型匹配且必填信息齐全后，自动保存草稿并在后台审核。" }}
+          启用云识别时，二维主图会发送至配置的识别服务，可能产生费用。可随时提交工程报价，无需等待审核。
+        </p>
+        <div v-if="reviewProgress" class="drawing-progress" role="status" aria-live="polite">
+          <strong>AI 图纸审核</strong>
+          <el-progress :percentage="reviewProgress.percent" :show-text="false" :stroke-width="8"
+            :status="reviewProgress.failed || reviewProgress.check ? 'warning' :
+              reviewProgress.percent === 100 ? 'success' : undefined" />
+          <strong>已识别 {{ reviewProgress.completed }} / {{ reviewProgress.total }} 项</strong>
+          <span v-if="reviewProgress.running">识别中 {{ reviewProgress.running }}</span>
+          <span v-if="reviewProgress.queued">排队中 {{ reviewProgress.queued }}</span>
+          <span v-if="reviewProgress.waiting">未开始 {{ reviewProgress.waiting }}</span>
+          <span v-if="reviewProgress.failed" class="drawing-failure">失败或中断 {{ reviewProgress.failed }}</span>
+          <span v-if="reviewProgress.check" class="drawing-check">待核对 {{ reviewProgress.check }}</span>
+          <span v-if="reviewProgress.percent === 100 && !reviewProgress.check" class="drawing-done">审核完成</span>
+        </div>
+        <p v-if="showDrawingReview && progressMessage" class="quotation-muted">{{ progressMessage }}</p>
         <div class="quotation-line-toolbar">
           <el-form
             v-if="review || finalReview"
@@ -1361,11 +1537,15 @@ async function exportQuote() {
               ><el-button
                 @click="
                   lineKeyword = '';
+                  onlyDrawingIssues = false;
                   linePage = 1;
                 "
                 >重置</el-button
               ></el-form-item
             >
+            <el-form-item v-if="showDrawingReview">
+              <el-checkbox v-model="onlyDrawingIssues" @change="linePage = 1">只看待核对（{{ issueCount }}）</el-checkbox>
+            </el-form-item>
             <el-form-item
               ><span class="quotation-muted"
                 >共 {{ draft.lines.length }} 项，匹配
@@ -1429,9 +1609,29 @@ async function exportQuote() {
                 type="primary"
                 @click="history?.open(row as QuoteLine)"
                 >历史报价</el-button
-              ></template
+              ><el-button v-if="canCnc && canPriceLine(row as QuoteLine) && canSupplement(row as QuoteLine)" link type="primary"
+                :disabled="recognizing || busy" @click="analyze([row as QuoteLine], true)">PaddleOCR 补识别</el-button></template
             ></el-table-column
           >
+          <el-table-column v-if="showDrawingReview" label="AI 图纸审核" width="156">
+            <template #default="{ row }">
+              <el-button v-if="drawingStatus(row as QuoteLine).data" link
+                :type="drawingStatus(row as QuoteLine).tone"
+                :disabled="busy || importBusy" @click="reviewRow = row as QuoteLine">
+                {{ drawingStatus(row as QuoteLine).label }} ›
+              </el-button>
+              <template v-else-if="canRetryDrawing(row as QuoteLine)">
+                <span :title="row.recognition?.stage">未完成</span>
+                <el-button link type="primary" :disabled="busy || importBusy || savingReview"
+                  @click="run(() => retryDrawing(row as QuoteLine))">重新识别</el-button>
+              </template>
+              <span v-else :title="row.recognition?.stage">{{ drawingStatus(row as QuoteLine).label }}</span>
+              <div v-if="business && canSupplement(row as QuoteLine) && !drawingStatus(row as QuoteLine).stale">
+                <el-button link type="primary" :disabled="busy || importBusy || savingReview"
+                  @click="run(() => retryDrawing(row as QuoteLine, true))">PaddleOCR 补识别</el-button>
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column :label="'附加项目（' + draft.currency + '，每项一次）'" min-width="260">
             <template #default="{ row }">
               <div v-for="(item, index) in row.additional_items" :key="item.item_code" class="quotation-fee-row">
@@ -1510,12 +1710,20 @@ async function exportQuote() {
             ><template #default="{ row }"
               ><el-input
                 v-model="row.customer_material"
+                :class="{ 'drawing-mismatch': mismatch(row as QuoteLine, 'customer_material') }"
                 :disabled="!business"
                 maxlength="128" />
               <!-- Reserve the manual pricing action height to align both material inputs. -->
               <el-button v-if="!business && (canPriceLine(row as QuoteLine) || row.manual_cost)" link type="primary" aria-hidden="true" tabindex="-1" style="visibility: hidden">人工核价</el-button>
             </template
           ></el-table-column>
+          <el-table-column label="成品尺寸 (mm)" min-width="158">
+            <template #default="{ row }">
+              <el-input v-model="row.customer_dimensions" maxlength="128" :disabled="!business"
+                :class="{ 'drawing-mismatch': mismatch(row as QuoteLine, 'customer_dimensions') }"
+                placeholder="长 × 宽 × 高 或 Φ外径" />
+            </template>
+          </el-table-column>
           <el-table-column v-if="!business" label="报价采用材料" min-width="175"
             ><template #default="{ row }"
               ><el-input
@@ -1695,10 +1903,12 @@ async function exportQuote() {
             ><template #default="{ row }"
               ><el-input
                 v-model="row.heat_treatment"
+                :class="{ 'drawing-mismatch': mismatch(row as QuoteLine, 'heat_treatment') }"
                 :disabled="!business"
                 placeholder="热处理"
                 maxlength="256" /><el-input
                 v-model="row.surface_treatment"
+                :class="{ 'drawing-mismatch': mismatch(row as QuoteLine, 'surface_treatment') }"
                 :disabled="!business"
                 placeholder="表面处理"
                 maxlength="500" /><el-input
@@ -1925,6 +2135,10 @@ async function exportQuote() {
 </template>
 
 <style scoped>
+.drawing-mismatch :deep(.el-input__wrapper) {
+  box-shadow: 0 0 0 1px var(--el-color-danger) inset;
+  background: var(--el-color-danger-light-9);
+}
 .quotation-page {
   padding: 20px;
 }
@@ -2031,6 +2245,25 @@ async function exportQuote() {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
 }
+
+.drawing-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 12px 0;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-light);
+  border-radius: 6px;
+}
+
+.drawing-progress .el-progress { flex: 0 1 240px; min-width: 100px; }
+.drawing-failure { color: var(--el-color-danger); }
+.drawing-check { color: var(--el-color-warning-dark-2); }
+.drawing-done { color: var(--el-color-success-dark-2); }
 
 .quotation-muted {
   font-size: 13px;

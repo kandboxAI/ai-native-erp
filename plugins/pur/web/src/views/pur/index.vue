@@ -131,14 +131,18 @@ function summarize(entries: { d: Demand; line: Line }[]): Display {
   };
 }
 const rows = computed<Display[]>(() => {
-  if (!props.orders)
-    return data.value.map((d) => ({
-      key: d.id,
-      d,
-      line: last(d),
-      stage: status(d),
-      entries: [{ d, line: last(d) }],
-    }));
+  if (!props.orders) {
+    const demands = new Map<string, Display>();
+    for (const d of data.value) {
+      const stage = status(d);
+      const key = stage === "待下料" && d.cutting_operation_id ? d.cutting_operation_id : d.id;
+      const line = last(d);
+      const row = demands.get(key);
+      if (row) row.entries.push({ d, line });
+      else demands.set(key, { key, d, line, stage, entries: [{ d, line }] });
+    }
+    return [...demands.values()];
+  }
   const groups = new Map<string, { d: Demand; line: Line }[]>();
   for (const d of data.value) {
     for (const line of d.lines) {
@@ -176,6 +180,8 @@ const filtered = computed(() =>
             d.product,
             d.drawing,
             d.material,
+            d.material_source,
+            d.specification,
             line?.order_no,
             line?.item,
           ]
@@ -310,7 +316,7 @@ async function run(path: string, body?: unknown) {
 async function start(d: Demand) {
   try {
     await ElMessageBox.confirm(
-      "开始后将冻结工单图纸与工序配置，确认开始 " + d.number + " 的下料？",
+      `开始后将冻结工单图纸与工序配置，确认开始 ${d.number} 的全部 ${d.material_count || 1} 项材料下料？`,
       "开始下料",
     );
   } catch {
@@ -615,7 +621,8 @@ function submit() {
         />
         <el-table-column label="工单 / 产品" min-width="170"
           ><template #default="{ row }"
-            >{{ row.d.number }}<br />{{ row.d.product }}</template
+            >{{ row.d.number }}<br />{{ row.d.product }}
+            <div v-if="row.d.material_count > 1"><small>已齐套 {{ row.d.completed_count }} / {{ row.d.material_count }} 项</small></div></template
           ></el-table-column
         >
         <el-table-column label="图号 / 版本" min-width="130"
@@ -627,16 +634,24 @@ function submit() {
         >
         <el-table-column label="下料类型" min-width="160"
           ><template #default="{ row }"
-            >{{ label(row.d) }}<br /><small>{{
+            ><template v-if="row.entries.length > 1">{{ row.entries.length }} 项材料<br />按明细质检</template>
+            <template v-else>{{ label(row.d) }}<br /><small>{{
               row.d.inspect ? "按批质检" : "免检"
-            }}</small></template
+            }}</small></template></template
           ></el-table-column
         >
         <el-table-column label="材料 / 规格" min-width="160"
           ><template #default="{ row }"
-            >{{ row.line?.item || row.d.material || "—" }}<br />{{
+            ><div v-if="row.entries.length > 1" style="max-height: 150px; overflow: auto">
+              <div v-for="{ d } in row.entries" :key="d.id">
+                <small>{{ d.material_source }} · {{ d.inspect ? '需检' : '免检' }}</small>
+                {{ d.material }} {{ d.specification }} × {{ Number(d.quantity) }} {{ d.unit }}
+              </div>
+            </div>
+            <template v-else><div v-if="row.d.material_source"><small>{{ row.d.material_source }}</small></div>
+            {{ row.line?.item || row.d.material || "—" }}<br />{{
               row.line?.specification || row.d.specification
-            }}</template
+            }}</template></template
           ></el-table-column
         >
         <el-table-column label="采购单号" min-width="182">
@@ -653,9 +668,8 @@ function submit() {
         <el-table-column prop="line.supplier" label="供应商" min-width="130" />
         <el-table-column label="已入库 / 数量" min-width="130"
           ><template #default="{ row }"
-            >{{ accepted(row.d) }} /
-            {{ row.d.quantity }}
-            {{ row.d.unit }}</template
+            ><span v-if="row.entries.length > 1">0 / {{ row.entries.length }} 项</span>
+            <template v-else>{{ accepted(row.d) }} / {{ row.d.quantity }} {{ row.d.unit }}</template></template
           ></el-table-column
         >
         <el-table-column label="预计到货" min-width="120"
@@ -687,7 +701,7 @@ function submit() {
                 link
                 type="primary"
                 @click="start(row.d)"
-                >开始下料</el-button
+                >{{ row.d.material_count > 1 ? "整单下料" : "开始下料" }}</el-button
               >
               <el-button
                 v-if="purchasable(row.d)"
@@ -738,7 +752,7 @@ function submit() {
     >
       <template v-if="dialog === '采购进度' && current">
         <p>
-          {{ current.number }} · {{ current.product }} · {{ current.material }}
+          {{ current.number }} · {{ current.product }} · <span v-if="current.material_source">{{ current.material_source }} · </span>{{ current.material }}
           {{ current.specification }} · 已入库 {{ accepted(current) }} /
           {{ current.quantity }}
         </p>
@@ -792,7 +806,7 @@ function submit() {
           <el-divider />
           <p>
             {{ v.d.number }} · {{ v.d.product }} · {{ label(v.d) }} ·
-            {{ v.d.material }} {{ v.d.specification }} · {{ v.qty }}
+            <span v-if="v.d.material_source">{{ v.d.material_source }} · </span>{{ v.d.material }} {{ v.d.specification }} · {{ v.qty }}
             {{ v.d.unit }}
           </p>
           <el-form-item label="采购物料" required>

@@ -540,6 +540,20 @@ async function fixture(configure = () => {}) {
       data = { id: f.server.id };
     } else if (method === "get" && url.endsWith("/export-contact")) {
       data = { contact_name: "测试", contact_phone: "" };
+    } else if (method === "post" && url.endsWith("/quote/drawing-review/retry")) {
+      data = { lines: [{ id: options.data.line_id, recognition: { id: "retry", status_code: "queued" } }] };
+    } else if (method === "post" && url.endsWith("/quote/submit")) {
+      assert.equal(options.data.version_no, f.server.version_no);
+      f.server.status_code = "pending";
+      data = f.server;
+    } else if (method === "put" && url.endsWith("/quote") && f.server.status_code === "draft") {
+      if (f.saveWait) await f.saveWait;
+      f.server.version_no++;
+      f.server.lines[0].files = options.data.lines[0].files;
+      const item = options.data.lines[0];
+      f.server.lines[0].customer_material = item.customer_material;
+      if (item.confirm_recognition_id) f.server.lines[0].recognition.reviewed_at = "2026-12-30T09:00:00Z";
+      data = f.server;
     } else if (method === "get" && url.endsWith("/quote")) data = f.server;
     else throw Error(`unexpected request ${method} ${url}`);
     return { code: 0, data: clone(data) };
@@ -703,6 +717,187 @@ test("real panel selects every matching page and keeps stable selected ids", asy
     p.selectAll();
     await flush();
     assert.equal(p.selectedIds.length, 119);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("匹配主图后自动排队，提交只等草稿版本写入，不等识别", async () => {
+  let release;
+  const f = await fixture(state => {
+    state.saveWait = new Promise(resolve => { release = resolve; });
+    state.server.status_code = "draft";
+    state.server.customer_id = "customer";
+    state.server.lines.length = 1;
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    p.draft.lines[0].files = [{ attachment_id: "file", kind: "pdf", name: "P1.pdf", role_key: "drawing" }];
+    f.server.lines[0].recognition = { id: "task", status_code: "running" };
+    await flush();
+    await new Promise(resolve => setTimeout(resolve, 750));
+    assert.equal(f.calls.at(-1).data.review_drawings, true);
+    const submitting = p.run(() => p.action("submit"));
+    release();
+    await submitting;
+    assert.equal(f.calls.filter(c => c.method === "put").length, 1);
+    assert.equal(f.calls.find(c => c.url.endsWith("/submit")).data.version_no, 2);
+  } finally {
+    release();
+    f.cleanup();
+  }
+});
+
+test("上传后立即提交、识别失败或发现差异均可返回核对或继续提交", async () => {
+  for (const status of ["new", "failed", "completed"]) {
+    const f = await fixture(state => {
+      state.server.status_code = "draft";
+      state.server.customer_id = "customer";
+      state.server.lines.length = 1;
+      if (status !== "new") Object.assign(state.server.lines[0], {
+        files: [{ attachment_id: "file", kind: "pdf", name: "P1.pdf", role_key: "drawing" }],
+        recognition: { id: "task", status_code: status, quick_data: { material: "6061" } },
+      });
+    });
+    try {
+      const p = f.page;
+      p.mode = "sales";
+      if (status === "new") p.draft.lines[0].files = [{ attachment_id: "file", kind: "pdf", name: "P1.pdf", role_key: "drawing" }];
+      globalThis.__quotationFixture.cancel = true;
+      await p.run(() => p.action("submit"));
+      assert.ok(!f.calls.some(c => c.url.endsWith("/submit")));
+      globalThis.__quotationFixture.cancel = false;
+      await p.run(() => p.action("submit"));
+      assert.equal(f.calls.find(c => c.url.endsWith("/submit")).data.lines[0].customer_material, "6082");
+      assert.equal(p.showDrawingReview, false);
+      assert.ok(!f.calls.some(c => c.method === "put"));
+    } finally {
+      f.cleanup();
+    }
+  }
+});
+
+test("图纸审核进度按整单主文件统计，跨页、筛选、重试和换图时保持准确", async () => {
+  const f = await fixture(state => {
+    state.server.status_code = "draft";
+    const statuses = ["completed", "running", "queued", "failed", "cancelled"];
+    statuses.forEach((status, i) => {
+      const line = state.server.lines[i * 21];
+      line.files = [{ attachment_id: line.id, kind: "pdf", role_key: "drawing" }];
+      line.recognition = { id: line.id, status_code: status, quick_data: { material: "6061" } };
+    });
+    state.server.lines[1].files = [{ attachment_id: "extra", kind: "other", role_key: "extra" }];
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    p.lineKeyword = "不存在的图号";
+    assert.equal(p.visibleLines.length, 0);
+    assert.deepEqual(p.reviewProgress, { total: 5, completed: 1, running: 1, queued: 1,
+      failed: 2, check: 1, waiting: 0, percent: 20 });
+    await p.retryDrawing(p.draft.lines[63]);
+    assert.equal(p.reviewProgress.queued, 2);
+    assert.equal(p.reviewProgress.failed, 1);
+    for (const line of p.draft.lines.filter(l => l.recognition)) {
+      line.recognition = { id: line.id, status_code: "completed", quick_data: { material: "6082" } };
+    }
+    assert.equal(p.reviewProgress.percent, 100);
+    assert.equal(p.reviewProgress.check, 0);
+    p.draft.lines[0].files[0].attachment_id = "replacement";
+    assert.equal(p.reviewProgress.waiting, 1);
+    assert.equal(p.reviewProgress.percent, 80);
+    p.draft.status_code = "pending";
+    assert.equal(p.reviewProgress, undefined);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("手动补识别只发送确认的货品和原任务编号", async () => {
+  const f = await fixture(state => {
+    state.server.status_code = "draft";
+    state.server.customer_id = "customer";
+    Object.assign(state.server.lines[0], {
+      files: [{ attachment_id: "drawing", kind: "pdf", role_key: "drawing" }],
+      recognition: { id: "empty", status_code: "completed", quick_data: {} },
+    });
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    const first = p.draft.lines[0];
+    assert.equal(p.drawingStatus(first).label, "无可用参数");
+    globalThis.__quotationFixture.cancel = true;
+    await p.run(() => p.retryDrawing(first, true));
+    assert.ok(!f.calls.some(c => c.url.endsWith("/drawing-review/retry")));
+    globalThis.__quotationFixture.cancel = false;
+    await p.run(() => p.retryDrawing(first, true));
+    assert.deepEqual(f.calls.at(-1).data, { version_no: 1, line_id: first.id, recognition_id: "empty", supplement_paddle: true });
+    assert.equal(first.recognition.status_code, "queued");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("草稿单行重试保留未保存输入，其他货品不重新识别", async () => {
+  const f = await fixture(state => {
+    state.server.status_code = "draft";
+    state.server.customer_id = "customer";
+    state.server.lines.length = 2;
+    for (const line of state.server.lines) Object.assign(line, {
+      files: [{ attachment_id: line.id, kind: "pdf", name: "P1.pdf", role_key: "drawing" }],
+      recognition: { id: line.id + "-failed", status_code: "failed" },
+    });
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    const [first, second] = p.draft.lines;
+    first.customer_material = "6061";
+    assert.equal(p.canRetryDrawing(first), true);
+    await p.run(() => p.retryDrawing(first));
+    assert.deepEqual(f.calls.at(-1).data, { version_no: 1, line_id: first.id, recognition_id: first.id + "-failed" });
+    assert.equal(first.customer_material, "6061");
+    assert.equal(first.recognition.status_code, "queued");
+    assert.equal(p.canRetryDrawing(first), false);
+    assert.equal(second.recognition.status_code, "failed");
+    assert.equal(p.canRetryDrawing(second), true);
+    second.files[0].attachment_id = "replacement";
+    assert.equal(p.canRetryDrawing(second), false);
+    assert.ok(!f.calls.some(c => c.method === "put"));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("业务员仅凭询价管理权限审核草稿，确认前不自动覆盖客户要求", async () => {
+  const f = await fixture(state => {
+    state.principal.permissions = ["mes:quotation:list", "mes:quotation:manage"];
+    state.server.customer_id = "customer";
+    state.server.status_code = "draft";
+    state.server.lines.length = 1;
+    Object.assign(state.server.lines[0], {
+      files: [{ attachment_id: "file", kind: "pdf", name: "P1.pdf", role_key: "drawing" }],
+      recognition: { id: "task", status_code: "completed", quick_data: { material: "6061" } },
+    });
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    assert.equal(p.price, false);
+    assert.equal(p.showDrawingReview, true);
+    assert.equal(p.canRetryDrawing(p.draft.lines[0]), false);
+    p.onlyDrawingIssues = true;
+    assert.equal(p.visibleLines.length, 1);
+    p.reviewRow = p.visibleLines[0];
+    assert.equal(p.reviewRow.customer_material, "6082");
+    assert.equal(p.drawingStatus(p.reviewRow).label, "1 项差异");
+    await p.confirmDrawing({ customer_material: "6061" });
+    assert.equal(f.calls.at(-1).data.lines[0].confirm_recognition_id, "task");
+    assert.equal(p.draft.lines[0].customer_material, "6061");
+    assert.equal(p.visibleLines.length, 0);
+    assert.equal(p.drawingStatus(p.draft.lines[0]).confirmed, true);
   } finally {
     f.cleanup();
   }

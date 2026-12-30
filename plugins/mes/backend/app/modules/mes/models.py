@@ -86,6 +86,7 @@ class MesWorkOrder(SQLModel, table=True):
     heat_treatment_snapshot: str | None = Field(default=None, max_length=256, sa_column_kwargs={"comment": "本货品热处理要求快照；自由文本不进入 AI"})
     product_note: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "货品备注；供工单卡打印，与内部工单说明分开，不进入 AI"})
     surface_treatment_snapshot: str | None = Field(default=None, max_length=500, sa_column_kwargs={"comment": "本货品表面处理要求快照；自由文本不进入 AI"})
+    cutting_materials_snapshot: list[dict] | None = Field(default=None, sa_type=JSONB, sa_column_kwargs={"comment": "生成工单时的报价用料参考快照，含来源标识、名称、图号、材料、毛坯规格、单件用量和单位，不含成本"})
     process_requirement_snapshot: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "本货品工艺要求快照；不随档案修改，自由文本不进入 AI"})
     outsourced_due_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "本货品外协预计回厂时间；未知为空，不推断为客户交期"})
     work_order_no: str = Field(max_length=64, nullable=False, sa_column_kwargs={"comment": "生产工单号；组织内唯一"})
@@ -215,6 +216,9 @@ class MesWorkOrderOperation(SQLModel, table=True):
     is_quality_required: bool = Field(default=False, nullable=False, sa_column_kwargs={"server_default": text("false"), "comment": "是否需要质量检验或放行"})
     is_equipment_required_snapshot: bool | None = Field(default=None, sa_column_kwargs={"comment": "工程确认时是否占用本厂机器的快照；空为待确认，不以设备外键空值推断人工工序"})
     purchase_kind_key: str | None = Field(default=None, max_length=24, sa_column_kwargs={"comment": "按图采购方式，semi 为外采半成品，blank 为毛坯，空为普通工序"})
+    purchase_usage: Decimal | None = Field(default=None, sa_type=Numeric(18, 3), sa_column_kwargs={"comment": "每单位成品的下料用量，单位见 purchase_unit_code，空按 1"})
+    purchase_unit_code: str | None = Field(default=None, max_length=64, sa_column_kwargs={"comment": "下料计量单位，字典 md_unit，空沿用工单单位"})
+    purchase_source_key: str | None = Field(default=None, max_length=32, sa_column_kwargs={"comment": "工单用料快照内的来源标识，空为手工下料"})
     purchase_material: str | None = Field(default=None, max_length=256, sa_column_kwargs={"comment": "工序指定的下料材料名称或牌号，空时沿用工单货品材料"})
     purchase_specification: str | None = Field(default=None, max_length=128, sa_column_kwargs={"comment": "工单指定的下料规格，含尺寸及加工余量"})
     is_predecessor_ready: bool = Field(default=True, nullable=False, sa_column_kwargs={"server_default": text("true"), "comment": "当前前置任务是否满足；仅为缓存提示，执行时必须再次校验"})
@@ -228,6 +232,32 @@ class MesWorkOrderOperation(SQLModel, table=True):
     updated_by: UUID | None = audit_user_field("修改人")
     deleted_at: datetime | None = deleted_at_field()
     deleted_by: UUID | None = audit_user_field("删除人；与删除时间同时出现")
+    flex_form: dict[str, Any] = flex_form_field()
+
+
+class MesCuttingLine(SQLModel, table=True):
+    __tablename__ = "mes_cutting_line"
+    __table_args__ = (
+        Index("uk_mes_cutting_line_operation_id_sequence_no", "operation_id", "sequence_no", unique=True),
+        CheckConstraint("usage > 0", name="positive_usage"),
+        {"comment": "一道采购下料工序的一项材料，按明细独立采购，随所属工序保留历史"},
+    )
+
+    id: UUID = id_field()
+    org_id: UUID = org_field()
+    operation_id: UUID = Field(foreign_key="mes_work_order_operation.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属下料工序"})
+    sequence_no: int = Field(sa_column_kwargs={"comment": "工序内材料行序号，从1开始"})
+    source_key: str | None = Field(default=None, max_length=32, sa_column_kwargs={"comment": "工单报价用料快照内来源标识，空为手工新增"})
+    material: str = Field(max_length=256, sa_column_kwargs={"comment": "工艺确认的下料材料名称或牌号"})
+    specification: str | None = Field(default=None, max_length=128, sa_column_kwargs={"comment": "工艺确认的毛坯规格及加工余量"})
+    usage: Decimal = Field(sa_type=Numeric(18, 3), sa_column_kwargs={"comment": "单件成品所需用量，单位见 unit_code"})
+    unit_code: str = Field(max_length=64, sa_column_kwargs={"comment": "下料单位，字典 md_unit"})
+    is_quality_required: bool = Field(sa_column_kwargs={"comment": "是否需要来料质检"})
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "本项采购合格足额入库时间"})
+    created_at: datetime = created_at_field()
+    created_by: UUID | None = audit_user_field("创建人")
+    updated_at: datetime = updated_at_field()
+    updated_by: UUID | None = audit_user_field("修改人")
     flex_form: dict[str, Any] = flex_form_field()
 
 

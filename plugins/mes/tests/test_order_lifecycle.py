@@ -151,6 +151,59 @@ def test_withdrawn_order_stops_all_tasks(monkeypatch):
     assert order.released_at is None and task.version_no == 2
 
 
+def test_configure_quote_cutting_with_overrides(monkeypatch):
+    import app.modules.mes.order_service as module
+    from app.modules.mes.purchase_service import Cutting
+    from unittest.mock import AsyncMock
+    user, order, _, commits, records = lifecycle_fixture(monkeypatch, "draft")
+    order.cutting_materials_snapshot = [dict(source_key="component:1", name="轴", drawing_no="C1",
+        material="铝", specification="Φ10 × 15 mm", usage="2")]
+    monkeypatch.setattr(module, "get_active_item", AsyncMock(return_value=SimpleNamespace(
+        id=order.product_item_id, item_no="P1", item_name="产品", unit_code="pcs")))
+    body = WorkOrderUpdate(work_order_no=order.work_order_no, product_item_id=order.product_item_id,
+        planned_quantity=10, version_no=1, operations=[dict(operation_no="10", operation_name="下料",
+        purchase_kind_key="blank", purchase_source_key="component:2", purchase_usage=3,
+        purchase_material="钢", purchase_specification="Φ12 × 18 mm", purchase_unit_code="pcs")])
+    with pytest.raises(AppException, match="下料来源"):
+        asyncio.run(order_service.update(order.id, body, user))
+    assert not commits
+    body.operations[0].purchase_source_key = "component:1"
+    asyncio.run(order_service.update(order.id, body, user))
+    task = next(row for row in records if isinstance(row, MesWorkOrderOperation))
+    demand = Cutting(task, order).summary()
+    assert demand["material_source"] == "组件 · 轴 · C1"
+    assert (demand["quantity"], demand["material"], demand["specification"]) == (30, "钢", "Φ12 × 18 mm")
+    assert order.cutting_materials_snapshot[0]["material"] == "铝"
+
+
+def test_configure_one_cutting_operation_with_all_materials(monkeypatch):
+    from app.modules.mes.models import MesCuttingLine
+    import app.modules.mes.order_service as module
+    from unittest.mock import AsyncMock
+    user, order, _, commits, records = lifecycle_fixture(monkeypatch, "draft")
+    order.cutting_materials_snapshot = [dict(source_key=k) for k in ("main", "component:1", "additional:1")]
+    monkeypatch.setattr(module, "get_active_item", AsyncMock(return_value=SimpleNamespace(
+        id=order.product_item_id, item_no="P1", item_name="产品", unit_code="pcs")))
+    lines = [dict(**m, material="铝", usage=i, unit_code="pcs", is_quality_required=i == 2)
+             for i, m in enumerate(order.cutting_materials_snapshot, 1)]
+    op = dict(operation_no="10", operation_name="下料", purchase_kind_key="blank", purchase_lines=lines)
+    body = WorkOrderUpdate(work_order_no=order.work_order_no, product_item_id=order.product_item_id,
+        planned_quantity=10, version_no=1, operations=[op, dict(op, operation_no="20")])
+    with pytest.raises(AppException, match="一道采购下料"):
+        asyncio.run(order_service.update(order.id, body, user))
+    body.operations.pop()
+    missing = body.operations[0].purchase_lines.pop()
+    with pytest.raises(AppException, match="全部报价用料"):
+        asyncio.run(order_service.update(order.id, body, user))
+    body.operations[0].purchase_lines.append(missing)
+    asyncio.run(order_service.update(order.id, body, user))
+    task, = [r for r in records if isinstance(r, MesWorkOrderOperation)]
+    materials = [r for r in records if isinstance(r, MesCuttingLine)]
+    assert len(commits) == 1 and task.purchase_source_key == "bundle"
+    assert [r.operation_id for r in materials] == [task.id] * 3
+    assert [r.usage for r in materials] == [1, 2, 3]
+
+
 def test_different_manager_can_configure_then_publish_an_unconfigured_product(monkeypatch):
     import app.modules.mes.order_service as module
     user, order, _, commits, records = lifecycle_fixture(monkeypatch, "draft")

@@ -50,6 +50,8 @@ def test_quick_geometry_and_conflict():
                               [dict(key="area_mm2", value="3000"), dict(key="length_mm", value="100")]}}
     data = quick_summary(result)
     assert data["stock_mm"] == [150,155,155] and data["density"] == 2.7
+    assert data["drawing_bounds"] == [100, None, None] and data["bounds"] == [144.5, 149, 149]
+    assert any("包围盒" in warning for warning in data["warnings"])
     assert "weight_kg" not in data and data["warnings"]
     assert data["area_mm2"] == 144684.734304 and data["volume_mm3"] == 344026.883689
     result["geometry"]["preview_only"] = True

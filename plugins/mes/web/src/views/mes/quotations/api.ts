@@ -27,6 +27,8 @@ export function assignRoles(files: QuoteFile[]) {
   return result;
 }
 export type QuickData = {
+  drawing_bounds?: (number | null)[];
+  model_material?: string;
   material?: string;
   treatment?: string;
   heat_treatment?: string;
@@ -51,7 +53,14 @@ export type CncRecord = {
   status_code: string;
   stage: string;
 };
-export type Recognition = Pick<CncRecord, "id" | "stage" | "status_code" | "created_at" | "quick_data">;
+export type Recognition = Pick<CncRecord, "id" | "stage" | "status_code" | "created_at" | "quick_data"> & {
+  has_retained_data?: boolean;
+  reviewed_at?: string | null;
+};
+export function canSupplement(line: QuoteLine) {
+  return !!line.id && !!line.recognition && ["completed", "failed", "cancelled"].includes(line.recognition.status_code)
+    && line.files.some(file => file.role_key === "drawing" || (!file.role_key && file.kind === "pdf"));
+}
 export type CncProgress = {
   lines: { id: string; cnc_records?: CncRecord[]; recognition?: Recognition }[];
 };
@@ -163,6 +172,7 @@ export type QuoteLine = {
   quantity: number;
   unit_name: string;
   customer_material: string;
+  customer_dimensions?: string;
   heat_treatment: string;
   surface_treatment: string;
   note: string;
@@ -219,6 +229,7 @@ export type QuoteLineProgress = {
   total: number;
 };
 export type Quote = {
+  review_message?: string;
   manual_exchange_rate?: number | string | null;
   can_export?: boolean;
   can_manage?: boolean;
@@ -381,6 +392,7 @@ export function requirements(quote: Quote) {
       quantity: line.quantity,
       unit_name: line.unit_name,
       customer_material: line.customer_material,
+      customer_dimensions: line.customer_dimensions ?? "",
       heat_treatment: line.heat_treatment ?? "",
       surface_treatment: line.surface_treatment,
       note: line.note,
@@ -424,6 +436,7 @@ export const newLine = (): QuoteLine => ({
   quantity: 1,
   unit_name: "件",
   customer_material: "",
+  customer_dimensions: "",
   heat_treatment: "",
   surface_treatment: "",
   note: "",
