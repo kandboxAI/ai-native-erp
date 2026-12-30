@@ -48,16 +48,21 @@ def base_member_condition(user, base_id, org_id, *, include_readers=False):
     ).correlate_except(base).exists()
 
 
+# 已启用独占授权的业务库在所属插件停用时也不能回退到普通授权。
+EXCLUSIVE_OWNERS = ("mini.project", "mini.finance")
+
+
 def project_access(user, base_id, org_id, operation):
-    """项目库只接受业务成员授权，未加载业务插件时不回退到普通授权。"""
+    """业务独占库只接受所属业务授权。"""
     from sqlalchemy.orm import aliased
     from sqlmodel import select
     from .models import KbKnowledgeBase
     base = aliased(KbKnowledgeBase)
-    provider = providers(operation).get("mini.project")
-    allowed = provider(user, base.owner_entity_id, base.org_id) if provider else False
+    checks = providers(operation)
+    allowed = or_(False, *(and_(base.owner_key == key, checks[key](user, base.owner_entity_id, base.org_id))
+                           for key in EXCLUSIVE_OWNERS if key in checks))
     return select(base.id).where(
-        base.id == base_id, base.org_id == org_id, base.owner_key == "mini.project",
+        base.id == base_id, base.org_id == org_id,
         base.deleted_at.is_(None), base.is_active.is_(True), allowed,
     ).correlate_except(base).exists()
 
@@ -67,5 +72,5 @@ def restrict_project(user, base_id, org_id, operation, ordinary=True):
     from sqlmodel import select
     from .models import KbKnowledgeBase
     base = aliased(KbKnowledgeBase)
-    project = select(base.id).where(base.id == base_id, base.owner_key == "mini.project").correlate_except(base).exists()
+    project = select(base.id).where(base.id == base_id, base.owner_key.in_(EXCLUSIVE_OWNERS)).correlate_except(base).exists()
     return or_(and_(~project, ordinary), project_access(user, base_id, org_id, operation))

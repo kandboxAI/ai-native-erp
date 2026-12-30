@@ -17,7 +17,7 @@ async def can_read(session, user, business_id):
     if "mini:access" in user.permissions:
         if await access_repository.record_org(session, user, SampleReimbursement, business_id) is not None:
             return True
-    from .employee_mcp_service import can_read_own_reimbursement
+    from .employee_self_service import can_read_own_reimbursement
     return await can_read_own_reimbursement(session, user, business_id)
 
 

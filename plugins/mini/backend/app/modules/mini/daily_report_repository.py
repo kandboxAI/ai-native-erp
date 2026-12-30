@@ -329,3 +329,46 @@ async def project_evidence(session, project, *, since, until=None, report_viewer
             )).order_by(DailyReport.report_date.desc(), DailyReport.id.desc(), ProjectTask.id)
     rows = (await session.exec(query)).all()
     return tasks, rows
+
+
+def _brief_filters(project, user_id):
+    brief = ProjectProgressBrief
+    return (brief.project_id == project.id, brief.org_id == project.org_id, alive_condition(brief),
+            or_(brief.created_by == user_id, brief.finalized_at.is_not(None)))
+
+
+async def progress_list(session, project, user_id, kind, page, page_size):
+    brief = ProjectProgressBrief
+    filters = list(_brief_filters(project, user_id))
+    if kind == "final":
+        filters.append(brief.finalized_at.is_not(None))
+    elif kind != "all":
+        filters.append(brief.is_weekly.is_(kind == "weekly"))
+    count = (await session.exec(select(func.count()).select_from(brief).where(*filters))).one()
+    query = select(brief).options(load_only(brief.id, brief.revision, brief.created_by, brief.question_text,
+        brief.is_weekly, brief.period_start, brief.period_end, brief.generated_at, brief.finalized_at)
+    ).where(*filters).order_by(brief.generated_at.desc(), brief.id.desc())
+    return count, (await session.exec(query.offset((page - 1) * page_size).limit(page_size))).all()
+
+
+async def progress_record(session, project, user_id, brief_id, *, lock=False):
+    query = select(ProjectProgressBrief).where(ProjectProgressBrief.id == brief_id, *_brief_filters(project, user_id))
+    return (await session.exec(query.with_for_update() if lock else query)).first()
+
+
+async def progress_sources(session, project, brief_id):
+    source = ProjectProgressSource
+    query = select(source, ProjectTask.task_name, DailyReport.report_date).select_from(source).outerjoin(
+        ProjectTask, and_(ProjectTask.id == source.task_id, ProjectTask.project_id == project.id,
+                          ProjectTask.org_id == project.org_id, alive_condition(ProjectTask))
+    ).outerjoin(DailyReport, and_(DailyReport.id == source.report_id, DailyReport.org_id == project.org_id,
+                                  DailyReport.status_code == "submitted", alive_condition(DailyReport))
+    ).where(source.brief_id == brief_id, source.org_id == project.org_id, alive_condition(source)).order_by(source.id)
+    return (await session.exec(query)).all()
+
+
+async def has_final_week(session, project, start):
+    brief = ProjectProgressBrief
+    query = select(brief.id).where(brief.project_id == project.id, brief.org_id == project.org_id,
+        brief.period_start == start, brief.finalized_at.is_not(None), alive_condition(brief))
+    return (await session.exec(query)).first() is not None

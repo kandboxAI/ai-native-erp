@@ -84,7 +84,7 @@
 验收要点：
 
 - 不保留 `sample_app` API 路径、权限键、菜单键或插件兼容标识。
-- 使用 `mini:access`、`mini:history` 等 Mini 权限键。
+- 使用 `mini:access`、`mini:bank:archive` 等 Mini 权限键。
 - Mini 租户和插件绑定处于启用状态。
 - 旧 `sample_app` 租户入口停用；旧 schema 如需保留，只能作为不可用历史数据，不作为兼容入口。
 - 重新执行 Mini migration 和 demo seed。

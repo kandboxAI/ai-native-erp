@@ -3,7 +3,6 @@ from sqlalchemy import case, func, String, cast
 from sqlmodel import select
 from app.auth.scope_filters import scoped_conditions
 from app.modules.organization.models import SysOrg
-from .import_models import FinanceImportRow
 
 async def organizations(session, user, selected=None, permission="mini:access"):
     query = select(SysOrg.id, SysOrg.org_name).where(*scoped_conditions(SysOrg, user, permission), SysOrg.is_active.is_(True))
@@ -16,13 +15,6 @@ async def record_org(session, user, model, identity, selected=None):
     if selected is not None:
         query = query.where(model.org_id == selected)
     return (await session.exec(query)).first()
-
-async def history(session, user, selected=None):
-    query = select(FinanceImportRow).where(*scoped_conditions(FinanceImportRow, user, "mini:history"), *scoped_conditions(FinanceImportRow, user, "mini:access"))
-    if selected is not None:
-        query = query.where(FinanceImportRow.org_id == selected)
-    return list((await session.exec(query.order_by(FinanceImportRow.org_id, FinanceImportRow.sheet_name, FinanceImportRow.row_no))).all())
-
 
 def finance_query_filters(model, user):
     """与经营列表一致，仅允许已授权、未删除且启用的付款组织。"""

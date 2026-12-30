@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { projectLocation, projectSection, projectViews } from "../src/views/mini/components/projectNavigation.ts";
 
-test("项目内十二种视图分为九个栏目，深链接保留任务与筛选条件", () => {
-  assert.equal(new Set(projectViews.map(projectSection)).size, 9);
+test("项目内十一种视图分为八个栏目，深链接保留任务与筛选条件", () => {
+  assert.equal(new Set(projectViews.map(projectSection)).size, 8);
+  assert.ok(!projectViews.includes("progress"));
   assert.equal(projectSection("wbs"), "list");
   assert.equal(projectSection("board"), "list");
   assert.equal(projectSection("calendar"), "gantt");

@@ -8,8 +8,7 @@ from . import bank_repository as repo, social_repository, scoped_service
 from .models import SampleCashEntry
 
 KINDS = {"salary": "工资", "social": "社保", "housing": "公积金", "tax": "个税"}
-SOURCES = {"payroll": "工资", "social_bill": "社保及公积金", "reimbursement": "员工报销",
-           "loan": "借款", "loan_repayment": "还款", "fixed_cost": "固定成本"}
+SOURCES = {"loan": "借款", "loan_repayment": "还款", "fixed_cost": "固定成本"}
 
 
 PENDING = "待指定用途"

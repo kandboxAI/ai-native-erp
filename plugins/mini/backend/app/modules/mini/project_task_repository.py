@@ -10,7 +10,7 @@ from app.modules.masterdata.models import MdPerson
 from app.modules.organization.models import SysOrg
 
 from .task_outline import progress_for
-from .employee_mcp_models import EmployeeUser
+from .employee_self_models import EmployeeUser
 from .models import ProjectEmployee, ProjectSubtask, ProjectTask, ProjectTaskActivity, ProjectTaskTag, ProjectTaskParticipant, SampleEmployee, SampleProject
 
 

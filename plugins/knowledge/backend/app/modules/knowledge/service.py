@@ -1086,6 +1086,8 @@ async def write_grant(payload, user):
     async with get_session_context() as session:
         await repo.require_access_schema(session)
         document, base = await grant_target(session, payload, user, for_update=True)
+        if getattr(base, "owner_key", None) == "mini.finance":
+            raise AppException("财务知识库仅按本组织财务权限开放", 409)
         if getattr(base, "owner_key", None) == "mini.project":
             raise AppException("项目关联知识库的成员权限请在项目设置中管理", status_code=409)
         if not await repo.grant_subject_exists(session, payload, user):
@@ -1109,6 +1111,8 @@ async def batch_grants(payload, user):
             if len(records) != len(payload.document_ids):
                 raise AppException("所选文档已删除或不在管理范围内，请刷新后重试", status_code=404)
             targets = [(document, base) for document, base, _connection in records]
+        if any(getattr(base, "owner_key", None) == "mini.finance" for _, base in targets):
+            raise AppException("财务知识库仅按本组织财务权限开放", 409)
         if any(getattr(base, "owner_key", None) == "mini.project" for _, base in targets):
             raise AppException("项目关联知识库的成员权限请在项目设置中管理", status_code=409)
         subjects = ([{"user_id": item} for item in payload.user_ids] + [{"role_id": item} for item in payload.role_ids]
@@ -1296,7 +1300,7 @@ async def base_business_members(item_id, user):
         await repo.require_access_schema(session)
         base = await get(session, KbKnowledgeBase, item_id, user, AUTHORIZATION)
         owner_key = getattr(base, "owner_key", None)
-        managed_by_owner = owner_key == "mini.project"
+        managed_by_owner = owner_key in business_scope.EXCLUSIVE_OWNERS
         if not base.is_active or not owner_key:
             return {"is_managed_by_owner": managed_by_owner, "owner_key": owner_key, "members": []}
         provider = business_scope.providers("BASE_MEMBER_DETAILS").get(owner_key)

@@ -69,19 +69,20 @@ HR_TABLES = {
     "mini_employee_user",
     "mini_pay_setting",
     "mini_payroll",
-    "mini_payroll_payment",
+    "mini_payroll_allocation",
     "mini_payslip",
     "mini_salary",
     "mini_social_basis",
-    "mini_social_bill",
-    "mini_social_bill_line",
     "mini_social_plan",
     "mini_tax_bracket",
 }
 PROJECT_TABLES = {
     "mini_daily_report",
+    "mini_milestone_task",
+    "mini_requirement_task",
+    "mini_task_dependency",
+    "mini_material_version",
     "mini_contract",
-    "mini_import_row",
     "mini_project",
     "mini_project_task",
     "mini_project_task_tag",
@@ -92,6 +93,9 @@ PROJECT_TABLES = {
 }
 FINANCE_TABLES = {
     "mini_account",
+    "mini_bank_binding",
+    "mini_bank_draft",
+    "mini_bank_line",
     "mini_account_balance",
     "mini_cash_entry",
     "mini_fixed_cost",
@@ -125,7 +129,7 @@ def classify_table(schema: str, table: str) -> str:
         return "person"
     if table in HR_TABLES:
         return "hr"
-    if table in PROJECT_TABLES:
+    if table in PROJECT_TABLES or table.startswith(("mini_project_", "mini_daily_report_")):
         return "project"
     if table in FINANCE_TABLES:
         return "finance"

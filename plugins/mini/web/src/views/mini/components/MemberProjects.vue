@@ -67,7 +67,7 @@ onMounted(load);
         <template #status="{ row }">{{ statuses[row.status_code] || row.status_code }}</template>
         <template #actions="{ row }">
           <el-button link type="primary" @click="router.push(projectLocation(router, row.id, 'list'))">任务列表</el-button>
-          <el-button v-if="row.is_manager" link type="primary" @click="router.push(projectLocation(router, row.id, 'progress'))">分析与周报</el-button>
+          <el-button v-if="row.is_manager" link type="primary" @click="router.push(projectLocation(router, row.id, 'overview', { analysis: '1' }))">分析与周报</el-button>
         </template>
       </BusinessTable>
     </section>

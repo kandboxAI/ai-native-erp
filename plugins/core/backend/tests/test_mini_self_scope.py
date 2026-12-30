@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import dialect
 
 from app.core.exceptions import AppException
 from app.modules.mini import repository
-from app.modules.mini import employee_mcp_repository as claims_repo
+from app.modules.mini import employee_self_repository as claims_repo
 from app.modules.mini import scoped_service
 from app.modules.mini.viewer_context import MiniViewerProfile, coerce_mini_viewer
 
@@ -81,15 +81,13 @@ def test_catalog_opens_shared_pages_without_retired_self_menus():
 
     removed = {"MiniSelfRoot", "MiniSelfHome", "MiniSelfExpense", "MiniSelfSoftware", "MiniSelfAi"}
     keys = {item.key for item in MENUS}
-    assert {"MiniAiConnect", "MiniPayroll", "MiniCashClaims"} <= keys
+    assert {"MiniPayroll", "MiniCashClaims"} <= keys
     assert not keys.intersection(removed)
     assert not removed.intersection(retired_menu_keys())
     defaults = default_menu_permissions()
-    for key in ("MiniAiConnect", "MiniPayroll", "MiniCashClaims"):
+    for key in ("MiniPayroll", "MiniCashClaims"):
         assert "mini:reimbursement:self" in defaults[key]
-    ai = next(item for item in MENUS if item.key == "MiniAiConnect")
-    home = next(item for item in MENUS if item.key == "MiniHome")
-    assert ai.parent_key == "MiniRoot" and ai.sort_no < home.sort_no
+    assert "MiniAiConnect" not in keys
 
 
 def test_reimbursement_page_can_limit_to_one_employee():

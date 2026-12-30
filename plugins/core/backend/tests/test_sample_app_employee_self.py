@@ -1,76 +1,21 @@
-"""员工 MCP 的协议、本人鉴权、确认与幂等；禁止连接实际数据库/OSS。"""
+"""员工自助、本人鉴权、确认与幂等；禁止连接实际数据库/OSS。"""
 import asyncio
-import json
-import shutil
-import subprocess
-from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
-import jwt
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.dialects.postgresql import dialect
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
-from app.modules.mini import employee_mcp_service as service, employee_mcp_protocol as protocol
-from app.modules.mini import employee_mcp_repository as repo, employee_mcp_auth as auth
-from app.modules.mini.employee_mcp_schemas import PrepareBody, InvoiceDescription
-from app.modules.mini.employee_mcp_models import EmployeeUser, EmployeeExpenseRequest, EmployeeExpenseFile, EmployeeExpenseInvoice
-from app.modules.mini.employee_mcp_manifest import manifest_hash
-
-
-def test_employee_portal_confirmation_and_interrupted_upload_retry():
-    from app.modules.mini.employee_mcp_portal import JAVASCRIPT
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("需要 Node 执行页面脚本")
-    result = subprocess.run([node, str(Path(__file__).with_name("employee_portal_ui.mjs"))],
-                            input=json.dumps(JAVASCRIPT), text=True, encoding="utf-8", capture_output=True, timeout=15)
-    assert result.returncode == 0, result.stderr
-
-
-def test_portal_connection_remains_available_when_token_is_denied():
-    from app.modules.mini.employee_mcp_portal import JAVASCRIPT
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("需要 Node 执行页面脚本")
-    harness = r'''
-const vm = require("node:vm"), assert = require("node:assert/strict");
-const elements = new Map(), copied = [];
-const element = id => {
- if (!elements.has(id)) elements.set(id, {value:"",hidden:true,disabled:false,textContent:"",classList:{toggle(){}}});
- return elements.get(id);
-};
-const context = vm.createContext({URLSearchParams, location:{search:""},
- document:{getElementById:element,querySelectorAll:()=>[]},
- navigator:{clipboard:{writeText:async text=>copied.push(text)}},
- fetch:async path=>({ok:path!=="/employee/token",json:async()=>
- path==="/employee/connection"?{mcp_url:"https://employee.example.com/mcp/mini/employee"}:
- path==="/employee/token"?{message:"尚未绑定"}:{captcha_id:"test",image:"test"}})
-});
-vm.runInContext(SOURCE,context);
-(async()=>{
- await vm.runInContext("loadConnection()",context);
- await element("copyUrl").onclick();
- assert.equal(copied[0],"https://employee.example.com/mcp/mini/employee");
- await element("copyConfig").onclick();
- const config=JSON.parse(copied[1]).mcpServers.kuaihe_employee;
- assert.equal(config.headers.Authorization,"Bearer <短期凭证>");
- assert.equal(config.url,copied[0]);
- await element("issue").onclick();
- assert.equal(element("message").textContent,"尚未绑定");
- assert.equal(element("mcpUrl").value,copied[0]);
- assert.equal(element("credential").hidden,true);
- assert.equal(element("copyUrl").disabled,false);
-})().catch(error=>{console.error(error);process.exitCode=1;});
-'''.replace("SOURCE", json.dumps(JAVASCRIPT))
-    result = subprocess.run([node, "-"], input=harness, text=True, encoding="utf-8", capture_output=True, timeout=15)
-    assert result.returncode == 0, result.stderr
+from app.modules.mini import employee_self_service as service
+from app.modules.mini import employee_self_repository as repo
+from app.modules.mini.employee_self_schemas import PrepareBody, InvoiceDescription
+from app.modules.mini.employee_self_models import EmployeeUser, EmployeeExpenseRequest, EmployeeExpenseFile, EmployeeExpenseInvoice
+from app.modules.mini.employee_self_manifest import manifest_hash
 
 
 def run(coro):
@@ -88,7 +33,7 @@ def env(monkeypatch):
     row = SimpleNamespace(id=uuid4(), user_id=user.user_id, employee_id=person.id, org_id=person.org_id,
         request_key="stable-key", subject="出差", amount=Decimal("10.00"), occurred_on=utc_now().date(),
         expires_at=utc_now()+timedelta(hours=1), approved_at=None, reimbursement_id=None,
-        invoice_manifest_hash=manifest_hash([invoice]), status_code="ready", source_code="mcp", previous_request_id=None)
+        invoice_manifest_hash=manifest_hash([invoice]), status_code="ready", source_code="agent", previous_request_id=None)
     session = SimpleNamespace(commit=AsyncMock(), flush=AsyncMock(), add=Mock())
     @asynccontextmanager
     async def context():
@@ -120,7 +65,7 @@ def test_missing_subject_asks_without_db_write(env):
 
 @pytest.mark.parametrize("existing,adding,allowed", [(0, 50, True), (49, 1, True), (50, 1, False), (49, 2, False)])
 def test_invoice_tickets_count_existing_attachments(env, monkeypatch, existing, adding, allowed):
-    from app.modules.mini.employee_mcp_schemas import InvoiceDescription
+    from app.modules.mini.employee_self_schemas import InvoiceDescription
     env.row.status_code = "preparing"
     declared = [SimpleNamespace(file_name=f"invoice-{i}.pdf", file_size=100, content_type="application/pdf",
                  content_md5=str(i).zfill(24), file_id=uuid4() if i < existing else None) for i in range(50)]
@@ -290,7 +235,7 @@ def test_upload_ticket_rejects_any_change_to_declared_original(env, monkeypatch,
     env.session.commit.assert_not_awaited()
 
 
-@pytest.mark.parametrize("state", ["ready", "approved", "superseded", "legacy", "submitted"])
+@pytest.mark.parametrize("state", ["ready", "approved", "superseded", "submitted"])
 def test_frozen_or_obsolete_requests_reject_upload_endpoints(env, monkeypatch, state):
     env.row.status_code = state
     issue, complete = AsyncMock(), AsyncMock()
@@ -350,7 +295,7 @@ def test_prepare_new_version_invalidates_old_version_atomically(env):
     assert env.row.status_code == "superseded"
     assert result["previous_request_id"] == str(old_id) and result["request_status"] == "preparing"
     created = next(call.args[0] for call in env.session.add.call_args_list if isinstance(call.args[0], EmployeeExpenseRequest))
-    assert created.invoice_manifest_hash == manifest_hash([env.invoice]) and created.source_code == "mcp"
+    assert created.invoice_manifest_hash == manifest_hash([env.invoice]) and created.source_code == "agent"
     assert any(isinstance(call.args[0], EmployeeExpenseInvoice) for call in env.session.add.call_args_list)
     env.session.commit.assert_awaited_once()
     for operation in (service.approve, service.submit):
@@ -392,7 +337,7 @@ def test_manual_return_to_edit_invalidates_old_confirmation(env):
     service.files.bind.assert_not_awaited()
 
 
-def test_mcp_request_cannot_use_manual_edit_endpoint(env):
+def test_agent_request_cannot_use_manual_edit_endpoint(env):
     with pytest.raises(AppException):
         run(service.revise_manual(env.user, env.row.id))
     env.session.commit.assert_not_awaited()
@@ -405,27 +350,6 @@ def test_submit_rechecks_original_manifest_after_human_approval(env):
         run(service.submit(env.user, env.row.id))
     service.repository.add_reimbursement.assert_not_awaited()
     env.session.commit.assert_not_awaited()
-
-
-def test_review_markup_has_no_file_picker_or_upload_button():
-    from app.modules.mini.employee_mcp_portal import HTML
-    review = HTML.split('<section id="expense"', 1)[1].split('<section id="pairing"', 1)[0]
-    assert 'type="file"' not in review and 'id="upload"' not in review and 'id="invoices"' not in review
-    assert 'id="editManual"' in review and 'id="copyAiRevision"' in review
-
-
-def test_protocol_unknown_and_malformed_tools_never_dispatch(env):
-    assert run(protocol.dispatch({"id":1,"method":"tools/call","params":{"name":"sql"}}, env.user, "http://localhost"))["error"]["code"] == -32602
-    result = run(protocol.dispatch({"id":1,"method":"tools/call","params":{"name":"submit_reimbursement","arguments":{"request_id":str(env.row.id),"employee_id":str(uuid4())}}}, env.user,"http://localhost"))
-    assert result["error"]["code"] == -32602
-    service.repository.add_reimbursement.assert_not_awaited()
-
-
-def test_protocol_hides_person_name_and_download_capability():
-    result = protocol.tool_data({"status":"awaiting_confirmation", "employee_name":"private-name",
-                                "attachments":[{"id":"one","file_name":"invoice.pdf","url":"signed-download-secret","content_md5":"digest"}]})
-    assert "employee_name" not in result
-    assert "url" not in result["attachments"][0]
 
 
 def test_models_have_comments_fks_and_bounded_names():
@@ -441,7 +365,7 @@ def test_models_have_comments_fks_and_bounded_names():
     assert next(iter(EmployeeExpenseFile.__table__.c.file_id.foreign_keys)).ondelete == "CASCADE"
     assert next(iter(EmployeeExpenseInvoice.__table__.c.file_id.foreign_keys)).ondelete == "SET NULL"
     for name in ("source_code", "status_code"):
-        assert str(EmployeeExpenseRequest.__table__.c[name].server_default.arg) == "'legacy'"
+        assert EmployeeExpenseRequest.__table__.c[name].server_default is None
 
 
 def test_repository_uses_explicit_self_filter_and_row_lock():
@@ -471,14 +395,14 @@ def test_portal_history_lists_employee_requests_across_expense_orgs():
 
 def test_portal_history_uses_live_status_and_hides_unavailable_receipts(env, monkeypatch):
     active = SimpleNamespace(**vars(env.row))
-    receipt = SimpleNamespace(**{**vars(env.row), "id": uuid4(), "status_code": "posted",
+    receipt = SimpleNamespace(**{**vars(env.row), "id": uuid4(), "status_code": "paid",
                                 "amount": Decimal("99.00"), "subject": "正式报销内容"})
     query = AsyncMock(return_value=[active])
     monkeypatch.setattr(repo, "own_recent_requests", query)
     formal_query = AsyncMock(return_value=(1, [receipt]))
     monkeypatch.setattr(repo, "page_own_reimbursements", formal_query)
     data = run(service.recent_requests(env.user, page=1, page_size=20))
-    assert {item["status"] for item in data["items"]} == {"awaiting_confirmation", "posted"}
+    assert {item["status"] for item in data["items"]} == {"awaiting_confirmation", "paid"}
     formal = next(item for item in data["items"] if item["reimbursement_id"])
     assert formal["request_id"] is None and formal["subject"] == "正式报销内容" and formal["amount"] == "99.00"
     formal_query.assert_awaited_once_with(env.session, env.person.id, page=1, page_size=20)
@@ -490,7 +414,7 @@ def test_portal_history_uses_live_status_and_hides_unavailable_receipts(env, mon
 
 def test_portal_history_keeps_drafts_only_on_first_page(env, monkeypatch):
     active = SimpleNamespace(**vars(env.row))
-    receipt = SimpleNamespace(**{**vars(env.row), "id": uuid4(), "status_code": "posted",
+    receipt = SimpleNamespace(**{**vars(env.row), "id": uuid4(), "status_code": "paid",
                                 "amount": Decimal("12.00"), "subject": "第二页正式单"})
     monkeypatch.setattr(repo, "own_recent_requests", AsyncMock(return_value=[active]))
     monkeypatch.setattr(repo, "page_own_reimbursements", AsyncMock(return_value=(25, [receipt])))
@@ -532,13 +456,13 @@ def test_formal_history_and_detail_use_employee_not_creator():
 
 
 def test_formal_detail_and_files_allow_owned_admin_entry_and_deny_other_employee(env, monkeypatch):
-    receipt = SimpleNamespace(**{**vars(env.row), "id": uuid4(), "status_code": "posted"})
+    receipt = SimpleNamespace(**{**vars(env.row), "id": uuid4(), "status_code": "paid"})
     lookup = AsyncMock(return_value=receipt)
     listing = AsyncMock(return_value=[])
     monkeypatch.setattr(repo, "own_reimbursement", lookup)
     monkeypatch.setattr(service.files, "list_for_business", listing)
     data = run(service.reimbursement_detail(env.user, receipt.id))
-    assert data["reimbursement_id"] == str(receipt.id) and data["status"] == "posted"
+    assert data["reimbursement_id"] == str(receipt.id) and data["status"] == "paid"
     lookup.assert_awaited_with(env.session, env.person.id, receipt.id)
     assert run(service.can_read_own_reimbursement(env.session, env.user, receipt.id)) is True
     lookup.return_value = None
@@ -554,86 +478,12 @@ def test_formal_detail_and_files_allow_owned_admin_entry_and_deny_other_employee
     lookup.assert_not_awaited()
 
 
-def test_mcp_token_is_not_a_normal_access_token(env, monkeypatch):
-    from app.auth import token as tokens
-    settings = SimpleNamespace(jwt_secret="unit-secret-for-mcp-tests-only-123456", access_token_audience="authenticated")
-    monkeypatch.setattr(auth, "get_settings", lambda: settings)
-    monkeypatch.setattr(tokens, "get_settings", lambda: settings)
-    now = int(__import__('time').time())
-    parent = jwt.encode({"sub":str(env.user.auth_user_id),"tenant_id":str(env.user.tenant_id),"aud":"authenticated","type":"access","iat":now,"exp":now+120}, settings.jwt_secret, algorithm="HS256")
-    issued = auth.issue_token(env.user, parent)
-    assert issued["expires_in"] == 30 * 24 * 60 * 60
-    assert issued["expires_at"] == now + issued["expires_in"]
-    claims = jwt.decode(issued["access_token"], settings.jwt_secret, algorithms=["HS256"], audience=auth.AUDIENCE)
-    assert claims["scope"] == "reimbursement:self"
-    with pytest.raises(HTTPException):
-        tokens.verify_access_token(issued["access_token"])
-
-
-def _mount_employee_apps(public_url: str):
-    """测试用：挂载同进程 MCP 与员工自助路由。"""
-    from fastapi import FastAPI
-    from app.modules.mini import employee_mcp_http as mcp_http
-    from app.modules.mini import employee_self_api as self_api
-    from app.modules.mini.employee_mcp_config import config
-
-    config.public_url = public_url.rstrip("/")
-    app = FastAPI()
-    app.include_router(mcp_http.router)
-    app.include_router(self_api.router, prefix="/api/mini")
-    return app, mcp_http, self_api
-
-
-def test_http_transport_and_confirmation_surface(env, monkeypatch):
-    from app.modules.mini import employee_mcp_http as mcp_http
-    public_url = "https://k.kuaihe.tech"
-    app, mcp_mod, self_mod = _mount_employee_apps(public_url)
-    monkeypatch.setattr(mcp_http, "enforce_fixed_window_rate_limit", AsyncMock())
-    monkeypatch.setattr(protocol, "dispatch", AsyncMock(return_value={"jsonrpc": "2.0", "id": 1, "result": {}}))
-    monkeypatch.setattr(
-        mcp_http.pairing,
-        "start",
-        AsyncMock(return_value={"device_code": "device", "browser_code": "browser-code-123456789012", "expires_in": 300}),
-    )
-    app.dependency_overrides[auth.mcp_user] = lambda: env.user
-    client = TestClient(app, base_url=public_url)
-    headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": protocol.VERSION}
-    try:
-        assert client.post("/mcp/mini/employee", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=headers).status_code == 200
-        assert client.post("/mcp/mini/employee", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=headers).status_code == 202
-        assert client.post("/mcp/mini/employee", json={"jsonrpc": "2.0", "method": "tools/call"}, headers=headers).status_code == 400
-        assert client.post("/mcp/mini/employee", json=[], headers=headers).status_code == 400
-        assert client.get("/mcp/mini/employee").status_code == 405
-        blocked = client.post("/pair/start", headers={"Origin": "https://evil.invalid"})
-        assert blocked.status_code in {403, 422}
-        assert client.post("/api/mini/employee/approve", json={"request_id": str(env.row.id)}).status_code == 401
-        assert client.get("/api/mini/employee/requests").status_code == 401
-        assert client.get("/api/mini/employee/reimbursements/" + str(env.row.id)).status_code == 401
-        assert client.post("/api/mini/employee/prepare", json={}).status_code == 401
-        assert client.post("/api/mini/employee/submit", json={"request_id": str(env.row.id)}).status_code == 401
-        assert client.post("/api/mini/employee/revise", json={"request_id": str(env.row.id)}).status_code == 401
-        from app.framework.product_branding import product_branding
-        title = product_branding()["title"]
-        connection = client.get("/api/mini/employee/connection")
-        assert connection.status_code == 200
-        payload = connection.json()["data"]
-        assert payload == {
-            "name": title + "员工报销",
-            "transport": "Streamable HTTP",
-            "mcp_url": public_url + "/mcp/mini/employee",
-            "auth_type": "Bearer",
-            "header_name": "Authorization",
-        }
-        pair = client.post("/pair/start", headers={"Origin": public_url})
-        assert pair.status_code == 200
-        assert pair.json()["verification_url"].startswith(public_url + "/mini/self/ai?browser_code=")
-    finally:
-        app.dependency_overrides.clear()
-
-
 def test_manual_prepare_source_is_server_assigned(env, monkeypatch):
     public_url = "https://k.kuaihe.tech"
-    app, _mcp_mod, self_mod = _mount_employee_apps(public_url)
+    from fastapi import FastAPI
+    from app.modules.mini import employee_self_api as auth
+    app = FastAPI()
+    app.include_router(auth.router, prefix="/api/mini")
     prepare = AsyncMock(return_value={"request_id": str(env.row.id)})
     monkeypatch.setattr(service, "prepare", prepare)
     app.dependency_overrides[auth.normal_employee] = lambda: env.user
@@ -643,15 +493,10 @@ def test_manual_prepare_source_is_server_assigned(env, monkeypatch):
                 "occurred_on": "2026-10-26", "files": [env.invoice]}
         assert client.post("/api/mini/employee/prepare", json=body).status_code == 200
         assert prepare.await_args.kwargs == {"source": "manual"}
-        assert client.post("/api/mini/employee/prepare", json={**body, "source_code": "mcp"}).status_code == 422
+        assert client.post("/api/mini/employee/prepare", json={**body, "source_code": "agent"}).status_code == 422
         assert prepare.await_count == 1
     finally:
         app.dependency_overrides.clear()
-
-
-def test_standalone_employee_mcp_process_is_retired():
-    from app.modules.mini import employee_mcp as server
-    assert server.main() == 2
 
 
 def test_portal_lists_own_software_claims():
@@ -679,7 +524,7 @@ def test_portal_pages_own_reimbursements():
 
 
 def test_change_password_rejects_mismatched_confirmation(env, monkeypatch):
-    from app.modules.mini.employee_mcp_schemas import ChangePasswordBody
+    from app.modules.mini.employee_self_schemas import ChangePasswordBody
     body = ChangePasswordBody(current_password="old-pass-1", new_password="new-pass-12", confirm_password="other")
     with pytest.raises(AppException, match="两次输入"):
         run(service.change_password(env.user, body))
@@ -692,7 +537,144 @@ def test_self_api_registers_software_and_password_routes():
     paths = {getattr(route, "path", None) for route in router.routes}
     assert "/employee/software-claims" in paths
     assert "/employee/change-password" in paths
-    assert "/employee/connection" in paths
+    assert not paths.intersection({"/employee/connection", "/employee/token", "/employee/pair"})
+    assert {"/employee/agent/evidence", "/employee/agent/expense", "/employee/agent/software"} <= paths
     keys = {item.key for item in MENUS}
-    assert "MiniAiConnect" in keys
+    assert "MiniAiConnect" not in keys
     assert not keys.intersection({"MiniSelfRoot", "MiniSelfHome", "MiniSelfExpense", "MiniSelfSoftware", "MiniSelfAi"})
+
+
+def test_agent_evidence_uses_personal_upload_receipt(env, monkeypatch):
+    from app.modules.mini import employee_agent_service as agent
+    from app.modules.mini.employee_self_schemas import EvidenceUpload
+
+    monkeypatch.setattr(agent, "get_session_context", service.get_session_context)
+    redis = SimpleNamespace(set=AsyncMock(return_value=True), get=AsyncMock(return_value=str(env.expected.file_id)))
+    monkeypatch.setattr(agent, "get_redis", lambda: redis)
+    upload = AsyncMock(return_value={"id": str(env.expected.file_id), "url": "private"})
+    monkeypatch.setattr(agent.files, "upload_bytes", upload)
+    data = EvidenceUpload(kind="expense", request_no=uuid4(), file_name="private.pdf",
+                          content_type="application/pdf", content_base64="JVBERi0x")
+    assert run(agent.upload(env.user, data)) == {"uploaded": True}
+    assert upload.await_args.kwargs["scene_code"] == "mini_invoice"
+    key = redis.set.await_args.args[0]
+    assert str(env.user.tenant_id) in key and str(env.user.user_id) in key
+    assert run(agent.receipt(env.user, data.request_no)) == {"id": str(env.expected.file_id), "revision": 1, "count": 1}
+    assert redis.get.await_args.args[0] == key
+    env.user.user_id = uuid4()
+    assert agent.receipt_key(env.user, data.request_no) != key
+    data.content_base64 = "QUJD"
+    with pytest.raises(AppException):
+        run(agent.upload(env.user, data))
+    upload.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", ["expense", "software"])
+def test_agent_prepares_complete_evidence_only(env, monkeypatch, kind):
+    from app.modules.mini import employee_agent_service as agent
+    from app.modules.mini.employee_self_schemas import AgentExpense, AgentSoftware
+
+    for module in (agent, agent.software):
+        monkeypatch.setattr(module, "get_session_context", service.get_session_context)
+    pending = AsyncMock(return_value=[{**env.invoice, "url": "private"}])
+    monkeypatch.setattr(agent.files, "pending_items", pending)
+    file_id = env.expected.file_id
+    if kind == "expense":
+        repo.request_by_key.return_value = None
+        body = AgentExpense(request_key="new-claim", subject="交通", amount="10", occurred_on=env.row.occurred_on,
+                            invoice_title="本人企业", file_ids=[file_id])
+        query = "request_id"
+    else:
+        for name in ("software_claim_by_key", "active_software_claim"):
+            monkeypatch.setattr(repo, name, AsyncMock(return_value=None))
+        monkeypatch.setattr(repo, "software_claim_files", AsyncMock(return_value=[env.expected]))
+        monkeypatch.setattr(agent.software, "described_pending", service.described_pending)
+        month = agent.software.local_now().strftime("%Y-%m")
+        body = AgentSoftware(request_key="new-claim", period_month=month, file_ids=[file_id],
+                             items=[dict(amount="10", merchant_name="订阅", source_code="invoice", billing_month=month)])
+        query = "software_claim_id"
+    result = run(agent.prepare(env.user, body, kind))
+    assert result["status"] == "ready" and result["path"] == "/mini/confirm"
+    assert result["query"] == {query: result["request_id"]}
+    assert pending.await_args.kwargs["scene_code"] == ("mini_invoice" if kind == "expense" else "mini_software_claim")
+    assert not set(result).intersection({"subject", "employee_name", "attachments", "items", "url"})
+    service.files.bind.assert_not_awaited()
+    service.repository.add_reimbursement.assert_not_awaited()
+    env.session.commit.assert_awaited_once()
+    body.file_ids.append(file_id)
+    with pytest.raises(AppException):
+        run(agent.prepare(env.user, body, kind))
+    env.session.commit.assert_awaited_once()
+
+
+def test_agent_route_policy():
+    from fastapi import FastAPI
+    from app.framework.router import framework_router
+    from app.integrations import harness_api_policy
+
+    app = FastAPI()
+    app.include_router(framework_router)
+    operations = harness_api_policy.http_registry(app.routes).operations
+    prefix = "/api/mini/employee/"
+    assert {path[len(prefix):] for method, path in operations if path.startswith(prefix)} == {
+        "agent/evidence", "agent/receipt", "agent/result", "agent/expense", "agent/software", "agent/{kind}/{request_id}"}
+    upload = operations["POST", prefix + "agent/evidence"]
+    assert upload.mode == "write" and upload.upload.receipt_path == prefix + "agent/receipt"
+    assert upload.upload.types["png"] == "image/png" and upload.upload.body_fields == ("kind",)
+    assert ("POST", "/api/mini/reimbursements/{reimbursement_id}/actions") not in operations
+
+
+def test_harness_employee_receipt_and_confirmation_boundary(env, monkeypatch):
+    from fastapi import FastAPI
+    from app.auth.dependencies import get_current_user
+    from app.auth.schemas import AuthenticatedUser
+    from app.framework.router import framework_router
+    from app.integrations import harness_api, harness_api_policy, harness_http_catalog
+    from app.modules.mini import employee_agent_service as agent
+
+    app = FastAPI()
+    app.include_router(framework_router)
+    registry = harness_api_policy.http_registry(app.routes)
+    prefix = "/api/mini/employee/agent/"
+    operations = [harness_http_catalog.operation_document(op) for (_, path), op in registry.operations.items()
+                  if path.startswith(prefix)]
+    monkeypatch.setattr(harness_http_catalog, "static_operations", lambda *_: operations)
+    user = AuthenticatedUser(auth_user_id=uuid4(), user_id=env.user.user_id, tenant_id=env.user.tenant_id,
+        tenant_no="test", tenant_schema="t_test", org_id=env.person.org_id, org_ids=[env.person.org_id],
+        permissions=[service.SELF_PERMISSION], permission_scopes={service.SELF_PERMISSION: "organization"})
+    user.enabled_plugin_keys = ["mini"]
+    app.dependency_overrides[get_current_user] = lambda: user
+    monkeypatch.setattr(agent, "get_session_context", service.get_session_context)
+    monkeypatch.setattr(harness_api, "issue_grant", lambda *_: "test-token")
+    monkeypatch.setattr(harness_api, "consume_grant", AsyncMock())
+    with TestClient(app) as client:
+        def call(method, suffix, **values):
+            return client.post("/api/harness/api", json={"method": method, "path": prefix + suffix, **values})
+        number = str(uuid4())
+        upload = AsyncMock(return_value={"id": str(env.expected.file_id)})
+        monkeypatch.setattr(agent.files, "upload_bytes", upload)
+        cache = SimpleNamespace(get=AsyncMock(return_value=str(env.expected.file_id)), set=AsyncMock(return_value=True))
+        monkeypatch.setattr(agent, "get_redis", lambda: cache)
+        evidence = {"kind": "expense", "content_type": "application/pdf", "content_base64": "JVBERi0x",
+                    "request_no": number, "file_name": "private.pdf"}
+        posted = call("POST", "evidence", body=evidence, write_approval="test-token")
+        assert posted.status_code == 200 and posted.json()["data"]["ok"], posted.text
+        assert "private.pdf" not in posted.text and "JVBERi0x" not in posted.text
+        upload.assert_awaited_once()
+        receipt = call("GET", "receipt?request_no=" + number)
+        assert receipt.status_code == 200, receipt.text
+        assert receipt.json()["data"]["data"] == {"id": str(env.expected.file_id), "revision": 1, "count": 1}
+        monkeypatch.setattr(agent.files, "pending_items", AsyncMock(return_value=[env.invoice]))
+        payload = {"request_key": "stable-key", "file_ids": [str(env.expected.file_id)], "subject": env.row.subject,
+                   "amount": "10", "occurred_on": str(env.row.occurred_on), "invoice_title": "本人企业"}
+        assert call("POST", "expense", body=payload).status_code == 409
+        written = call("POST", "expense", body=payload, write_approval="test-token")
+        assert written.status_code == 200 and written.json()["data"]["ok"], written.text
+        reply = call("GET", "result?kind=expense&request_key=stable-key")
+        assert reply.status_code == 200, reply.text
+        result = reply.json()["data"]["data"]
+        assert result["path"] == "/mini/confirm" and result["query"] == {"request_id": str(env.row.id)}
+        assert "subject" not in result and "file_name" not in result
+        for action in ("submit", "approve", "software-claims/approve"):
+            denied = client.post("/api/harness/api", json={"method": "POST", "path": "/api/mini/employee/" + action})
+            assert denied.status_code == 403

@@ -1,4 +1,5 @@
 """银行流水导入。草案按创建人隔离，入账在单个事务中复查、认领并写入。"""
+import base64
 from collections import defaultdict
 from decimal import Decimal
 
@@ -25,7 +26,16 @@ def receipt(draft, lines):
     return dict(id=str(draft.id), revision=draft.revision, count=len(lines))
 
 
-async def stage(scope, body):
+async def stage_workbook(scope, body):
+    from .bank_schemas import Upload
+    org = await scoped_service.new_org(scope, body.org_id)
+    name, raw = await archives.workbook(scope, org, body.version_id)
+    upload = Upload(org_id=org, file_name=name, request_no=body.request_no,
+                    content_base64=base64.b64encode(raw).decode())
+    return await stage(scope, upload, knowledge_version_id=body.version_id)
+
+
+async def stage(scope, body, *, knowledge_version_id=None):
     org = await scoped_service.new_org(scope, body.org_id)
     key, masked, rows = await run_in_threadpool(parse, body.content_base64, org)
     audit = dict(org_id=org, created_by=scope.user_id, updated_by=scope.user_id)
@@ -36,7 +46,8 @@ async def stage(scope, body):
             await repo.save(db, draft)
         except IntegrityError:
             raise AppException("上传编号已使用，请先核对已有草案", 409) from None
-        await repo.save(db, archives.create(draft, body))
+        await archives.create(db, scope.user, draft, body, knowledge_version_id=knowledge_version_id)
+        db.add(draft)
         await history(db, org, rows)
         for row in rows:
             if suggestion := suggested_purpose(row):
@@ -133,10 +144,11 @@ async def discard(scope, identity, revision):
     async with get_session_context() as db:
         draft, lines = await load(db, scope, org, identity, revision)
         now = utc_now()
-        await repo.remove_temporary_archive(db, draft)
+        removed = await archives.release(db, draft)
         for row in [draft, *lines]:
             row.deleted_at, row.deleted_by = now, scope.user_id
         await db.commit()
+    await archives.cleanup(removed)
 
 
 def reconcile(draft, lines, account_id, banks, links, entries, posted):
@@ -170,11 +182,9 @@ def reconcile(draft, lines, account_id, banks, links, entries, posted):
         if any(r.occurred_at <= latest.occurred_at and r.transaction_hash not in known for r in lines):
             warnings.append("存在与已登记时段重叠的新交易，请核对原始明细及历史余额。")
     for line in lines:
-        previous = known.get(line.transaction_hash)
-        duplicate = previous is not None
-        supplement = duplicate and previous.archive_id is None
+        duplicate = line.transaction_hash in known
         matches = [] if duplicate else candidates[local(line).date(), direction(line), abs(line.amount)]
-        items.append(dict(**bank_details(line), supplement=supplement, row_no=line.row_no, occurred_at=local(line).strftime("%Y-%m-%d %H:%M:%S"),
+        items.append(dict(**bank_details(line), row_no=line.row_no, occurred_at=local(line).strftime("%Y-%m-%d %H:%M:%S"),
             amount=str(line.amount), balance=str(line.balance), hint=line.hint, purpose=assigned(line.purpose),
             counterparty=line.counterparty_masked, category_code=line.category_code, duplicate=duplicate,
             candidates=[dict(id=str(e.id), category_code=e.category_code, purpose=assigned(e.purpose), summary=e.summary or "")
@@ -229,10 +239,8 @@ async def apply(scope, identity, body):
             if info["warnings"]:
                 raise AppException(info["warnings"][0], 409)
             changes = decisions(lines, info, body.choices)
-            archive = await repo.draft_archive(db, draft)
-            if archive is None:
-                raise AppException("旧草案没有归档原件，请放弃后重新上传原表", 409)
-            archives.unpack(archive)
+            removed = None
+            await archives.unpack(db, draft)
             uid = scope.user_id
             account_id = body.account_id
             if not account_id:
@@ -243,26 +251,8 @@ async def apply(scope, identity, body):
                 await repo.save(db, BankBinding(org_id=org, account_id=account_id, account_hash=draft.account_hash,
                                                created_by=uid, updated_by=uid))
             created = 0
-            targets = {row.transaction_hash: row for row in ctx[3]}
-            entries = {entry.id: entry for entry in ctx[2] if entry.account_id == account_id}
-            supplement = {row["row_no"] for row in info["items"] if row["supplement"]}
             matched_categories = {e.id: e.category_code for e in ctx[2]}
             for line in lines:
-                if line.row_no in supplement:
-                    original = targets[line.transaction_hash]
-                    entry = entries.get(original.entry_id)
-                    if entry is None:
-                        raise AppException("原流水已变更，请刷新核对", 409)
-                    original.archive_id, original.archive_row_no = archive.id, line.row_no
-                    for key, value in bank_details(line).items():
-                        if not getattr(original, key):
-                            setattr(original, key, value)
-                    original.updated_at, original.updated_by = utc_now(), uid
-                    old_summary = f"银行导入 · {original.hint} · {original.counterparty_masked}".strip()
-                    if entry.summary == old_summary and (line.bank_summary or line.bank_purpose):
-                        entry.summary = (line.bank_summary or line.bank_purpose)[:255]
-                        entry.updated_at, entry.updated_by = utc_now(), uid
-                    continue
                 if not (item := changes.get(line.row_no)):
                     continue
                 if item.match == "new":
@@ -274,11 +264,10 @@ async def apply(scope, identity, body):
                     created += 1
                 else:
                     line.entry_id = item.match
-                line.archive_id, line.archive_row_no = archive.id, line.row_no
                 line.category_code = matched_categories.get(line.entry_id, item.category_code)
                 line.updated_at, line.updated_by = utc_now(), uid
-            if not changes and not supplement:
-                await repo.remove_temporary_archive(db, draft)
+            if not changes:
+                removed = await archives.release(db, draft)
             draft.account_id = account_id
             draft.updated_at, draft.updated_by = utc_now(), uid
             checks = await repository.list_checkpoints(db, org)
@@ -288,8 +277,9 @@ async def apply(scope, identity, body):
                     balance_kind_code="mid_month", amount=lines[-1].balance), uid)
             conflict = bool(existing and existing.amount != Decimal(info["closing"]))
             await db.commit()
-            return dict(created=created, matched=len(changes) - created, supplemented=len(supplement),
-                        skipped=len(lines) - len(changes) - len(supplement),
+            await archives.cleanup(removed)
+            return dict(created=created, matched=len(changes) - created,
+                        skipped=len(lines) - len(changes),
                         checkpoint_conflict=conflict)
     except IntegrityError:
         raise AppException("账户名称冲突或流水已被登记，请刷新核对", 409) from None

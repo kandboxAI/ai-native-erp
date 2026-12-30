@@ -228,9 +228,8 @@ async function submit(undo?: string) {
             <el-table-column prop="remaining" label="差额" />
             <el-table-column label="操作"
               ><template #default="{ row }">
-                <span v-if="row.legacy">历史付款</span>
                 <el-button
-                  v-else-if="row.remaining > 0 && data.status === 'closed'"
+                  v-if="row.remaining > 0 && data.status === 'closed'"
                   link
                   type="primary"
                   @click="choose(row as PayTarget)"
@@ -253,7 +252,6 @@ async function submit(undo?: string) {
                   ><template #default="{ row }">
                     <el-button
                       v-if="
-                        !row.legacy &&
                         row.remaining > 0 &&
                         data.status === 'closed'
                       "
@@ -289,8 +287,7 @@ async function submit(undo?: string) {
       </template>
     </div>
     <div class="mt-3">
-      <router-link to="/mini/cash">收支流水</router-link> ·
-      <router-link to="/mini/funds/social">历史缴费单</router-link>
+      <router-link to="/mini/cash">收支流水</router-link>
     </div>
   </el-dialog>
 </template>

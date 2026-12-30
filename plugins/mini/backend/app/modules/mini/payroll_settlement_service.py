@@ -22,33 +22,29 @@ def fees(rows, kind):
     return part(EMPLOYEE), part(EMPLOYER)
 
 
-def targets(slips, posted, names, masks, legacy_salary, legacy_fees):
+def targets(slips, posted, names, masks):
     paid = defaultdict(lambda: ZERO)
     for item in posted:
         paid[item.kind_key, item.payslip_id] += item.amount
     people = []
     for slip in slips:
-        actual = slip.net_amount if legacy_salary else paid["salary", slip.id]
+        actual = paid["salary", slip.id]
         people.append(dict(kind_key="salary", payslip_id=slip.id,
             label=names.get(slip.employee_id, {}).get("full_name") or "工资明细",
             account=masks.get(slip.employee_id, {}).get("account_no_masked", ""),
-            expected=slip.net_amount, actual=actual, remaining=slip.net_amount - actual,
-            legacy=legacy_salary))
+            expected=slip.net_amount, actual=actual, remaining=slip.net_amount - actual))
     rows = []
     for kind, label in LABELS.items():
-        legacy = False
         employee = employer = ZERO
         if kind == "salary":
             expected = total(slips, ("net_amount",))
             actual = sum((p["actual"] for p in people), ZERO)
-            legacy = legacy_salary
         else:
             employee, employer = fees(slips, kind)
             expected = employee + employer
-            legacy = legacy_fees is not None and kind != "tax"
-            actual = sum(fees(legacy_fees, kind), ZERO) if legacy else paid[kind, None]
+            actual = paid[kind, None]
         rows.append(dict(kind_key=kind, label=label, employee=employee, employer=employer,
-                         expected=expected, actual=actual, remaining=expected - actual, legacy=legacy))
+                         expected=expected, actual=actual, remaining=expected - actual))
     return rows, people
 
 
@@ -56,7 +52,7 @@ def plan(body, rows, people, entries):
     target = next((r for r in rows + people if r["kind_key"] == body.kind_key
                    and r.get("payslip_id") == body.payslip_id), None)
     entry = entries.get(body.cash_entry_id)
-    if not body.confirmed or not target or target["legacy"] or not entry:
+    if not body.confirmed or not target or not entry:
         raise AppException("请确认有效的工资或缴费项目及银行支出", 422)
     if entry["available"] != body.available or target["remaining"] != body.remaining:
         raise AppException("对账余额已变化，请刷新后重新确认", 409)
@@ -92,11 +88,8 @@ async def reconcile(scope, payroll_id, *, body=None, undo=None):
 
         slips = await repository.list_payslips(db, payroll_id)
         employees = [s.employee_id for s in slips]
-        payment = await repo.payment(db, org, payroll_id)
-        bill = await repo.bill(db, org, period=payroll.period_month)
-        legacy = await repo.lines(db, org, bill.id) if bill and bill.cash_entry_id else None
         rows, people = targets(slips, posted, await repository.names_by_employee(db, employees),
-            await repository.bank_masks(db, employees), bool(payment), legacy)
+            await repository.bank_masks(db, employees))
         used = defaultdict(lambda: ZERO)
         for item in allocations:
             used[item.cash_entry_id] += item.amount

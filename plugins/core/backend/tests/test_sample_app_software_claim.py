@@ -7,8 +7,7 @@ from uuid import uuid4
 import pytest
 from app.core.exceptions import AppException
 from app.modules.mini import software_claim_service as claims
-from app.modules.mini.employee_mcp_protocol import TOOLS, with_link
-from app.modules.mini.employee_mcp_schemas import SoftwareClaimItemBody, SoftwareClaimPrepareBody
+from app.modules.mini.employee_self_schemas import SoftwareClaimItemBody, SoftwareClaimPrepareBody
 from app.modules.mini.software_claim_period import (
     allowed_period_months, billing_problem, resolved_billing_month, suggest_period_month,
 )
@@ -89,10 +88,6 @@ def test_prepare_schema_accepts_billing_month_and_bank_card_source():
     assert body.items[0].source_code == "bank_card"
     assert body.items[0].billing_month is None
     assert body.items[1].billing_month == "2026-10"
-    assert "prepare_software_claim" in TOOLS
-    assert "get_my_software_claim" in TOOLS
-    linked = with_link({"request_id": "claim-1", "status": "ready"}, "https://kk.example", software=True)
-    assert linked["confirmation_url"] == "https://kk.example/?software_claim_id=claim-1"
 
 
 def test_admin_list_rejects_bad_period_before_database():
@@ -122,7 +117,7 @@ def test_admin_software_claims_is_registered_for_scoped_reads():
 
 
 def test_admin_page_repo_returns_empty_without_orgs():
-    from app.modules.mini import employee_mcp_repository as employee_repo
+    from app.modules.mini import employee_self_repository as employee_repo
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 

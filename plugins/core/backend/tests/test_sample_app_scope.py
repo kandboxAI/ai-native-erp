@@ -24,7 +24,7 @@ def complete(coroutine):
 @pytest.fixture
 def env(monkeypatch):
     own, other = uuid4(), uuid4()
-    user = AuthenticatedUser(auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test", user_id=uuid4(), org_id=own, org_ids=[own,other], permission_scopes={"mini:access":"organization","mini:history":"organization"})
+    user = AuthenticatedUser(auth_user_id=uuid4(), tenant_id=uuid4(), tenant_no="test", tenant_schema="t_test", user_id=uuid4(), org_id=own, org_ids=[own,other], permission_scopes={"mini:access":"organization"})
     choices=[{"id":own,"org_name":"A"},{"id":other,"org_name":"B"}]
     @asynccontextmanager
     async def context(): yield SimpleNamespace()

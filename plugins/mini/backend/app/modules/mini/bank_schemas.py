@@ -17,6 +17,12 @@ class Upload(Input):
     content_base64: str = Field(min_length=8, max_length=2796204)
 
 
+class KnowledgeUpload(Input):
+    org_id: UUID | None = None
+    version_id: UUID
+    request_no: UUID | None = None
+
+
 class Change(Input):
     purpose: str | None = Field(default=None, max_length=64)
     row_no: int = Field(ge=1, strict=True)

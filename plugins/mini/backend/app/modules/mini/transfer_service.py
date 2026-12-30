@@ -29,7 +29,7 @@ async def transfer(scope, employee_id, target_org_id, period, target_plan_id, *,
         if await repository.find_employee_by_no(session, target_org_id, employee.employee_no):
             raise AppException("目标组织已有相同员工编号，请先核对名册", status_code=409)
         if await transfer_repository.has_period_conflict(session, source_org_id, target_org_id, employee_id, period):
-            raise AppException("生效月或以后已有工资册、缴费单或原组织考勤，请先处理后再调动", status_code=409)
+            raise AppException("生效月或以后已有工资册或原组织考勤，请先处理后再调动", status_code=409)
         plan = await repository.get_social_plan(session, target_org_id, target_plan_id)
         if plan is None:
             raise AppException("请选择目标组织的有效缴费方案", status_code=422)

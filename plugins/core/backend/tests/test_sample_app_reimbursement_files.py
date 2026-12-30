@@ -46,8 +46,8 @@ def test_invoice_scene_rejects_office_and_limits_size():
 def test_reimbursement_requests_accept_50_invoices_and_reject_51():
     from pydantic import ValidationError
     from app.modules.mini.api import ReimbursementBody, ReimbursementFilesBody
-    from app.modules.mini.employee_mcp_schemas import TicketBody
-    from app.modules.mini.employee_mcp_local import ReimbursementInput
+    from app.modules.mini.employee_self_schemas import TicketBody
+    from app.modules.mini.employee_self_schemas import AgentExpense
 
     ids = [uuid4() for _ in range(51)]
     invoice = {"file_name": "invoice.pdf", "content_type": "application/pdf",
@@ -57,7 +57,7 @@ def test_reimbursement_requests_accept_50_invoices_and_reject_51():
             occurred_on="2026-10-26", file_ids=ids[:count]),
         lambda count: ReimbursementFilesBody(file_ids=ids[:count]),
         lambda count: TicketBody(request_id=uuid4(), files=[invoice] * count),
-        lambda count: ReimbursementInput(file_paths=[f"C:/invoices/{i}.pdf" for i in range(count)]),
+        lambda count: AgentExpense(request_key="test-count", file_ids=ids[:count]),
     ]
     for validate in validators:
         validate(50)
@@ -82,7 +82,7 @@ def test_binding_failure_prevents_reimbursement_commit(env):
     env.session.commit.assert_not_awaited()
 
 
-@pytest.mark.parametrize("status", ["submitted", "pending_payment", "paid", "posted"])
+@pytest.mark.parametrize("status", ["submitted", "pending_payment", "paid"])
 def test_finalized_attachment_cannot_be_changed(env, status):
     env.row.status_code = status
     with pytest.raises(AppException):

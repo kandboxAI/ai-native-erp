@@ -12,7 +12,7 @@ from app.modules.role_permission.models import SysRolePermission
 from app.modules.user_profile.provisioning import ensure_tenant_user
 
 from . import repository
-from .employee_mcp_models import EmployeeUser
+from .employee_self_models import EmployeeUser
 from .models import SampleEmployee
 
 ROLE_NO = "mini_employee"
@@ -20,7 +20,6 @@ ROLE_NAME = "员工"
 PERMISSION_KEYS = ("mini:reimbursement:self", "mini:daily_report:self", "mini:task:self")
 MENU_KEYS = (
     "MiniRoot",
-    "MiniAiConnect",
     "MiniWages",
     "MiniPayroll",
     "MiniFunds",

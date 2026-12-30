@@ -100,7 +100,7 @@ def ledger(monkeypatch, user):
                    occurred_on=date(2026, 3, 2), deleted_at=deleted)
         insert("mini_cash_entry", org_id=user.org_id, direction_code="income", amount=Decimal("21.50"),
                occurred_on=date(2026, 3, 3))
-        for status, entry, amount in (("paid", None, 6), ("paid", uuid4(), 12), ("posted", None, 18),
+        for status, entry, amount in (("paid", None, 6), ("paid", uuid4(), 12), ("submitted", None, 18),
                                       ("pending_payment", None, 24)):
             insert("mini_reimbursement", org_id=user.org_id, status_code=status, cash_entry_id=entry, amount=amount)
         for state, org, amount in (("closed", user.org_id, 123), ("draft", user.org_id, 50),

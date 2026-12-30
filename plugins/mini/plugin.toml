@@ -2,13 +2,13 @@ source_layout = "contained"
 key = "mini"
 name = "经营"
 layer = "L3"
-version = "0.1.12"
+version = "0.1.15"
 requires = ["knowledge>=0.5.4"]
 module_codes = ["mini"]
 module_names = ["mini"]
 table_prefixes = ["mini_"]
 routers = ["app.modules.mini.api:router"]
-menu_keys = ["MiniRoot", "MiniAiConnect", "MiniHome", "MiniEmployee", "MiniOutsourced", "MiniAttendance", "MiniSalary", "MiniPayroll", "MiniSetting", "MiniProjectManagement", "MiniProject", "MiniProjectSpace", "MiniTask", "MiniTaskCreate", "MiniTaskEdit", "MiniDailyReport", "MiniCash", "MiniFunds", "MiniCashAccounts", "MiniCashBalances", "MiniCashDebts", "MiniCashClaims", "MiniCashCosts", "MiniSource", "MiniSocialBasis", "MiniSocialBills", "MiniSocial", "MiniWages"]
+menu_keys = ["MiniRoot", "MiniHome", "MiniEmployee", "MiniOutsourced", "MiniAttendance", "MiniSalary", "MiniPayroll", "MiniSetting", "MiniProjectManagement", "MiniProject", "MiniProjectSpace", "MiniTask", "MiniTaskCreate", "MiniTaskEdit", "MiniDailyReport", "MiniCash", "MiniFunds", "MiniCashAccounts", "MiniCashBalances", "MiniCashDebts", "MiniCashClaims", "MiniCashCosts", "MiniSocialBasis", "MiniSocial", "MiniWages"]
 miniapp_menu_keys = ["mini_entry"]
 frontend_manifest = "frontend.json"
 migration_base = "core"
@@ -16,8 +16,3 @@ migration_location = "alembic/versions/plugins/mini"
 ai_providers = ["app.modules.mini.ai_catalog:PROVIDER"]
 ai_skill_keys = []
 package_files = ["web/src/api/mini.ts", "web/src/api/miniContext.ts", "web/src/api/miniDailyReport.ts"]
-
-[configuration]
-env_prefix = "MINI_"
-template = "config/.env.example"
-secret_keys = ["MINI_BANK_ARCHIVE_KEY"]

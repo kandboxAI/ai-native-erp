@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, Index, LargeBinary, Numeric, Text, text
+from sqlalchemy import CheckConstraint, DateTime, Index, Numeric, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
@@ -856,11 +856,21 @@ class ProjectProgressBrief(SQLModel, table=True):
     __tablename__ = "mini_project_progress_brief"
     __table_args__ = (
         Index("idx_mini_project_progress_brief_project_id_generated_at", "project_id", "generated_at"),
-        {"comment": "项目进展归纳：一行为一次按任务和已提交日报生成的说明；任务或日报更新后重新生成，不回写任务。"},
+        Index("uk_mini_project_progress_brief_project_id_period_start", "project_id", "period_start", unique=True,
+              postgresql_where=text("finalized_at is not null and deleted_at is null")),
+        CheckConstraint("finalized_at is null or (is_weekly is true and period_start is not null and period_end is not null)",
+                        name="final_week"),
+        {"comment": "项目进展归纳：一行为一次分析或周报，按项目及周一起始日期唯一确定正式周报。"},
     )
     id: UUID = id_field()
     org_id: UUID = org_field(index=False, ondelete="RESTRICT")
     project_id: UUID = Field(foreign_key="mini_project.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属项目；引用 mini_project.id；组织与项目一致"})
+    is_weekly: bool | None = Field(default=None, sa_column_kwargs={"comment": "是否为周报；未登记周期的早期记录为空"})
+    period_start: date | None = Field(default=None, sa_column_kwargs={"comment": "统计开始日期（北京时间）；周报为所属周周一"})
+    period_end: date | None = Field(default=None, sa_column_kwargs={"comment": "统计截止日期（北京时间，含当日）"})
+    edited_text: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "人工修订的最新正文；敏感：内部自由文本，原始生成内容仍保留"})
+    revision: int = Field(default=1, nullable=False, sa_column_kwargs={"server_default": text("1"), "comment": "当前编辑版本号，从1递增，防止覆盖并发修改"})
+    finalized_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "创建人确认周报定稿的时间，未定稿为空"})
     question_text: str = Field(max_length=200, nullable=False, sa_column_kwargs={"comment": "提问原文；只影响归纳口径，不扩大可读取的数据；敏感：内部自由文本，不默认提供给 AI"})
     summary_text: str = Field(sa_type=Text, nullable=False, sa_column_kwargs={"comment": "给项目管理人员阅读的进展说明；敏感：内部自由文本，不默认提供给 AI"})
     generated_at: datetime = Field(sa_type=DateTime(timezone=True), nullable=False, sa_column_kwargs={"comment": "本次归纳生成时间；带时区。此后任务或日报有变化则本条过期"})
@@ -887,6 +897,9 @@ class ProjectProgressSource(SQLModel, table=True):
     )
     id: UUID = id_field()
     org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    task_name_snapshot: str | None = Field(default=None, max_length=200, sa_column_kwargs={"comment": "生成时关联任务名称；敏感：内部，不默认提供给 AI"})
+    report_date_snapshot: date | None = Field(default=None, sa_column_kwargs={"comment": "生成时关联日报的业务日期"})
+    report_tasks_snapshot: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"comment": "生成时日报涉及的本项目工作及阻碍任务名称；敏感：内部，不含日报原文"})
     brief_id: UUID = Field(foreign_key="mini_project_progress_brief.id", nullable=False, ondelete="RESTRICT", sa_column_kwargs={"comment": "所属进展归纳；引用 mini_project_progress_brief.id"})
     task_id: UUID | None = Field(default=None, foreign_key="mini_project_task.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "依据任务；引用 mini_project_task.id；与日报依据互斥"})
     report_id: UUID | None = Field(default=None, foreign_key="mini_daily_report.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "依据日报；引用 mini_daily_report.id；只引用已提交日报，与任务依据互斥"})
@@ -1027,7 +1040,7 @@ class SampleCashEntry(SQLModel, table=True):
             unique=True,
             postgresql_where=text("deleted_at is null and source_id is not null"),
         ),
-        {"comment": "资金流水：一笔收入或支出。借款、还款、报销入账和固定成本入账各只生成一笔。"},
+        {"comment": "资金流水：一笔收入或支出。借款、还款和固定成本入账各只生成一笔。"},
     )
 
     id: UUID = id_field()
@@ -1041,7 +1054,7 @@ class SampleCashEntry(SQLModel, table=True):
     summary: str | None = Field(default=None, max_length=255, sa_column_kwargs={"comment": "摘要"})
     project_id: UUID | None = Field(default=None, foreign_key="mini_project.id", index=True, sa_column_kwargs={"comment": "关联项目；只作备注，不冲减合同应收"})
     source_type_code: str | None = Field(default=None, max_length=64, sa_column_kwargs={"comment": "来源类型；字典 mini_cash_source；手工流水为空"})
-    source_id: UUID | None = Field(default=None, sa_column_kwargs={"comment": "来源单据UUID；按mini_cash_source指向借款、还款、报销、固定成本入账、缴费单或工资册，属多态引用无法声明统一外键"})
+    source_id: UUID | None = Field(default=None, sa_column_kwargs={"comment": "来源单据UUID；按mini_cash_source指向借款、还款或固定成本入账，属多态引用无法声明统一外键"})
     created_at: datetime = created_at_field()
     created_by: UUID | None = audit_user_field("创建人")
     updated_at: datetime = updated_at_field()
@@ -1246,7 +1259,7 @@ class SampleFixedCostCharge(SQLModel, table=True):
     flex_form: dict[str, Any] = flex_form_field()
 
 
-from .social_models import SocialBasis, SocialBill, SocialBillLine, PayrollPayment, PayrollAllocation  # noqa: E402,F401
+from .social_models import SocialBasis, PayrollAllocation  # noqa: E402,F401
 
 
 class ProjectMember(SQLModel, table=True):
@@ -1327,6 +1340,8 @@ class BankBinding(SQLModel, table=True):
 class BankDraft(SQLModel, table=True):
     __tablename__ = "mini_bank_draft"
     __table_args__ = (
+        Index("idx_mini_bank_draft_file_id", "file_id"),
+        Index("idx_mini_bank_draft_knowledge_version_id", "knowledge_version_id"),
         Index("uk_mini_bank_draft_created_by_request_no", "created_by", "request_no", unique=True,
               postgresql_where=text("request_no is not null")),
         Index("idx_mini_bank_draft_org_id_created_by", "org_id", "created_by", postgresql_where=text("deleted_at is null")),
@@ -1335,6 +1350,10 @@ class BankDraft(SQLModel, table=True):
     )
     id: UUID = id_field()
     org_id: UUID = org_field(index=False, ondelete="RESTRICT")
+    file_id: UUID | None = Field(default=None, foreign_key="file_attachment.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "银行原件，引用 file_attachment.id；放弃或全部重复时为空；敏感：内部"})
+    knowledge_version_id: UUID | None = Field(default=None, foreign_key="kb_document_version.id", ondelete="RESTRICT",
+        sa_column_kwargs={"comment": "财务知识库版本，引用 kb_document_version.id；敏感：内部"})
     account_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "组织隔离的本方账号摘要；敏感：内部"})
     request_no: str | None = Field(default=None, max_length=36,
         sa_column_kwargs={"comment": "客户端上传请求编号，创建人内唯一；敏感：内部"})
@@ -1351,34 +1370,9 @@ class BankDraft(SQLModel, table=True):
     flex_form: dict[str, Any] = flex_form_field()
 
 
-class BankArchive(SQLModel, table=True):
-    __tablename__ = "mini_bank_archive"
-    __table_args__ = (
-        Index("uk_mini_bank_archive_draft_id", "draft_id", unique=True),
-        CheckConstraint("size_bytes > 0 AND size_bytes <= 2097152", name="file_size"),
-        {"comment": "一行保存一份银行草案的加密 XLSX 原件，确认后按流水追溯；机密信息。"},
-    )
-    id: UUID = id_field()
-    org_id: UUID = org_field(ondelete="RESTRICT")
-    draft_id: UUID = Field(foreign_key="mini_bank_draft.id", ondelete="RESTRICT",
-                           sa_column_kwargs={"comment": "上传批次，引用 mini_bank_draft.id"})
-    content_encrypted: bytes = Field(sa_type=LargeBinary, sa_column_kwargs={
-        "comment": "银行原件及文件名的认证密文，含版本和随机数；敏感：机密"})
-    content_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "原始文件 SHA-256 摘要；敏感：内部"})
-    size_bytes: int = Field(sa_column_kwargs={"comment": "原始文件长度（字节）"})
-    created_at: datetime = created_at_field()
-    created_by: UUID | None = audit_user_field("归档人", ondelete="RESTRICT")
-    updated_at: datetime = updated_at_field()
-    updated_by: UUID | None = audit_user_field("修改人", ondelete="RESTRICT")
-    flex_form: dict[str, Any] = flex_form_field()
-
-
 class BankLine(SQLModel, table=True):
     __tablename__ = "mini_bank_line"
     __table_args__ = (
-        CheckConstraint("(archive_id IS NULL AND archive_row_no IS NULL) OR "
-                        "(archive_id IS NOT NULL AND archive_row_no IS NOT NULL AND archive_row_no > 0)",
-                        name="archive_reference"),
         Index("uk_mini_bank_line_draft_id_row_no", "draft_id", "row_no", unique=True),
         Index("uk_mini_bank_line_org_id_transaction_hash", "org_id", "transaction_hash", unique=True,
               postgresql_where=text("entry_id is not null and deleted_at is null")),
@@ -1393,9 +1387,6 @@ class BankLine(SQLModel, table=True):
     draft_id: UUID = Field(foreign_key="mini_bank_draft.id", ondelete="RESTRICT", sa_column_kwargs={"comment": "所属导入批次，引用 mini_bank_draft.id"})
     entry_id: UUID | None = Field(default=None, foreign_key="mini_cash_entry.id", ondelete="RESTRICT",
         sa_column_kwargs={"comment": "同组织实际登记或匹配的资金流水，引用 mini_cash_entry.id，未处理或重复为空"})
-    archive_id: UUID | None = Field(default=None, foreign_key="mini_bank_archive.id", ondelete="RESTRICT",
-        sa_column_kwargs={"comment": "实际归档原件，引用 mini_bank_archive.id；历史流水可补挂"})
-    archive_row_no: int | None = Field(default=None, sa_column_kwargs={"comment": "归档原件中的行号，从 1 开始，可不同于首次导入行号"})
     row_no: int = Field(sa_column_kwargs={"comment": "银行原表行号，从 1 开始"})
     occurred_at: datetime = Field(sa_type=DateTime(timezone=True), sa_column_kwargs={"comment": "银行交易时间，北京时间解析"})
     transaction_hash: str = Field(max_length=64, sa_column_kwargs={"comment": "组织、账号、时间、带符号金额与交易后余额的摘要；敏感：内部"})

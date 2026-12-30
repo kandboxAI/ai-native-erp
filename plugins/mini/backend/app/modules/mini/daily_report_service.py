@@ -11,7 +11,7 @@ from app.core.exceptions import AppException
 from app.framework.datetime_local import local_now
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
-from . import daily_report_repository as repo, employee_mcp_repository as employees, project_task_repository as task_repo
+from . import daily_report_repository as repo, employee_self_repository as employees, project_task_repository as task_repo
 from .daily_report_schemas import TaskFeedback
 from .models import ProjectTaskActivity
 from .task_outline import task_progress, progress_for

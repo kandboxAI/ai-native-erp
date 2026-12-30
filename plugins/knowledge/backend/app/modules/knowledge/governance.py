@@ -1320,3 +1320,20 @@ async def submit_owner_original(session, user, *, owner_key, entity_id, org_id, 
         file_hash=digest_value, change_reason="业务原件归档")
     await submit_draft(session, version, document, base, connection, user)
     return version.id
+
+
+async def owner_workbook(session, user, *, owner_key, entity_id, org_id, version_id, max_bytes):
+    """只向同组织业务库的授权管理者提供指定版本的 Excel 原始字节。"""
+    access.require(user, access.AUTHORIZATION)
+    version, document, base, connection = await version_context(session, version_id, user, access.AUTHORIZATION)
+    if (not base.is_active or not connection.is_active or base.owner_key != owner_key
+            or base.owner_entity_id != entity_id or base.org_id != org_id or user.org_id != org_id
+            or version.source_kind_key != "file" or not version.file_id or version.is_business_generated
+            or not version.document_name.lower().endswith(".xlsx")):
+        raise AppException("请选择本组织业务知识库中的 XLSX 原件", 403)
+    original, content = await access.file_service.read_bound_for_ingest(session, version.file_id,
+        org_id=org_id, scene_code=access.UPLOAD_SCENE, business_type_code=BUSINESS_TYPE, business_id=version.id)
+    if (original.extension != "xlsx" or len(content) > max_bytes
+            or hashlib.sha256(content).hexdigest() != version.file_hash_snapshot):
+        raise AppException("工作簿过大或版本校验失败", 422)
+    return original.original_file_name, content

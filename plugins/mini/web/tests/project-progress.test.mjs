@@ -48,7 +48,10 @@ test("周报按项目和周期发起，忽略旧响应，保护编辑内容并�
   await old;
   assert.deepEqual(calls, [["first", "", "recent"], ["second", "联调", "last_week"]]);
   assert.equal(vm.draft.value, "本期完成联调");
+  assert.equal(vm.showResult.value, true);
   vm.draft.value = "校对稿";
+  vm.showResult.value = false;
+  assert.equal(vm.draft.value, "校对稿");
   await vm.change("this_week");
   assert.equal(vm.period.value, "last_week");
   await vm.copy();
@@ -58,4 +61,76 @@ test("周报按项目和周期发起，忽略旧响应，保护编辑内容并�
   allow = true;
   await vm.follow("task");
   assert.deepEqual(route, { id: "second", view: "list", query: { task_id: "task" } });
+});
+
+
+test("项目列表快捷入口直接定位到概览顶部的分析区域", async () => {
+  const source = readFileSync(new URL("../src/views/mini/components/ProjectOverview.vue", import.meta.url), "utf8");
+  const script = compileScript(parse(source).descriptor, { id: "ProjectOverview" }).content;
+  const js = ts.transpileModule(script, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const api = { getProjectProfile: async () => ({ code: 0, data: { can_analyze: true } }) };
+  const modules = { vue, "@plugins/mini/web/src/api/mini": { useSampleApi: () => api } };
+  const mod = {};
+  new Function("exports", "require", js)(mod, key => modules[key] || {});
+  const props = vue.reactive({ project: { id: "project" }, focusAnalysis: false });
+  const vm = mod.default.setup(props, { expose() {} });
+  let count = 0;
+  vm.analysis.value = { scrollIntoView() { count++; } };
+  await vue.nextTick();
+  assert.equal(count, 0);
+  props.focusAnalysis = true;
+  await vue.nextTick();
+  await vue.nextTick();
+  assert.equal(count, 1);
+});
+
+
+test("历史筛选、修订保存与周报定稿使用同一记录的最新版本", async () => {
+  const source = readFileSync(new URL("../src/views/mini/components/ProjectProgress.vue", import.meta.url), "utf8");
+  const script = compileScript(parse(source).descriptor, {id:"ProjectProgress"}).content;
+  const js = ts.transpileModule(script, {
+    compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022},
+  }).outputText;
+  const row = {id:"report", summary_text:"初稿", revision:1, is_weekly:true, can_edit:true};
+  const saved = [];
+  const api = {
+    progressHistory: async (...args) => {
+      assert.deepEqual(args, ["project", "weekly", 1]);
+      return {code:0, data:{items:[row], total:1}};
+    },
+    progressDetail: async (project, id) => {
+      assert.equal(project, "project");
+      assert.equal(id, row.id);
+      return {code:0, data:row};
+    },
+    saveProgress: async (...args) => {
+      saved.push(args);
+      return {code:0, data:{...row, summary_text:args[3], revision:args[2]+1, can_edit:!args[4]}};
+    },
+  };
+  let confirm = false;
+  const deps = {vue, "vue-router":{useRouter:()=>({})},
+    "element-plus":{ElMessage:{success(){},error:assert.fail},
+      ElMessageBox:{confirm:()=>confirm ? Promise.resolve() : Promise.reject()}},
+    "@plugins/mini/web/src/api/mini":{useSampleApi:()=>api}};
+  const mod = {};
+  new Function("exports","require",js)(mod, key=>deps[key] || {});
+  const vm = mod.default.setup({current:{id:"project",project_name:"试点"}},{expose(){}});
+  vm.filter.value="weekly";
+  await vm.history();
+  await vm.readRecord(vm.records.value[0]);
+  assert.equal(vm.draft.value,"初稿");
+  vm.draft.value="修订稿";
+  await vm.save(false);
+  assert.equal(vm.edited.value,false);
+  await vm.save(true);
+  assert.equal(saved.length,1);
+  confirm=true;
+  vm.draft.value="定稿正文";
+  await vm.save(true);
+  await vm.save(false);
+  assert.deepEqual(saved,[["project","report",1,"修订稿",false],["project","report",2,"定稿正文",true]]);
+  assert.equal(vm.result.value.can_edit,false);
 });

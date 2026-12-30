@@ -24,7 +24,7 @@ async def settle(scope, identity, body=None):
         claim = await repository.get_reimbursement(db, org, identity)
         if claim is None:
             raise AppException("报销单不存在", 404)
-        if claim.cash_entry_id or claim.status_code == "posted":
+        if claim.cash_entry_id:
             if body:
                 raise AppException("该报销单已关联支出，请刷新", 409)
             entry = await repository.reimbursement_entry(db, org, claim)

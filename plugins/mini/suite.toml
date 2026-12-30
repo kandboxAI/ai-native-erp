@@ -1,7 +1,7 @@
 format_version = 1
 key = "mini"
 name = "经营套件"
-version = "0.1.12"
+version = "0.1.15"
 plugins = ["mini", "knowledge"]
 
 [desktop]

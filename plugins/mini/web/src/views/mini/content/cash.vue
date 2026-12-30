@@ -129,15 +129,6 @@ const fixedCategories = [
   ["heating", "供暖"],
   ["other", "其他"],
 ];
-const categoryLabel: Record<string, string> = Object.fromEntries([
-  ...incomeCategories,
-  ...expenseCategories,
-  ["loan_repayment", "借款还款"],
-  ["loan_disbursement", "个人借款"],
-  ["employee_payable_settlement", "偿还个人往来欠款"],
-  ["reimbursement", "报销"],
-  ["fixed_cost", "固定支出"],
-]);
 const account = reactive({
   org_id: "",
   account_name: "",
@@ -619,7 +610,6 @@ const reimbursementStatus: Record<string, string> = {
   submitted: "待审批",
   pending_payment: "待付款",
   paid: "已付款",
-  posted: "已入账",
   rejected: "已驳回",
 };
 
@@ -766,24 +756,26 @@ function importFile(event: Event) {
         .replace(/^\uFEFF/, "")
         .split(/\r?\n/)
         .filter(Boolean);
-      const legacy = lines.shift()?.split(",")[3]?.trim() !== "用途";
+      if (lines.shift()?.split(",")[3]?.trim() !== "用途") {
+        ElMessage.error("请使用当前 CSV 模板，第四列应为用途");
+        return;
+      }
       const rows = lines.map((line) => {
         const [
           occurred_on,
           account_name,
           direction_code,
-          category_code,
+          purpose,
           amount,
           summary,
         ] = line.split(",");
         const direction = ({ 收入: "income", 支出: "expense" } as Record<string, string>)[direction_code.trim()] || direction_code.trim();
-        const value = category_code.trim();
         return {
           occurred_on: occurred_on.trim(),
           account_name: account_name.trim(),
           direction_code: direction,
-          category_code: legacy ? value : direction === "income" ? "other_income" : "other_expense",
-          purpose: legacy ? categoryLabel[value] : value,
+          category_code: direction === "income" ? "other_income" : "other_expense",
+          purpose: purpose.trim(),
           amount: Number(amount),
           summary: summary?.trim(),
         };
@@ -1503,7 +1495,7 @@ watchFormOrganization(
         <template #cell4_4="{ row }"
           ><el-tag
             :type="
-              ['paid','posted'].includes(row.status_code)
+              row.status_code === 'paid'
                 ? 'success'
                 : row.status_code === 'rejected'
                   ? 'danger'
@@ -1516,7 +1508,6 @@ watchFormOrganization(
         >
         <template #matchStatus="{ row }">
           <el-tag v-if="row.cash_entry_id" type="success">已对账</el-tag>
-          <span v-else-if="row.status_code === 'posted'">历史入账</span>
           <el-tag v-else-if="row.unmatched_days >= 30" type="danger">待核对 {{ row.unmatched_days }} 天</el-tag>
           <el-tag v-else-if="row.status_code === 'paid'" type="warning">待对账</el-tag>
           <span v-else-if="row.status_code === 'pending_payment'">未对账</span>
@@ -1551,9 +1542,9 @@ watchFormOrganization(
             >审批通过</el-button>
           <el-button v-if="!selfMode && row.status_code === 'pending_payment'" link type="primary"
             :disabled="saving" @click="openPost(row)">确认付款</el-button>
-          <el-button v-if="!selfMode && ['pending_payment','paid','posted'].includes(row.status_code)"
+          <el-button v-if="!selfMode && ['pending_payment','paid'].includes(row.status_code)"
             link type="primary" :disabled="saving" @click="matcher?.open(row)"
-            >{{ row.cash_entry_id || row.status_code === 'posted' ? '查看流水' : '银行对账' }}</el-button
+            >{{ row.cash_entry_id ? '查看流水' : '银行对账' }}</el-button
           >
         </template>
       </BusinessTable>

@@ -1,8 +1,8 @@
 """限当前组织的导入与对账查询。"""
-from sqlalchemy import delete, func
+from sqlalchemy import func
 from sqlmodel import select
 
-from .models import BankArchive, BankBinding, BankDraft, BankLine, SampleAccount, SampleCashEntry
+from .models import BankBinding, BankDraft, BankLine, SampleAccount, SampleCashEntry
 
 
 def active(model, org):
@@ -119,21 +119,19 @@ async def ledger_lines(db, org, start, end):
     return {line.entry_id: line for line in (await db.exec(query)).all()}
 
 
-async def draft_archive(db, draft):
-    return (await db.exec(select(BankArchive).where(
-        BankArchive.org_id == draft.org_id, BankArchive.draft_id == draft.id))).first()
-
-
-async def remove_temporary_archive(db, draft):
-    await db.exec(delete(BankArchive).where(
-        BankArchive.org_id == draft.org_id, BankArchive.draft_id == draft.id))
-
-
-async def archive_for_entry(db, org, entry_id):
-    A, L, E, D = BankArchive, BankLine, SampleCashEntry, BankDraft
-    stmt = select(A, L.archive_row_no, L.transaction_hash).select_from(L).join(
-        E, E.id == L.entry_id).join(A, A.id == L.archive_id).join(D, D.id == A.draft_id).where(
+async def archive_for_entry(db, org, entry_id, *, lock=False):
+    L, E, D = BankLine, SampleCashEntry, BankDraft
+    stmt = select(D, L.row_no, L.transaction_hash).select_from(L).join(
+        E, E.id == L.entry_id).join(D, D.id == L.draft_id).where(
         E.id == entry_id, E.org_id == org, E.deleted_at.is_(None),
-        L.org_id == org, L.deleted_at.is_(None), A.org_id == org,
+        L.org_id == org, L.deleted_at.is_(None), D.file_id.is_not(None),
         D.org_id == org, D.deleted_at.is_(None), D.account_id == E.account_id)
+    if lock:
+        stmt = stmt.with_for_update(of=D)
     return (await db.exec(stmt)).first()
+
+
+async def lock_finance_org(db, org):
+    from app.modules.organization.models import SysOrg
+    return (await db.exec(select(SysOrg.id).where(
+        SysOrg.id == org, SysOrg.is_active.is_(True), SysOrg.deleted_at.is_(None)).with_for_update())).first()

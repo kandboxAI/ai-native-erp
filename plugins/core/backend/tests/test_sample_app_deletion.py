@@ -15,7 +15,9 @@ from app.modules.mini import deletion_service as service, deletion_repository as
 def env(monkeypatch):
     row = SimpleNamespace(id=uuid4(), org_id=uuid4(), status_code="draft", cash_entry_id=None,
                           valid_from=date(2026, 10, 1), valid_to=None, period_month=date(2026, 10, 1))
-    scope = SimpleNamespace(user=object(), user_id=uuid4(), selected_org_id=None)
+    from app.modules.mini import scoped_service
+    monkeypatch.setattr(scoped_service, "organizations", AsyncMock(return_value=[{"id": row.org_id}]))
+    scope = SimpleNamespace(user=SimpleNamespace(permissions=[scoped_service.PROJECT_FINANCE_PERMISSION]), user_id=uuid4(), selected_org_id=None)
     session = SimpleNamespace(commit=AsyncMock(), add=Mock())
     @asynccontextmanager
     async def context():
@@ -27,7 +29,6 @@ def env(monkeypatch):
     monkeypatch.setattr(repo, "has_references", AsyncMock(return_value=False))
     monkeypatch.setattr(repo, "has_payroll_since", AsyncMock(return_value=False))
     monkeypatch.setattr(repo, "other_versions", AsyncMock(return_value=[]))
-    monkeypatch.setattr(service, "bill_lines", AsyncMock(return_value=[]))
     monkeypatch.setattr(service.repository, "list_payslips", AsyncMock(return_value=[]))
     return SimpleNamespace(row=row, scope=scope, session=session)
 
@@ -39,7 +40,7 @@ def test_unused_record_soft_delete_has_actor_and_commits(env, resource):
     env.session.commit.assert_awaited_once()
 
 
-@pytest.mark.parametrize("resource", ["cash-entries", "loans", "import-history", "unknown"])
+@pytest.mark.parametrize("resource", ["cash-entries", "loans", "unknown"])
 def test_financial_history_is_not_a_deletion_resource(env, resource):
     with pytest.raises(AppException):
         asyncio.run(service.delete_record(env.scope, resource, env.row.id))
@@ -60,7 +61,7 @@ def test_payroll_draft_removes_details_but_closed_payroll_is_protected(env):
     env.session.commit.assert_awaited_once()
 
 
-@pytest.mark.parametrize("status", ["submitted", "posted"])
+@pytest.mark.parametrize("status", ["submitted", "paid"])
 def test_finalized_reimbursement_not_deleted(env, status):
     env.row.status_code = status
     with pytest.raises(AppException):
@@ -90,28 +91,14 @@ def test_calculated_period_preserves_inputs(env, resource):
     env.session.add.assert_not_called()
 
 
-def test_social_bill_children_share_soft_delete_transaction(env):
-    child = SimpleNamespace(id=uuid4())
-    service.bill_lines.return_value = [child]
-    asyncio.run(service.delete_record(env.scope, "social-bills", env.row.id))
-    assert child.deleted_at == env.row.deleted_at and child.deleted_by == env.scope.user_id
-    env.session.commit.assert_awaited_once()
-
-
-@pytest.mark.parametrize("status,paid", [("confirmed", None), ("draft", uuid4())])
-def test_confirmed_or_paid_bill_preserved(env, status, paid):
-    env.row.status_code, env.row.cash_entry_id = status, paid
-    with pytest.raises(AppException):
-        asyncio.run(service.delete_record(env.scope, "social-bills", env.row.id))
-    env.session.commit.assert_not_awaited()
-
-
 def test_repository_reference_checks_include_employee_business():
     session = SimpleNamespace(exec=AsyncMock(return_value=SimpleNamespace(first=lambda: None)))
     asyncio.run(repo.has_references(session, service.models.SampleEmployee, uuid4()))
     queries = [str(call.args[0].compile(dialect=dialect())) for call in session.exec.await_args_list]
     assert any("mini_reimbursement" in sql and "employee_id =" in sql for sql in queries)
-    assert all("deleted_at IS NULL" in sql for sql in queries)
+    for call, sql in zip(session.exec.await_args_list, queries, strict=True):
+        table = call.args[0].get_final_froms()[0]
+        assert ("deleted_at IS NULL" in sql) == ("deleted_at" in table.c)
 
 
 def test_removing_latest_version_restores_previous_validity(env):

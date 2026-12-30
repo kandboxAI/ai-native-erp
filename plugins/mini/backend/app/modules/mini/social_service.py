@@ -1,4 +1,4 @@
-"""月度缴费与工资实付。现金按付款日，成本按所属月份；个人缴费不重复计成本。"""
+"""独立缴费基数与工资条社保、公积金计算。"""
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
@@ -72,42 +72,3 @@ async def save_social_basis(org_id, user_id, payload):
         row = await repo.add(session, SocialBasis(org_id=org_id, employee_id=employee_id, social_plan_id=plan_id, social_base=social_base, housing_base=housing_base, valid_from=start, created_by=user_id, updated_by=user_id))
         await session.commit()
         return common.dump_model(row)
-
-async def require_bill(session, org_id, identity):
-    row = await repo.bill(session, org_id, identity=identity)
-    if row is None:
-        raise AppException(message="缴费单不存在", status_code=404)
-    return row
-
-async def social_bill_detail(org_id, bill_id):
-    async with get_session_context() as session:
-        bill = await require_bill(session, org_id, bill_id)
-        rows = await repo.lines(session, org_id, bill.id)
-        names = await common.names_by_employee(session, [row.employee_id for row in rows])
-        return {**common.dump_model(bill), "lines": [{**common.dump_model(row), **names.get(row.employee_id, {})} for row in rows]}
-
-async def social_bills(org_id):
-    async with get_session_context() as session:
-        result = []
-        bills = {row.period_month: row for row in await repo.bills(session, org_id)}
-        payrolls = {row.period_month: row for row in await repo.payrolls(session, org_id)}
-        for period in sorted(bills, reverse=True):
-            bill, payroll = bills.get(period), payrolls.get(period)
-            lines = await repo.lines(session, org_id, bill.id) if bill else []
-            slips = await common.list_payslips(session, payroll.id) if payroll else []
-            payment = await repo.payment(session, org_id, payroll.id) if payroll else None
-            confirmed = bill is not None and bill.status_code == "confirmed"
-            employer = total(lines, EMPLOYER)
-            personal = total(lines, EMPLOYEE)
-            recovered = Decimal("0")
-            if payment and confirmed:
-                slip_by_person = {row.employee_id: row for row in slips}
-                for line in lines:
-                    slip = slip_by_person.get(line.employee_id)
-                    if slip:
-                        recovered += min(total([line], EMPLOYEE), total([slip], EMPLOYEE))
-            paid = bool(bill and bill.cash_entry_id)
-            gross = total(slips, ("gross_amount",))
-            cost = gross + (employer if confirmed else total(slips, EMPLOYER))
-            result.append({"id": str(bill.id) if bill else f"payroll-{payroll.id}", "bill_id": str(bill.id) if bill else None, "period_month": period.isoformat(), "status_code": bill.status_code if bill else "missing", "employer_amount": str(employer), "employee_amount": str(personal), "total_amount": str(employer + personal), "paid_amount": str(employer + personal if paid else 0), "recovered_amount": str(recovered), "pending_recovery_amount": str(max(Decimal("0"), personal - recovered) if paid else 0), "gross_amount": str(gross), "labor_cost_amount": str(cost), "has_payroll": payroll is not None, "payroll_status_code": payroll.status_code if payroll else "", "payroll_paid": payment is not None, "payroll_net_amount": str(total(slips, ("net_amount",))), "is_paid": paid, "cash_entry_id": str(bill.cash_entry_id) if paid else None})
-        return result

@@ -175,9 +175,9 @@ def test_funds_navigation_resolves_independent_pages_and_preserves_old_link():
     social = by_key["MiniSocial"]
     wages = by_key["MiniWages"]
     assert [social.sort_no, wages.sort_no, directory.sort_no] == [5, 6, 7]
-    for parent, keys in [(social, ["MiniSocialBasis", "MiniSetting", "MiniSocialBills"]), (wages, ["MiniSalary", "MiniAttendance", "MiniPayroll"])]:
+    for parent, keys in [(social, ["MiniSocialBasis", "MiniSetting"]), (wages, ["MiniSalary", "MiniAttendance", "MiniPayroll"])]:
         assert parent.menu_type_code == "directory" and parent.key in manifest["menu_keys"]
-        assert [by_key[key].sort_no for key in keys] == [1, 2, 3]
+        assert [by_key[key].sort_no for key in keys] == list(range(1, len(keys) + 1))
         for key in keys:
             assert by_key[key].parent_key == parent.key
             assert by_key[key].previous_parent_keys

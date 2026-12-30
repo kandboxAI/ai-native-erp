@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import {
   useSampleApi,
   type ProjectProfile,
@@ -14,11 +14,11 @@ import type {
 
 const props = defineProps<{
   data: ProjectTaskPage;
+  focusAnalysis?: boolean;
   project: ProjectTaskPage["projects"][number];
   statuses: Array<{ value: string; label: string; color: string }>;
 }>();
 defineEmits<{
-  progress: [];
   inspect: [status: string];
   detail: [task: ProjectTaskRow];
 }>();
@@ -26,6 +26,12 @@ const { getProjectProfile } = useSampleApi();
 const profile = ref<ProjectProfile>();
 const failed = ref(false);
 const retry = ref(0);
+const analysis = ref<HTMLElement>();
+watch([analysis, () => props.focusAnalysis], async ([card, focus]) => {
+  if (!card || !focus) return;
+  await nextTick();
+  card.scrollIntoView({ block: "nearest" });
+});
 watch(
   [() => props.project, retry],
   async ([project], _, onCleanup) => {
@@ -33,12 +39,14 @@ watch(
     onCleanup(() => {
       active = false;
     });
-    profile.value = undefined;
     failed.value = false;
     const result = await getProjectProfile(project.id).catch(() => null);
     if (!active) return;
     if (result?.code === 0) profile.value = result.data;
-    else failed.value = true;
+    else {
+      profile.value = undefined;
+      failed.value = true;
+    }
   },
   { immediate: true },
 );
@@ -62,29 +70,35 @@ const members = computed(() => {
   <div class="overview">
     <section class="materials" v-loading="!profile && !failed">
       <div class="materials-body">
-        <h3>项目基本信息</h3>
         <el-button v-if="failed" link type="danger" @click="retry++"
           >加载失败，点击重试</el-button
         >
         <div v-if="profile" class="profile">
-          <ProjectSchedule
-            expanded
-            :project="profile"
-            :manager="
-              members.find((person) => person.id === profile.manager_employee_id)
-                ?.name
-            "
-            :total="data.summary.total"
-            :done="data.summary.done"
-          />
-          <div v-if="profile.goal || profile.description" class="brief">
-            <strong v-if="profile.goal">项目目标</strong>
+          <div>
+            <h3>项目基本信息</h3>
+            <ProjectSchedule
+              expanded
+              :project="profile"
+              :manager="
+                members.find((person) => person.id === profile.manager_employee_id)
+                  ?.name
+              "
+              :total="data.summary.total"
+              :done="data.summary.done"
+            />
+          </div>
+          <div class="brief">
+            <h3>{{ profile.goal || !profile.description ? "项目目标" : "项目描述" }}</h3>
+            <span v-if="!profile.goal && !profile.description" class="empty-goal">暂未填写项目目标</span>
             <p v-if="profile.goal">{{ profile.goal }}</p>
-            <strong v-if="profile.description">项目描述</strong>
+            <strong v-if="profile.goal && profile.description">项目描述</strong>
             <div
               v-if="profile.description"
               v-html="reportHtml(profile.description)"
             />
+          </div>
+          <div v-if="profile.can_analyze" ref="analysis" class="analysis">
+            <slot name="analysis" />
           </div>
         </div>
       </div>
@@ -104,10 +118,7 @@ const members = computed(() => {
       </dl>
     </section>
     <section>
-      <div class="analysis-heading">
-        <h3>任务进度</h3>
-        <el-button v-if="profile?.can_analyze" type="primary" plain @click="$emit('progress')">AI 分析与周报</el-button>
-      </div>
+      <h3>任务进度</h3>
       <div class="progress">
         <el-progress
           type="circle"
@@ -179,6 +190,7 @@ const members = computed(() => {
   align-items: start;
 }
 .materials-body {
+  container-type: inline-size;
   min-width: 0;
 }
 .hours {
@@ -210,20 +222,44 @@ const members = computed(() => {
 }
 .profile {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
-  gap: 28px;
+  gap: 20px 28px;
+}
+.profile > div {
+  min-width: 0;
+}
+.empty-goal {
+  color: var(--el-text-color-secondary);
+}
+.analysis {
+  grid-column: 1 / -1;
+}
+@container (min-width: 940px) {
+  .profile:has(.analysis) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .analysis {
+    grid-column: auto;
+  }
+}
+@container (max-width: 565px) {
+  .profile {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .brief {
   max-height: 240px;
   overflow: auto;
+}
+.brief p,
+.brief div {
   line-height: 1.7;
 }
 .brief p {
   margin-bottom: 12px;
   white-space: pre-wrap;
 }
-.analysis-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
 .overview {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);

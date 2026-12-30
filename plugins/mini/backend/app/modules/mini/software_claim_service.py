@@ -12,12 +12,12 @@ from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
 
-from . import employee_mcp_repository as employee_repo
-from . import employee_mcp_service as employee_mcp
+from . import employee_self_repository as employee_repo
+from . import employee_self_service as employee_self
 from . import payroll_calc as calc
 from . import repository
-from .employee_mcp_manifest import manifest_hash
-from .employee_mcp_models import SoftwareClaim, SoftwareClaimFile, SoftwareClaimItem
+from .employee_self_manifest import manifest_hash
+from .employee_self_models import SoftwareClaim, SoftwareClaimFile, SoftwareClaimItem
 from .pending_file import described_pending
 from .software_claim_files import BUSINESS_TYPE, SCENE
 from .software_claim_period import allowed_period_months, billing_problem, resolved_billing_month
@@ -80,7 +80,7 @@ def summary(row: SoftwareClaim, items=(), attachments=()):
 
 async def can_read_own_claim(session, user, claim_id) -> bool:
     try:
-        person = await employee_mcp.identity(session, user)
+        person = await employee_self.identity(session, user)
     except AppException:
         return False
     row = await employee_repo.own_software_claim(session, user.user_id, claim_id)
@@ -88,7 +88,7 @@ async def can_read_own_claim(session, user, claim_id) -> bool:
 
 
 async def claim_in_session(session, user, claim_id, *, allow_inactive=False):
-    person = await employee_mcp.identity(session, user)
+    person = await employee_self.identity(session, user)
     row = await employee_repo.own_software_claim(session, user.user_id, claim_id)
     if row is None:
         raise AppException("本人软件报销申请不存在", status_code=404)
@@ -129,8 +129,8 @@ def validate_items(items, billing_months) -> tuple[Decimal, list[dict]]:
     return money(total), rows
 
 
-async def prepare(user, body):
-    employee_mcp.authorize(user)
+async def prepare(user, body, *, pending_ids=None):
+    employee_self.authorize(user)
     if not body.items:
         return {"status": "needs_input", "missing_fields": ["items"],
                 "question": "请从微信/支付宝扣款记录或 invoice 摘录至少一条消费明细。"}
@@ -155,7 +155,7 @@ async def prepare(user, body):
                 "question": "请提供至少一份微信/支付宝扣款截图或 invoice 原件。"}
     try:
         async with get_session_context() as session:
-            person = await employee_mcp.identity(session, user)
+            person = await employee_self.identity(session, user)
             existing = await employee_repo.software_claim_by_key(session, user.user_id, body.request_key)
             if existing is not None:
                 declared = await employee_repo.software_claim_items(session, existing.id)
@@ -199,10 +199,17 @@ async def prepare(user, body):
                 await employee_repo.insert(session, SoftwareClaimItem(
                     org_id=person.org_id, claim_id=row.id, created_by=user.user_id, updated_by=user.user_id, **item,
                 ))
-            for item in descriptions:
+            for index, item in enumerate(descriptions):
                 await employee_repo.insert(session, SoftwareClaimFile(
-                    org_id=person.org_id, claim_id=row.id, created_by=user.user_id, updated_by=user.user_id, **item,
+                    org_id=person.org_id, claim_id=row.id, created_by=user.user_id, updated_by=user.user_id,
+                    file_id=pending_ids[index] if pending_ids else None, **item,
                 ))
+            if pending_ids:
+                declared = await employee_repo.software_claim_files(session, row.id)
+                if not await _all_evidence_ready(session, user, row, declared):
+                    raise AppException("软件凭证与申报清单不一致，请重新上传", status_code=409)
+                row.status_code = "ready"
+                session.add(row)
             await session.commit()
             return {"status": row.status_code, **summary(row, item_rows)}
     except IntegrityError:
@@ -275,7 +282,7 @@ async def recent_claims(user, *, page: int = 1, page_size: int = 20):
     page = max(1, int(page or 1))
     page_size = min(100, max(1, int(page_size or 20)))
     async with get_session_context() as session:
-        person = await employee_mcp.identity(session, user)
+        person = await employee_self.identity(session, user)
         total, rows = await employee_repo.page_own_software_claims(
             session, user.user_id, person.id, page=page, page_size=page_size)
         items = [{

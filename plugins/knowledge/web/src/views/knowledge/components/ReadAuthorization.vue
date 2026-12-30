@@ -34,6 +34,7 @@ const operationGrants = ref<BaseOperationGrant[]>([]);
 const positionMembers = ref<PositionKnowledgeMember[]>([]);
 const businessMembers = ref<BusinessKnowledgeMember[]>([]);
 const isManagedByOwner = ref(false);
+const isFinanceBase = ref(false);
 const permission = ref<"read" | BaseOperationGrant["operation_key"]>("read");
 const permissionLabel = computed(
   () =>
@@ -126,9 +127,11 @@ async function refreshGrants() {
   if (targetBaseId) {
     const businessReply = await listBusinessKnowledgeMembers(targetBaseId);
     isManagedByOwner.value = businessReply.data.is_managed_by_owner;
+    isFinanceBase.value = businessReply.data.owner_key === "mini.finance";
     businessMembers.value = businessReply.data.members;
   } else {
     isManagedByOwner.value = false;
+    isFinanceBase.value = false;
     businessMembers.value = [];
   }
   if (isManagedByOwner.value) {
@@ -184,6 +187,7 @@ async function open(
   positionMembers.value = [];
   businessMembers.value = [];
   isManagedByOwner.value = false;
+  isFinanceBase.value = false;
   visible.value = true;
   await run(async () => {
     const [subjectReply] = await Promise.all([listSubjects(), refreshGrants()]);
@@ -402,7 +406,7 @@ defineExpose({ open });
     </div>
     <el-alert
       v-if="isManagedByOwner"
-      title="此知识库已关联项目。请前往「项目中心 → 进入项目 → 项目设置」维护成员的管理、贡献和只读权限。"
+      :title="isFinanceBase ? '财务知识库仅向本组织具备经营、银行原件和相应知识库权限的人员开放。请在系统管理中维护权限。' : '此知识库已关联项目。请前往「项目中心 → 进入项目 → 项目设置」维护成员的管理、贡献和只读权限。'"
       type="info"
       :closable="false"
       class="mb-3"
@@ -486,7 +490,7 @@ defineExpose({ open });
       ></el-form-item>
     </el-form>
     <template v-if="!isBatch">
-      <template v-if="isManagedByOwner || displayedBusinessMembers.length">
+      <template v-if="!isFinanceBase && (isManagedByOwner || displayedBusinessMembers.length)">
         <p>项目团队同步的{{ permissionLabel }}账号</p>
         <ReListTable
           list-key="ReadAuthorization-business-members"

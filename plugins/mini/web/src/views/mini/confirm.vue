@@ -29,11 +29,9 @@ const expenseStatus: Record<string, string> = {
   submitted: "已提交",
   pending_payment: "待付款",
   paid: "已付款",
-  posted: "已入账",
   rejected: "已驳回",
   expired: "已过期",
-  superseded: "已失效",
-  legacy: "需重新准备"
+  superseded: "已失效"
 };
 const softwareStatus: Record<string, string> = {
   ready: "待核对",
@@ -68,7 +66,11 @@ function dropDuplicateSearch() {
   window.history.replaceState(window.history.state, "", next);
 }
 
+let loadVersion = 0;
 async function load() {
+  const version = ++loadVersion;
+  const request = requestId.value;
+  const claim = claimId.value;
   loading.value = true;
   errorText.value = "";
   doneText.value = "";
@@ -76,13 +78,21 @@ async function load() {
   expense.value = null;
   software.value = null;
   try {
-    if (requestId.value) expense.value = await selfEmployeeApi.getRequest(requestId.value);
-    if (claimId.value) software.value = await selfEmployeeApi.getSoftwareClaim(claimId.value);
-    if (!requestId.value && !claimId.value) errorText.value = "确认链接缺少申请编号。";
+    if (Boolean(request) === Boolean(claim)) {
+      errorText.value = "请一次打开一份有效的报销申请。";
+      return;
+    }
+    if (request) {
+      const row = await selfEmployeeApi.getRequest(request);
+      if (version === loadVersion) expense.value = row;
+    } else {
+      const row = await selfEmployeeApi.getSoftwareClaim(claim);
+      if (version === loadVersion) software.value = row;
+    }
   } catch (error) {
-    errorText.value = getHttpErrorMessage(error, "确认内容加载失败");
+    if (version === loadVersion) errorText.value = getHttpErrorMessage(error, "确认内容加载失败");
   } finally {
-    loading.value = false;
+    if (version === loadVersion) loading.value = false;
   }
 }
 
@@ -100,11 +110,12 @@ async function openFile(id: string) {
 }
 
 async function confirmExpense() {
-  if (!expense.value?.request_id || saving.value) return;
+  const id = expense.value?.request_id;
+  if (!checked.value || !id || id !== requestId.value || saving.value) return;
   saving.value = true;
   try {
-    await selfEmployeeApi.approve(expense.value.request_id);
-    await selfEmployeeApi.submit(expense.value.request_id);
+    await selfEmployeeApi.approve(id);
+    await selfEmployeeApi.submit(id);
     doneText.value = "已确认并提交报销，请等待管理员处理。";
     ElMessage.success(doneText.value);
     await load();
@@ -116,7 +127,7 @@ async function confirmExpense() {
 }
 
 async function confirmSoftware() {
-  if (!claimId.value || saving.value) return;
+  if (!checked.value || !claimId.value || software.value?.claim_id !== claimId.value || saving.value) return;
   saving.value = true;
   try {
     await selfEmployeeApi.approveSoftwareClaim(claimId.value);

@@ -1,6 +1,6 @@
 """任务和项目资料共用的项目数据范围校验。"""
 from app.core.exceptions import AppException
-from . import employee_mcp_repository as employees
+from . import employee_self_repository as employees
 from . import project_task_repository as repo
 
 

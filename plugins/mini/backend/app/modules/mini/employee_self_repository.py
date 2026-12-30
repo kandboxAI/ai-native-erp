@@ -1,7 +1,7 @@
-"""员工 MCP 专属查询；本人范围不受管理员的全部数据范围放宽。"""
+"""员工自助查询；本人范围不受管理员的全部数据范围放宽。"""
 from sqlmodel import select
 from app.framework.db.models import utc_now
-from .employee_mcp_models import (
+from .employee_self_models import (
     EmployeeUser, EmployeeExpenseRequest, EmployeeExpenseFile, EmployeeExpenseInvoice,
     SoftwareClaim, SoftwareClaimItem, SoftwareClaimFile,
 )

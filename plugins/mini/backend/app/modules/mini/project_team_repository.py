@@ -4,7 +4,7 @@ from sqlmodel import select
 
 from app.framework.db.models import utc_now
 from app.modules.user_profile.models import SysUser
-from .employee_mcp_models import EmployeeUser as Link
+from .employee_self_models import EmployeeUser as Link
 from .models import ProjectEmployee as Team, ProjectMember as Grant, SampleEmployee as Employee
 
 

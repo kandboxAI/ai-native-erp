@@ -731,13 +731,7 @@ async def reimbursement_totals(session, org_ids, today):
         amount((R.status_code == "paid") & (R.paid_on >= today.replace(day=1)) & (R.paid_on <= today)),
     ).where(R.deleted_at.is_(None), R.org_id.in_(org_ids)))
     pending, unpaid, unmatched, paid = result.one()
-    legacy = (await session.exec(select(func.coalesce(func.sum(SampleCashEntry.amount), 0)).join(
-        R, R.id == SampleCashEntry.source_id).where(
-        R.status_code == "posted", R.org_id.in_(org_ids), R.deleted_at.is_(None),
-        SampleCashEntry.org_id == R.org_id, SampleCashEntry.deleted_at.is_(None),
-        SampleCashEntry.source_type_code == "reimbursement",
-        SampleCashEntry.occurred_on.between(today.replace(day=1), today)))).one()
-    return dict(pending=pending, unpaid=unpaid, unmatched=unmatched, paid=paid + legacy)
+    return dict(pending=pending, unpaid=unpaid, unmatched=unmatched, paid=paid)
 
 
 async def reimbursement_group(session, org_id, employee_id, identities=None):
@@ -752,8 +746,5 @@ async def reimbursement_group(session, org_id, employee_id, identities=None):
 async def reimbursement_entry(session, org_id, claim):
     E = SampleCashEntry
     query = select(E).where(*_alive(E, org_id))
-    if claim.status_code == "posted":
-        query = query.where(E.source_type_code == "reimbursement", E.source_id == claim.id)
-    else:
-        query = query.where(E.id == claim.cash_entry_id)
+    query = query.where(E.id == claim.cash_entry_id)
     return (await session.exec(query)).first()

@@ -155,9 +155,24 @@ async def member_details(session, user, base):
     return result
 
 
-BASE_MEMBERS = {OWNER_KEY: writable}
-BASE_READERS = {OWNER_KEY: membership}
-BASE_MANAGERS = {OWNER_KEY: managed}
+FINANCE_OWNER = "mini.finance"
+
+
+def finance_admin(user, entity_id, org_id):
+    """财务库按组织独占，普通知识授权、创建人身份均不能替代原件权限。"""
+    from app.auth.scope_filters import resolve_effective_data_scope
+    from sqlalchemy import and_
+    if not {"mini", "knowledge"}.issubset(getattr(user, "enabled_plugin_keys", ())):
+        return false()
+    for key in ("mini:access", "mini:bank:archive"):
+        if key not in user.permissions or resolve_effective_data_scope(user, key) not in {"all", "organization", "department"}:
+            return false()
+    return and_(entity_id == org_id, org_id == user.org_id)
+
+
+BASE_MEMBERS = {OWNER_KEY: writable, FINANCE_OWNER: finance_admin}
+BASE_READERS = {OWNER_KEY: membership, FINANCE_OWNER: finance_admin}
+BASE_MANAGERS = {OWNER_KEY: managed, FINANCE_OWNER: finance_admin}
 BASE_PERMISSION_SCOPES = {OWNER_KEY: has_writable_account_binding}
 BASE_READ_PERMISSION_SCOPES = {OWNER_KEY: has_readable_account_binding}
 BASE_AUDIENCES = {OWNER_KEY: audience_rows}

@@ -16,10 +16,10 @@ from app.framework.harness_http import FileUpload
 from app.modules.file.service import DOCUMENT_TYPES, DOCUMENT_MAX_BYTES
 
 from . import scoped_service as service
-from . import import_service, bank_service, bank_schemas, bank_archive_service
-from . import employee_mcp_service
+from . import bank_service, bank_schemas, bank_archive_service
+from . import employee_self_service
 from .viewer_context import MiniViewerProfile, coerce_mini_viewer
-from .employee_mcp_schemas import BindingBody
+from .employee_self_schemas import BindingBody
 from .employee_self_api import router as employee_self_router
 from . import project_task_service, project_collaboration, project_team_service
 from . import project_spec_service as spec
@@ -125,7 +125,7 @@ async def task_user(
 
 
 async def mini_viewer(user: AuthenticatedUser = Depends(get_current_user)) -> MiniViewerProfile:
-    profile = await employee_mcp_service.describe_viewer(user)
+    profile = await employee_self_service.describe_viewer(user)
     return coerce_mini_viewer({**profile, "user": user})
 
 
@@ -174,13 +174,8 @@ async def delete_record(resource: str, record_id: UUID, user=Depends(business_us
 
 
 @router.get("/organizations", dependencies=_guard)
-async def organizations(user: AuthenticatedUser = Depends(get_current_user)):
-    return success_response(await import_service.organizations(user))
-
-
-@router.get("/import-history", dependencies=[Depends(require_permissions(["mini:access", "mini:history"]))])
-async def import_history(user: AuthenticatedUser = Depends(business_user)):
-    return success_response(await service.history(_org(user)))
+async def organizations(user=Depends(business_user)):
+    return success_response(await service.organizations(user))
 
 
 class SettingBody(OrganizationBody):
@@ -379,6 +374,12 @@ async def close_payroll(body: MonthBody, user: AuthenticatedUser = Depends(busin
 @router.get("/payrolls/export", dependencies=_guard)
 async def export_payroll(period_month: str, user: AuthenticatedUser = Depends(business_user)):
     return success_response({"filename": f"payroll-{period_month}.csv", "content": await service.export_csv(_org(user), period_month)})
+
+
+class ProgressEdit(BaseModel):
+    revision: int = Field(ge=1)
+    summary_text: str = Field(min_length=1, max_length=30000)
+    finalize: bool = False
 
 
 class ProgressQuestion(BaseModel):
@@ -719,6 +720,23 @@ async def project_progress_brief(project_id: UUID, body: ProgressQuestion, user=
     return success_response(await project_progress_service.brief(user, project_id, body.question, body.period))
 
 
+@router.get("/projects/{project_id}/progress-briefs", dependencies=_task_guard)
+async def progress_history(project_id: UUID, kind: Literal["all", "analysis", "weekly", "final"] = "all",
+                           page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=50),
+                           user=Depends(task_user)):
+    return success_response(await project_progress_service.history(user, project_id, kind, page, page_size))
+
+
+@router.get("/projects/{project_id}/progress-briefs/{brief_id}", dependencies=_task_guard)
+async def progress_history_detail(project_id: UUID, brief_id: UUID, user=Depends(task_user)):
+    return success_response(await project_progress_service.history_detail(user, project_id, brief_id))
+
+
+@router.patch("/projects/{project_id}/progress-briefs/{brief_id}", dependencies=_task_guard)
+async def save_progress(project_id: UUID, brief_id: UUID, body: ProgressEdit, user=Depends(task_user)):
+    return success_response(await project_progress_service.save(user, project_id, brief_id, body))
+
+
 @router.get("/projects/{project_id}", dependencies=_project_finance_guard)
 async def project_detail(project_id: UUID, user: AuthenticatedUser = Depends(business_user)):
     return success_response(await service.project_detail(_org(user), project_id))
@@ -932,6 +950,33 @@ class FixedCostBody(OrganizationBody):
 
 
 _bank_archive_guard = [Depends(require_permissions(["mini:access", bank_archive_service.PERMISSION]))]
+
+
+_finance_library_guard = [Depends(require_permissions([
+    "mini:access", bank_archive_service.PERMISSION, "knowledge:authorization:manage"]))]
+
+
+@router.get("/bank-knowledge", dependencies=_finance_library_guard, summary="查询本组织财务知识库 ID，未启用时为空")
+async def bank_library(user=Depends(business_user)):
+    return success_response(await bank_archive_service.library(user))
+
+
+@router.post("/bank-knowledge", dependencies=_finance_library_guard, summary="启用本组织财务知识库")
+async def create_bank_library(user=Depends(business_user)):
+    return success_response(await bank_archive_service.library(user, create_base=True))
+
+
+@router.post("/bank-archives/{entry_id}/knowledge", dependencies=_finance_library_guard, summary="提交整份流水原件至财务知识库")
+async def share_bank_archive(entry_id: UUID, user=Depends(business_user)):
+    return success_response(await bank_archive_service.share(user, entry_id))
+
+
+@router.post("/bank-drafts/from-knowledge", dependencies=_finance_library_guard,
+             summary="使用本组织财务知识库的 XLSX 版本生成私有银行对账草案")
+async def bank_from_knowledge(body: bank_schemas.KnowledgeUpload, user=Depends(business_user)):
+    """查询 bank-knowledge 获取财务库 base_id，用户确认后通过知识库上传工具上传原表。
+    若回执只有 document_id，调用 erp_knowledge_version_status 获取确切 version_id。使用该版本生成草案，打开 MiniCash，query.bank_draft_id 为草案 id。不要重复上传或自动入账。"""
+    return success_response(await bank_service.stage_workbook(user, body))
 
 
 @router.get("/bank-archives/{entry_id}/verify", dependencies=_bank_archive_guard,
@@ -1157,7 +1202,7 @@ async def charge_fixed_cost(cost_id: UUID, body: MonthBody, user: AuthenticatedU
     return success_response(await service.charge_fixed_cost(_org(user), user.user_id, cost_id, body.period_month))
 
 
-# 社保缴费与工资实付使用同一组织授权适配层。
+# 缴费基数和薪酬对账按当前组织授权。
 class SocialBasisBody(OrganizationBody):
     employee_id: UUID
     social_plan_id: UUID
@@ -1172,14 +1217,6 @@ async def social_bases(user=Depends(business_user)):
 @router.post("/social-bases", dependencies=_guard)
 async def save_social_basis(body: SocialBasisBody, user=Depends(business_user)):
     return success_response(await service.save_social_basis(_org(user), user.user_id, body.model_dump()))
-
-@router.get("/social-bills", dependencies=_guard)
-async def social_bills(user=Depends(business_user)):
-    return success_response(await service.social_bills(_org(user)))
-
-@router.get("/social-bills/{bill_id}", dependencies=_guard)
-async def social_bill_detail(bill_id: UUID, user=Depends(business_user)):
-    return success_response(await service.social_bill_detail(_org(user), bill_id))
 
 class AllocationBody(BaseModel):
     kind_key: Literal["salary", "tax", "social", "housing"]
@@ -1223,22 +1260,22 @@ async def add_reimbursement_files(reimbursement_id: UUID, body: ReimbursementFil
 
 @router.get("/employee-account-bindings", dependencies=_guard)
 async def employee_account_bindings(user: AuthenticatedUser = Depends(get_current_user)):
-    return success_response(await employee_mcp_service.bindings(user))
+    return success_response(await employee_self_service.bindings(user))
 
 
 @router.get("/employee-account-options", dependencies=_guard)
 async def employee_account_options(keyword: str = Query(default="", max_length=128), user: AuthenticatedUser = Depends(get_current_user)):
-    return success_response(await employee_mcp_service.binding_accounts(user, keyword))
+    return success_response(await employee_self_service.binding_accounts(user, keyword))
 
 
 @router.put("/employee-account-bindings", dependencies=_guard)
 async def employee_account_bind(body: BindingBody, user: AuthenticatedUser = Depends(get_current_user)):
-    return success_response(await employee_mcp_service.bind_account(user, body.user_id, body.employee_id, body.previous_user_id))
+    return success_response(await employee_self_service.bind_account(user, body.user_id, body.employee_id, body.previous_user_id))
 
 
 @router.delete("/employee-account-bindings/{user_id}", dependencies=_guard)
 async def employee_account_unbind(user_id: UUID, employee_id: UUID, user: AuthenticatedUser = Depends(get_current_user)):
-    return success_response(await employee_mcp_service.unbind_account(user, user_id, employee_id))
+    return success_response(await employee_self_service.unbind_account(user, user_id, employee_id))
 
 
 @router.get("/projects/{project_id}/collaboration", dependencies=_task_guard)

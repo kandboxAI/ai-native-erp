@@ -202,10 +202,6 @@ async def calculate(org_id: UUID, user_id: UUID | None, month: str) -> dict:
         await repository.ensure_defaults(session, org_id, user_id)
         from . import social_repository, social_service
         await social_repository.lock_org(session, org_id)
-        bill = await social_repository.bill(session, org_id, period=period)
-        if bill and bill.status_code != "confirmed":
-            bill = None
-        bill_lines = {row.employee_id: row for row in await social_repository.lines(session, org_id, bill.id)} if bill else {}
         payroll = await repository.get_payroll(session, org_id, period)
         if payroll and payroll.status_code == "closed":
             raise AppException(message="该月工资已封账，不能重算", status_code=409)
@@ -276,9 +272,6 @@ async def calculate(org_id: UUID, user_id: UUID | None, month: str) -> dict:
             )
             if old and old.contribution_reason:
                 social = {key: getattr(old, key) for key in social_service.AMOUNTS}
-            elif employee_id in bill_lines:
-                line = bill_lines[employee_id]
-                social = {key: getattr(line, key) for key in social_service.AMOUNTS}
             else:
                 basis = await social_repository.current_basis(session, org_id, employee_id, period)
                 if basis:
@@ -856,8 +849,7 @@ async def cash_ledger(org_id: UUID, month: str | None = None) -> dict:
                 if line := evidence.get(row.id):
                     data["bank"] = dict(**purposes.bank_details(line), counterparty=line.counterparty_masked,
                                         occurred_at=line.occurred_at.astimezone(ZONE).strftime("%Y-%m-%d %H:%M:%S"),
-                                        balance=str(line.balance), row_no=line.row_no,
-                                        archive_row_no=line.archive_row_no, has_archive=line.archive_id is not None)
+                                        balance=str(line.balance), row_no=line.row_no)
                 data["purpose"] = purposes.assigned(row.purpose)
                 data["purpose_label"], data["purpose_locked"] = purposes.display(row, linked)
                 data["needs_purpose"] = data["purpose_label"] == purposes.PENDING
@@ -1205,7 +1197,7 @@ async def social_plans(org_id: UUID) -> list[dict]:
         return [repository.dump_model(row) for row in await repository.list_plans(session, org_id)]
 
 
-from .social_service import (social_bases, save_social_basis, social_bills, social_bill_detail)
+from .social_service import social_bases, save_social_basis
 
 
 async def add_reimbursement_files(org_id, user_id, reimbursement_id, payload, *, actor):

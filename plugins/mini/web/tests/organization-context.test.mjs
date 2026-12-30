@@ -511,13 +511,17 @@ test("资金弹窗绑定当前报销单、防止重复提交，并固定成本�
   page.cashImport.org_id = "A";
   for (const [header, direction, value, code, purpose] of [
     ["用途","支出","云服务器","other_expense","云服务器"],
-    ["分类","income","project_receipt","project_receipt","项目回款"],
+    ["用途","income","项目回款","other_income","项目回款"],
   ]) {
     page.importFile({target:{files:[`日期,账户,方向,${header},金额,摘要\n2026-03-01,账户A,${direction},${value},100,测试`]}});
     await new Promise(setImmediate);
     assert.equal(calls.at(-1)[0].category_code,code);
     assert.equal(calls.at(-1)[0].purpose,purpose);
   }
+  const previousCount = calls.length;
+  page.importFile({target:{files:["日期,账户,方向,分类,金额,摘要\n2026-03-01,账户A,income,project_receipt,100,测试"]}});
+  await new Promise(setImmediate);
+  assert.equal(calls.length, previousCount);
   page.openDebt();
   page.loan.org_id = "company-kuaihe";
   page.loan.employee_id = "person-employed-at-qingdao";
@@ -725,7 +729,7 @@ test("删除需确认、拒绝重复点击、失败不刷新，正式报销按�
       if (name === "refresh") refreshed++;
     },
   });
-  assert.equal(page.canDelete({ id: "a", status_code: "posted" }), false);
+  assert.equal(page.canDelete({ id: "a", status_code: "paid" }), false);
   assert.equal(page.canDelete({ id: "a", status_code: "submitted" }), false);
   const row = { id: "a", status_code: "draft" };
   const pending = page.deleteRow(row);
@@ -838,4 +842,48 @@ test("项目回款优先认领已有同额记录，新增成本按流水结算�
   expense.costName.value = " 外包 ";
   await expense.save();
   assert.deepEqual(calls[1],["expense",{target_id:"project",cost_name:"外包",confirmed:true}]);
+});
+
+
+test("报销确认页切换申请时丢弃过期响应，费用和软件报销各自需要勾选", async () => {
+  const route = vue.reactive({query: {request_id: "old"}});
+  const calls = [];
+  let resolveOld;
+  const old = new Promise(resolve => { resolveOld = resolve; });
+  const selfEmployeeApi = {
+    getRequest: async id => id === "old" ? old : {request_id:id, status:"awaiting_confirmation"},
+    getSoftwareClaim: async id => ({claim_id:id, status:"ready"}),
+    approve: async id => calls.push(["approve",id]),
+    submit: async id => calls.push(["submit",id]),
+    approveSoftwareClaim: async id => calls.push(["software",id]),
+  };
+  const source = readFileSync(new URL("../src/views/mini/confirm.vue", import.meta.url), "utf8");
+  const script = compileScript(parse(source).descriptor, {id:"confirm"}).content;
+  const component = evaluate(script, {
+    vue: {...vue, onMounted() {}},
+    "vue-router": {useRoute: () => route},
+    "element-plus": {ElMessage:{success(){},error:assert.fail}},
+    "@/api/systemFile": {},
+    "@/utils/http": {getHttpErrorMessage: String},
+    "@plugins/mini/web/src/api/mini": {selfEmployeeApi},
+  }).default;
+  const page = component.setup({}, {expose() {}});
+  const first = page.load();
+  route.query = {software_claim_id:"software"};
+  await new Promise(setImmediate);
+  resolveOld({request_id:"old", status:"awaiting_confirmation"});
+  await first;
+  assert.equal(page.expense.value, null);
+  await page.confirmSoftware();
+  assert.equal(calls.length, 0);
+  page.checked.value = true;
+  await page.confirmSoftware();
+  route.query = {request_id:"new"};
+  await new Promise(setImmediate);
+  assert.equal(page.checked.value, false);
+  await page.confirmExpense();
+  assert.equal(calls.length, 1);
+  page.checked.value = true;
+  await page.confirmExpense();
+  assert.deepEqual(calls, [["software","software"],["approve","new"],["submit","new"]]);
 });

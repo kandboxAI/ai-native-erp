@@ -18,7 +18,7 @@ async def can_read(session, user, business_id):
         return False
     if "mini:access" in user.permissions:
         from . import access_repository
-        from .employee_mcp_models import SoftwareClaim
+        from .employee_self_models import SoftwareClaim
         if await access_repository.record_org(session, user, SoftwareClaim, business_id) is not None:
             return True
     from . import software_claim_service

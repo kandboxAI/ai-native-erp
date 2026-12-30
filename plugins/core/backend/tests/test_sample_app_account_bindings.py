@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import dialect
 from app.auth.dependencies import get_current_user
 from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import AppException, register_exception_handlers
-from app.modules.mini import employee_mcp_service as service, employee_mcp_repository as repo
+from app.modules.mini import employee_self_service as service, employee_self_repository as repo
 
 
 def run(coro):

@@ -20,7 +20,7 @@ from sqlmodel import Session, create_engine, select
 from app.core.exceptions import AppException
 from app.modules.mini import bank_service as svc, bank_parser, bank_schemas as schema
 from app.modules.mini.ai_catalog import PROVIDER
-from app.modules.mini.models import ProjectSettlement, BankArchive, BankBinding, BankDraft, BankLine, SampleAccount, SampleAccountBalance, SampleCashEntry
+from app.modules.mini.models import ProjectSettlement, BankBinding, BankDraft, BankLine, SampleAccount, SampleAccountBalance, SampleCashEntry
 
 
 def workbook(error=None, *, extra=False):
@@ -47,7 +47,7 @@ def test_reject_invalid(error):
 
 
 def test_policy():
-    for model in [ProjectSettlement, BankArchive, BankBinding, BankDraft, BankLine]:
+    for model in [ProjectSettlement, BankBinding, BankDraft, BankLine]:
         table = model.__table__
         assert table.schema is None and table.comment and all(c.comment for c in table.columns)
         assert all(f.ondelete == "RESTRICT" for f in table.foreign_keys)
@@ -59,16 +59,37 @@ def test_policy():
 
 @pytest.fixture
 def scope(monkeypatch):
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    test_cipher = AESGCM(AESGCM.generate_key(bit_length=256))
-    monkeypatch.setattr(svc.archives, "cipher", lambda: test_cipher)
+    objects = {}
+
+    async def upload(*, file_name, content, **kwargs):
+        identity = uuid4()
+        objects[identity] = SimpleNamespace(id=identity, original_file_name=file_name, raw=content, ref=None)
+        return {"id": str(identity)}
+
+    async def bind(db, ids, *, user, **ref):
+        objects[ids[0]].ref = ref
+
+    async def get(db, identity, **ref):
+        item = objects[identity]
+        if item.ref != ref:
+            raise AppException("原件绑定不一致", 409)
+        return item, item.raw
+
+    async def remove(db, identity, **ref):
+        return (await get(db, identity, **ref))[0]
+
+    async def delete(item):
+        del objects[item.id]
+
+    monkeypatch.setattr(svc.archives, "files", SimpleNamespace(upload_bytes=upload, bind=bind,
+        read_bound_for_ingest=get, remove_bound_reference=remove, delete_storage_object=delete))
     engine = create_engine("sqlite://")
     meta = MetaData()
-    from app.modules.mini.models import (SamplePayroll, SamplePayslip, SocialBill, PayrollPayment, PayrollAllocation, SampleReimbursement)
+    from app.modules.mini.models import (SamplePayroll, SamplePayslip, PayrollAllocation, SampleReimbursement)
     from app.modules.mini.models import SampleProject, SampleContract, SampleProjectCost, SampleReceipt, SampleReceiptPlan
     for model in [ProjectSettlement, SampleProject, SampleContract, SampleProjectCost, SampleReceipt, SampleReceiptPlan,
-                  BankArchive, BankBinding, BankDraft, BankLine, SampleAccount, SampleAccountBalance, SampleCashEntry,
-                  SamplePayroll, SamplePayslip, SocialBill, PayrollPayment, PayrollAllocation, SampleReimbursement]:
+                  BankBinding, BankDraft, BankLine, SampleAccount, SampleAccountBalance, SampleCashEntry,
+                  SamplePayroll, SamplePayslip, PayrollAllocation, SampleReimbursement]:
         Table(model.__tablename__, meta, *(Column(c.name, JSON if isinstance(c.type, JSONB) else c.type,
               primary_key=c.primary_key, nullable=c.nullable) for c in model.__table__.columns))
     meta.create_all(engine)
@@ -86,7 +107,7 @@ def scope(monkeypatch):
     monkeypatch.setattr(svc, "get_session_context", context)
     monkeypatch.setattr(svc.scoped_service, "owner", AsyncMock(return_value=org))
     monkeypatch.setattr(svc.scoped_service, "new_org", AsyncMock(return_value=org))
-    yield SimpleNamespace(user_id=uuid4(), org=org, engine=engine)
+    yield SimpleNamespace(user_id=uuid4(), user=SimpleNamespace(org_id=org), objects=objects, org=org, engine=engine)
     engine.dispose()
 
 
@@ -128,10 +149,10 @@ async def flow(scope, content, count):
     with Session(scope.engine) as db:
         entries = db.exec(select(SampleCashEntry)).all()
         assert len(entries) == count
-        archive = db.exec(select(BankArchive)).one()
-        assert svc.archives.unpack(archive)[1] == base64.b64decode(content)
-        assert all(line.archive_id == archive.id and line.archive_row_no == line.row_no
-                   for line in db.exec(select(BankLine).where(BankLine.entry_id.is_not(None))))
+        archive = db.get(BankDraft, identity)
+        assert archive.file_id and len(scope.objects) == 1
+        assert (await svc.archives.unpack(db, archive))[1] == base64.b64decode(content)
+        assert all(line.draft_id == identity for line in db.exec(select(BankLine).where(BankLine.entry_id.is_not(None))))
         assert db.exec(select(SampleAccountBalance)).one().amount == Decimal(info["closing"])
         opening = db.exec(select(SampleAccount)).one().opening_balance
         assert opening + sum(e.amount if e.direction_code == "income" else -e.amount for e in entries) == Decimal(info["closing"])
@@ -257,6 +278,11 @@ def test_approved_upload_only_with_current_snapshot_and_permission(monkeypatch):
     app.include_router(framework_router)
     path = "/api/mini/bank-drafts"
     registry = harness_api_policy.http_registry(app.routes)
+    assert registry.operations["GET", "/api/mini/bank-knowledge"].mode == "read"
+    from_library = registry.operations["POST", path + "/from-knowledge"]
+    assert from_library.mode == "write" and "mini:bank:archive" in str(from_library.permissions)
+    assert ("POST", "/api/mini/bank-knowledge") not in registry.operations
+    assert ("POST", "/api/mini/bank-archives/{entry_id}/knowledge") not in registry.operations
     entry = registry.operations["POST", path]
     doc = harness_http_catalog.operation_document(entry)
     assert upload_parameters(doc)["body"]["properties"].keys() == {"org_id"}
@@ -353,11 +379,11 @@ def test_payroll_bank_allocation(scope, monkeypatch):
         assert all((r.payslip_id is None) == (r.kind_key == "social") for r in rows)
 
 
-def test_contribution_edit_and_legacy_payment(scope, monkeypatch):
+def test_contribution_edit_and_reconciliation(scope, monkeypatch):
     from datetime import date
     from app.modules.mini import payroll_settlement_service as pay, service, social_service
     from app.modules.mini.api import PayslipBody, AllocationBody
-    from app.modules.mini.models import SamplePayslip, SamplePayroll, PayrollPayment
+    from app.modules.mini.models import SamplePayslip, SamplePayroll
     for module in (pay, service):
         monkeypatch.setattr(module, "get_session_context", svc.get_session_context)
     monkeypatch.setattr(pay.repo, "lock_org", AsyncMock())
@@ -389,10 +415,8 @@ def test_contribution_edit_and_legacy_payment(scope, monkeypatch):
         with Session(scope.engine) as db:
             saved = db.get(SamplePayslip, slip)
             assert saved.task_name == "保留" and saved.contribution_reason == "基数调整"
-            db.add(PayrollPayment(org_id=scope.org, payroll_id=payroll, cash_entry_id=uuid4()))
-            db.commit()
         view = await pay.reconcile(scope, payroll)
-        assert view["rows"][0]["legacy"] and view["rows"][0]["remaining"] == 0
+        assert view["rows"][0]["remaining"] == 950
         assert view["rows"][1]["remaining"] == 170
     asyncio.run(exercise())
 
@@ -497,9 +521,11 @@ def test_purpose_history_and_bulk_edit(scope, monkeypatch):
         await change(ids, None)
         assert all(e["needs_purpose"] and e["purpose_label"] == "待指定用途" for e in (await service.cash_ledger(scope.org))["entries"])
         with Session(scope.engine) as db:
-            expense = db.get(SampleCashEntry, ids[0])
-            expense.source_type_code = "reimbursement"
-            expense.source_id = uuid4()
+            from app.modules.mini.models import SampleReimbursement
+            expense = db.exec(select(SampleCashEntry).where(SampleCashEntry.direction_code == "expense")).one()
+            db.add(SampleReimbursement(id=uuid4(), employee_id=uuid4(), org_id=scope.org,
+                amount=expense.amount, subject="交通", occurred_on=expense.occurred_on,
+                status_code="paid", paid_on=expense.occurred_on, cash_entry_id=expense.id))
             db.commit()
         with pytest.raises(AppException):
             await change(ids, "其他")
@@ -533,7 +559,7 @@ def test_placeholder_is_not_a_purpose(label):
     assert purposes.display(row, {}) == ("待指定用途", False)
 
 
-def test_bank_details_and_recovery(scope, monkeypatch):
+def test_bank_details_and_duplicate(scope, monkeypatch):
     from app.modules.mini import service
     from app.framework import harness_context
     monkeypatch.setattr(service, "get_session_context", svc.get_session_context)
@@ -553,19 +579,15 @@ def test_bank_details_and_recovery(scope, monkeypatch):
         line = db.exec(select(BankLine).where(BankLine.row_no == 4)).one()
         original = db.get(SampleCashEntry, line.entry_id)
         original.purpose = "人工确认"
-        original.summary = f"银行导入 · {line.hint} · {line.counterparty_masked}".strip()
-        line.archive_id = line.archive_row_no = None
-        line.voucher_no = line.bank_summary = line.bank_purpose = None
         db.commit()
     did, repeated = upload()
-    assert [r["supplement"] for r in repeated["items"]] == [True, False]
+    assert all(r["duplicate"] for r in repeated["items"])
     result = run(svc.apply(scope, did, confirm(repeated)))
-    assert result["supplemented"] == result["skipped"] == 1 and result["created"] == 0
+    assert result["skipped"] == 2 and result["created"] == 0
     entries = run(service.cash_ledger(scope.org))["entries"]
     assert len(entries) == 2
     assert entries[0]["bank"]["bank_purpose"] == "借款" and entries[0]["summary"] == "报销"
     assert entries[0]["purpose_label"] == "人工确认"
-    assert not any(r["supplement"] for r in upload()[1]["items"])
     monkeypatch.setattr(harness_context, "is_model_request", lambda: True)
     assert all("bank" not in r and "summary" not in r and "purpose" not in r
                for r in run(service.cash_ledger(scope.org))["entries"])
@@ -586,17 +608,12 @@ def test_archive_access_and_integrity(scope, monkeypatch):
     file = schema.Upload(content_base64=workbook(), file_name="银行记录.xlsx")
     draft = UUID(run(svc.stage(scope, file))["id"])
     with Session(scope.engine) as db:
-        row = db.exec(select(BankArchive)).one()
-        assert b"PK\x03\x04" != row.content_encrypted[:4]
-        assert file.file_name.encode() not in row.content_encrypted
-        original = row.content_encrypted
-        row.content_encrypted = original[:-1] + bytes([original[-1] ^ 1])
-        with pytest.raises(AppException, match="校验失败"):
-            archive.unpack(row)
-        row.content_encrypted = original
+        row = db.get(BankDraft, draft)
+        assert row.file_id
+        stored = scope.objects[row.file_id]
         row.org_id = uuid4()
-        with pytest.raises(AppException, match="校验失败"):
-            archive.unpack(row)
+        with pytest.raises(AppException, match="绑定"):
+            run(archive.unpack(db, row))
     run(svc.apply(scope, draft, confirm(run(svc.preview(scope, draft, None)))))
     with Session(scope.engine) as db:
         line = db.exec(select(BankLine).where(BankLine.row_no == 4)).one()
@@ -617,42 +634,12 @@ def test_archive_access_and_integrity(scope, monkeypatch):
     assert set(result) == {"verified", "row_no", "occurred_on", "direction_code", "amount", "balance", "hint"}
 
 
-def test_discard_and_recover_archive(scope):
-    run = asyncio.run
-    def stage(extra=False):
-        return UUID(run(svc.stage(scope, schema.Upload(content_base64=workbook(extra=extra))))["id"])
-
-    draft = stage()
-    run(svc.discard(scope, draft, 1))
+def test_discard_removes_file(scope):
+    draft = UUID(asyncio.run(svc.stage(scope, schema.Upload(content_base64=workbook())))["id"])
+    asyncio.run(svc.discard(scope, draft, 1))
+    assert not scope.objects
     with Session(scope.engine) as db:
-        assert not db.exec(select(BankArchive)).all()
-    draft = stage()
-    run(svc.apply(scope, draft, confirm(run(svc.preview(scope, draft, None)))))
-    with Session(scope.engine) as db:
-        for line in db.exec(select(BankLine).where(BankLine.entry_id.is_not(None))):
-            line.archive_id = line.archive_row_no = None
-        db.flush()
-        db.delete(db.exec(select(BankArchive)).one())
-        db.commit()
-    other = stage(True)
-    preview = run(svc.preview(scope, other, None))
-    assert sum(row["supplement"] for row in preview["items"]) == 2
-    result = run(svc.apply(scope, other, confirm(preview)))
-    assert result["supplemented"] == 2 and result["created"] == 1
-    with Session(scope.engine) as db:
-        assert len(db.exec(select(SampleCashEntry)).all()) == 3
-        original = db.exec(select(BankLine).where(BankLine.draft_id == draft, BankLine.row_no == 4)).one()
-        assert original.archive_row_no == 5
-        assert db.exec(select(BankArchive)).one().id == original.archive_id
-
-
-def test_archive_key_required(monkeypatch):
-    from app.modules.mini import bank_archive_service as archive
-    archive.cipher.cache_clear()
-    monkeypatch.setattr(archive, "load_plugin_settings",
-                        lambda *_: archive.ArchiveSettings(archive_key="invalid"))
-    with pytest.raises(AppException, match="MINI_BANK_ARCHIVE_KEY"):
-        archive.cipher()
+        assert db.get(BankDraft, draft).file_id is None
 
 
 def test_project_cash_flow_and_reversal(scope, monkeypatch):
@@ -743,3 +730,123 @@ def test_project_cash_flow_and_reversal(scope, monkeypatch):
     monkeypatch.setattr(match, "is_model_request", lambda: True)
     with pytest.raises(AppException, match="收支流水页面"):
         submit(iid, cid)
+
+
+def test_finance_base_exclusive_access(scope, monkeypatch):
+    from app.modules.knowledge import business_scope
+    from app.modules.knowledge.models import KbKnowledgeBase as Base
+    from sqlalchemy import literal
+    from app.modules.mini.knowledge_bindings import FINANCE_OWNER
+    # 隔离项目库成员表，保留财务库真实提供器和独占检查。
+    finance = business_scope.providers("BASE_READERS")[FINANCE_OWNER]
+    monkeypatch.setattr(business_scope, "providers", lambda operation: {FINANCE_OWNER: finance})
+    table = Table(Base.__tablename__, MetaData(), *(Column(c.name, c.type) for c in Base.__table__.columns
+                  if c.name in {"id", "org_id", "owner_key", "owner_entity_id", "is_active", "deleted_at"}))
+    table.create(scope.engine)
+    identity = uuid4()
+    keys = ["mini:access", "mini:bank:archive"]
+    actor = SimpleNamespace(user_id=scope.user_id, org_id=scope.org, enabled_plugin_keys=["mini", "knowledge"],
+                            permissions=keys, permission_scopes={key: "organization" for key in keys})
+    with Session(scope.engine) as db:
+        db.execute(table.insert().values(id=identity, org_id=scope.org, owner_key=FINANCE_OWNER,
+                                         owner_entity_id=scope.org, is_active=True))
+        def visible():
+            return db.exec(select(literal(1)).where(business_scope.restrict_project(
+                actor, identity, scope.org, "BASE_READERS", ordinary=True))).first()
+        assert visible() == 1
+        actor.org_id = uuid4()
+        assert not visible()
+        actor.org_id = scope.org
+        actor.permissions = ["knowledge:authorization:manage", "mini:access"]
+        assert not visible()
+        actor.permissions = keys
+        actor.enabled_plugin_keys = ["knowledge"]
+        assert not visible()
+
+
+def test_bank_knowledge_roundtrip(scope, monkeypatch):
+    import hashlib
+    from app.modules.knowledge import governance
+    archive = svc.archives
+    run = asyncio.run
+    permission = "knowledge:authorization:manage"
+    scope.user = SimpleNamespace(org_id=scope.org, user_id=scope.user_id, enabled_plugin_keys=["mini", "knowledge"],
+        permissions=["mini:access", archive.PERMISSION, permission], permission_scopes={archive.PERMISSION:"organization"})
+    monkeypatch.setattr(archive, "get_session_context", svc.get_session_context)
+    monkeypatch.setattr(archive.access_repository, "organizations", AsyncMock(return_value=[scope.org]))
+    base = SimpleNamespace(id=uuid4(), org_id=scope.org, is_active=True, owner_key="mini.finance", owner_entity_id=scope.org)
+    monkeypatch.setattr(archive.libraries, "owner_base", AsyncMock(return_value=base))
+    version_id = uuid4()
+    submit = AsyncMock(return_value=version_id)
+    monkeypatch.setattr(governance, "submit_owner_original", submit)
+    data = workbook()
+    draft = UUID(run(svc.stage(scope, schema.Upload(content_base64=data)))["id"])
+    run(svc.apply(scope, draft, confirm(run(svc.preview(scope, draft, None)))))
+    with Session(scope.engine) as db:
+        entry = db.exec(select(BankLine)).first().entry_id
+    assert run(archive.share(scope, entry)) == {"version_id": str(version_id), "existing": False}
+    assert run(archive.share(scope, entry))["existing"]
+    submit.assert_awaited_once()
+    raw = submit.await_args.kwargs["content"]
+    assert raw == base64.b64decode(data)
+    version = SimpleNamespace(id=version_id, file_id=uuid4(), source_kind_key="file", is_business_generated=False,
+        document_name="bank.xlsx", file_hash_snapshot=hashlib.sha256(raw).hexdigest())
+    monkeypatch.setattr(governance, "version_context", AsyncMock(return_value=(
+        version, None, base, SimpleNamespace(is_active=True))))
+    read = AsyncMock(return_value=(SimpleNamespace(extension="xlsx", original_file_name="bank.xlsx"), raw))
+    monkeypatch.setattr(governance.access.file_service, "read_bound_for_ingest", read)
+    source = schema.KnowledgeUpload(org_id=scope.org, version_id=version_id)
+    other = UUID(run(svc.stage_workbook(scope, source))["id"])
+    with Session(scope.engine) as db:
+        saved = db.get(BankDraft, other)
+        assert saved.knowledge_version_id == version_id
+    result = run(svc.apply(scope, other, confirm(run(svc.preview(scope, other, None)))))
+    assert result["skipped"] == 2 and len(scope.objects) == 1
+    base.owner_key = "mini.project"
+    with pytest.raises(AppException, match="本组织业务知识库"):
+        run(svc.stage_workbook(scope, source))
+    read.assert_awaited_once()
+    scope.user.permissions.remove(archive.PERMISSION)
+    with pytest.raises(AppException, match="权限"):
+        run(svc.stage_workbook(scope, source))
+
+
+def test_bank_real_local_file_service(monkeypatch, tmp_path):
+    """只替换会话和存储根，使用实际 FileService 上传、绑定、读回与删除。"""
+    from app.framework.files.storage import LocalStorage
+    from app.modules.file import service as file_module
+
+    local = LocalStorage()
+    monkeypatch.setattr(local, "root", lambda: tmp_path)
+    monkeypatch.setattr(file_module, "get_storage", lambda *args: local)
+    files = file_module.FileService()
+    monkeypatch.setattr(files, "cleanup_expired", AsyncMock())
+    monkeypatch.setattr(svc.archives, "files", files)
+    records = {}
+    db = SimpleNamespace(add=lambda item: records.update({item.id: item}),
+        get=AsyncMock(side_effect=lambda model, identity, **kw: records[identity]),
+        exec=AsyncMock(return_value=SimpleNamespace(all=lambda: list(records.values()))),
+        commit=AsyncMock(), refresh=AsyncMock(), delete=AsyncMock())
+
+    @asynccontextmanager
+    async def context():
+        yield db
+
+    monkeypatch.setattr(file_module, "get_session_context", context)
+    user = SimpleNamespace(org_id=uuid4(), user_id=uuid4(), tenant_schema="t_test")
+    draft = SimpleNamespace(id=uuid4(), org_id=user.org_id, created_by=user.user_id)
+    payload = schema.Upload(content_base64=workbook(), file_name="测试.xlsx")
+    asyncio.run(svc.archives.create(db, user, draft, payload))
+    row = draft
+    item = records[row.file_id]
+    assert item.business_id == row.id and item.business_type_code == svc.archives.SCENE
+    path = local.path(item.storage_key)
+    assert path.suffix == ".xlsx" and path.read_bytes() == base64.b64decode(payload.content_base64)
+    assert asyncio.run(svc.archives.unpack(db, row)) == (payload.file_name, path.read_bytes())
+    path.write_bytes(b"x" * item.file_size)
+    with pytest.raises(AppException, match="原件已变化"):
+        asyncio.run(svc.archives.unpack(db, row))
+    assert not asyncio.run(files.can_read(db, item, user))
+    removed = asyncio.run(files.remove_bound_reference(db, row.file_id, **svc.archives.reference(row)))
+    asyncio.run(svc.archives.cleanup(removed))
+    assert not path.exists()

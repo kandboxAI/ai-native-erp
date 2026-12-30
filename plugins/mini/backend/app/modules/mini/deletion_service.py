@@ -1,4 +1,4 @@
-"""仅开放可撤回的录入数据；入账流水、支付、封账及历史导入不提供删除。"""
+"""仅开放可撤回的录入数据；入账流水、支付和封账记录不提供删除。"""
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context

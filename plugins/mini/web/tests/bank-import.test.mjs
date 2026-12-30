@@ -10,7 +10,7 @@ const { parse, compileScript } = require("vue/compiler-sfc");
 const id = "00000000-0000-4000-8000-000000000003";
 const tick = () => new Promise(setImmediate);
 
-function preview(confirm) {
+function preview(confirm, permissions = []) {
   const calls = [], events = [];
   const ok = data => ({code: 0, data});
   let revision = 2;
@@ -34,7 +34,7 @@ function preview(confirm) {
     },
     apply: async (key, body) => {
       calls.push([key, body]);
-      return ok({created: 1, matched: 1, supplemented: 0, skipped: 1});
+      return ok({created: 1, matched: 1, skipped: 1});
     },
   };
   const modules = {
@@ -44,6 +44,7 @@ function preview(confirm) {
     "@/components/ActionButton/index.vue": {},
     "@/components/ListPagination/index.vue": {},
     "@/utils/http": { getHttpErrorMessage: e => e.message },
+    "@/store/modules/user": {useUserStoreHook: () => ({permissions})},
     "@plugins/mini/web/src/api/miniContext": {useBusinessContext: () => ({
       organizations: vue.ref([{id: "org", org_name: "示例"}]),
     })},
@@ -57,7 +58,7 @@ function preview(confirm) {
   const module = {};
   new Function("exports", "require", js)(module, name => modules[name]);
   const vm = module.default.setup({labels: {}}, {expose() {}, emit: event => events.push(event)});
-  return {vm, events, calls};
+  return {vm, events, calls, bank};
 }
 
 test("对话打开草案，重复笔跳过，选择已报销流水后经二次确认提交", async () => {
@@ -110,15 +111,28 @@ test("用途可直接填写，确认时随新增流水保存", async () => {
   assert.equal(calls[0][1].choices[1].purpose, "软件开发款");
 });
 
-test("补充旧银行资料不提交第二笔入账，也不回传原始描述", async () => {
-  let message;
-  const {vm, calls} = preview(async text => { message = text; });
+
+
+
+test("财务知识库仅在人工确认后创建，加载表格不会自动入账", async () => {
+  const {vm, bank, calls} = preview(async () => {}, ["mini:bank:archive", "knowledge:authorization:manage"]);
   await tick();
-  Object.assign(vm.rows.value[2], {supplement: true, bank_purpose: "借款"});
-  vm.matches.value[3] = "claim";
-  vm.post();
-  await tick();
-  assert.match(message, /补充银行资料 1 笔，跳过 0 笔/);
-  assert.deepEqual(calls[0][1].choices.map(r => r.row_no), [3, 4]);
-  assert.ok(!JSON.stringify(calls).includes("借款"));
+  let created = false;
+  bank.library = async org => {
+    assert.equal(org, "org");
+    return {code: 0, data: created ? {base_id: id, items: [{version_id:id, name:"流水.xlsx", version:1}]} : {base_id:null, items:[]}};
+  };
+  bank.enableLibrary = async org => {
+    assert.equal(org, "org");
+    created = true;
+    return {code: 0, data: {base_id: id}};
+  };
+  assert.equal(vm.canUseLibrary.value, true);
+  assert.equal(created, false);
+  await vm.selectLibrary();
+  assert.equal(created, true);
+  assert.equal(vm.library.value.items[0].version_id, id);
+  assert.equal(calls.length, 0);
+  const viewer = preview(async () => {}, ["knowledge:authorization:manage"]);
+  assert.equal(viewer.vm.canUseLibrary.value, false);
 });

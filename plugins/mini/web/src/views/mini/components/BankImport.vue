@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useUserStoreHook } from "@/store/modules/user";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import BankEvidence from "./BankEvidence.vue";
@@ -12,6 +13,19 @@ import { useBusinessContext } from "@plugins/mini/web/src/api/miniContext";
 const props = defineProps<{ purposes?: {org_id:string; purpose:string}[] }>();
 const emit = defineEmits<{ posted: [] }>();
 const { bank } = useSampleApi();
+const user = useUserStoreHook();
+const canUseLibrary = computed(() => ["mini:bank:archive", "knowledge:authorization:manage"].every(p => user.permissions.includes(p)));
+const library = ref<Awaited<ReturnType<typeof bank.library>>["data"]>();
+async function selectLibrary() {
+  library.value = undefined;
+  const result = await check(bank.library(org.value));
+  if (!result.base_id) {
+    await ElMessageBox.confirm("将在本组织的知识引擎中创建财务知识库，仅向拥有财务原件权限的管理人员开放。", "启用财务知识库", {confirmButtonText:"创建"});
+    await check(bank.enableLibrary(org.value));
+    ElMessage.success("财务知识库已创建，可通过知识库或智能体上传 XLSX");
+    library.value = await check(bank.library(org.value));
+  } else library.value = result;
+}
 const route = useRoute();
 const router = useRouter();
 const context = useBusinessContext();
@@ -35,7 +49,6 @@ const matches = ref<Record<number,string>>({});
 const original = ref<Record<number,string>>({});
 const rows = computed(() => draft.value?.items ?? []);
 const fresh = computed(() => rows.value.filter(r => !r.duplicate));
-const supplements = computed(() => rows.value.filter(r => r.supplement).length);
 const unresolved = computed(() => fresh.value.filter(r => !matches.value[r.row_no]).length);
 const additions = computed(() => fresh.value.filter(r => matches.value[r.row_no] === "new").length);
 const signature = (r: BankPreview["items"][number]) => JSON.stringify([r.category_code, r.purpose || null]);
@@ -63,6 +76,7 @@ async function check<T>(request: Promise<{ code: number; message: string; data: 
   return result.data;
 }
 async function pending() {
+  library.value = undefined;
   list.value = [];
   if (org.value) list.value = await check(bank.pending(org.value));
 }
@@ -161,15 +175,14 @@ function post() {
   const name = d.accounts.find(a => a.id === account.value)?.name ?? newName.value.trim();
   void run(async () => {
     await ElMessageBox.confirm("向「" + organization.value + "」的「" + name + "」登记 " + additions.value +
-      " 笔，关联 " + (fresh.value.length - additions.value) + " 笔，补充银行资料 " + supplements.value +
-      " 笔，跳过 " + (rows.value.length - fresh.value.length - supplements.value) +
+      " 笔，关联 " + (fresh.value.length - additions.value) + " 笔，跳过 " + (rows.value.length - fresh.value.length) +
       " 笔。请确认用途和账户无误。", "确认银行流水", { confirmButtonText: "确认登记", type: "warning" });
     const result = await check(bank.apply(d.id, {
       revision: d.revision, preview: d.preview, account_id: d.account_id, confirmed: true,
       ...d.account_id ? {} : { account_name: name },
       choices: fresh.value.map(r => ({ row_no: r.row_no, category_code: r.category_code, ...(r.purpose !== undefined ? {purpose:r.purpose || null} : {}), match: matches.value[r.row_no] })),
     }));
-    ElMessage.success("新增 " + result.created + " 笔，关联 " + result.matched + " 笔，补充银行资料 " + result.supplemented + " 笔，跳过 " + result.skipped + " 笔");
+    ElMessage.success("新增 " + result.created + " 笔，关联 " + result.matched + " 笔，跳过 " + result.skipped + " 笔");
     if (result.checkpoint_conflict) ElMessage.warning("当日已有不同余额，已保留原记录，请到余额核对页检查");
     open.value = false;
     emit("posted");
@@ -193,8 +206,16 @@ function post() {
           </el-form-item>
           <input ref="file" hidden type="file" accept=".xlsx" @change="upload" />
           <ActionButton intent="import" :disabled="!org" @click="file?.click()">选择银行原表</ActionButton>
+          <el-button v-if="canUseLibrary" :disabled="!org" @click="run(selectLibrary)">从财务知识库选择</el-button>
         </el-form>
-        <p>支持企业网银历史明细 XLSX，单账户、最多 1000 笔、2 MiB。上传后加密暂存原件，确认登记后归档，放弃草案会清除暂存原件。</p>
+        <el-table v-if="library" :data="library.items" max-height="230" empty-text="财务知识库暂无 XLSX，请先上传原表">
+          <el-table-column prop="name" label="财务知识库原件" />
+          <el-table-column prop="version" label="版本" width="72" />
+          <el-table-column width="105"><template #default="{row}">
+            <el-button link type="primary" @click="run(async () => show((await check(bank.fromLibrary(org, row.version_id))).id))">生成草案</el-button>
+          </template></el-table-column>
+        </el-table>
+        <p>支持企业网银历史明细 XLSX，单账户、最多 1000 笔、2 MiB。通过文件服务暂存原件，确认登记后归档，放弃草案会清除暂存原件。</p>
         <h4>我的待确认草案</h4>
         <el-table :data="list" empty-text="暂无待确认草案" max-height="340">
           <el-table-column prop="account" label="银行账号" width="120" />
@@ -219,8 +240,6 @@ function post() {
           <el-button @click="run(() => show(draft!.id, draft!.account_id || undefined))">重新核对</el-button>
         </div>
         <el-alert v-for="msg in draft.warnings" :key="msg" type="error" :closable="false" :title="msg" />
-        <el-alert v-if="supplements" type="info" :closable="false"
-          :title="`已登记的 ${supplements} 笔可补挂原件及缺失的银行资料。确认后保留原经营用途，不重复记账。`" />
         <div class="summary">
           <el-radio-group v-model="filter">
             <el-radio-button value="all">全部 {{ rows.length }}</el-radio-button>
@@ -250,7 +269,7 @@ function post() {
           </el-table-column>
           <el-table-column label="登记方式" min-width="200">
             <template #default="{row}">
-              <span v-if="row.duplicate">{{ row.supplement ? "补挂原件及资料" : "跳过" }}</span>
+              <span v-if="row.duplicate">跳过</span>
               <el-select v-else-if="row.candidates.length" v-model="matches[row.row_no]" placeholder="请选择匹配方式">
                 <el-option value="new" label="另记一笔" />
                 <el-option v-for="c in row.candidates" :key="c.id" :value="c.id" :label="'关联 ' + (c.purpose || c.summary || '已有流水') + ' · ' + c.id.slice(-6)" />
@@ -265,7 +284,7 @@ function post() {
           <el-button @click="open = false">关闭</el-button>
           <el-button :disabled="!changes.length" @click="save">保存用途</el-button>
           <el-button type="primary" :disabled="!organization || !account || (account === 'new' && !newName.trim()) || unresolved > 0 || !!draft.warnings.length" @click="post">
-            确认登记 {{ additions }} 笔{{ supplements ? `，补充 ${supplements} 笔` : "" }}
+            确认登记 {{ additions }} 笔
           </el-button>
         </div>
       </template>

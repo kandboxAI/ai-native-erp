@@ -86,7 +86,7 @@ def tagged(value, org):
         return {**nested, "org_id": str(org["id"]), "org_name": org["org_name"]}
     return value
 
-READ_LISTS = {"employees", "attendance", "salaries", "projects", "loans", "reimbursements", "fixed_costs", "social_plans", "social_bases", "social_bills"}
+READ_LISTS = {"employees", "attendance", "salaries", "projects", "loans", "reimbursements", "fixed_costs", "social_plans", "social_bases"}
 # (业务模型, 位置参数中记录id的下标)；嵌套动作按父单据自身归属办理。
 RECORDS = {
     "save_employee": (models.SampleEmployee, 1), "write_plan": (models.SampleSocialPlan, 1),
@@ -95,7 +95,6 @@ RECORDS = {
     "add_plan": (models.SampleContract, 1), "add_project_receipt": (models.SampleContract, 1),
     "add_project_cost": (models.SampleProject, 1), "repay_loan": (models.SampleLoan, 1),
     "loan_repayments": (models.SampleLoan, 0), "reimbursement_action": (models.SampleReimbursement, 1), "add_reimbursement_files": (models.SampleReimbursement, 1),
-    "social_bill_detail": (models.SocialBill, 0),
     "charge_fixed_cost": (models.SampleFixedCost, 1),
 }
 REFERENCES = {
@@ -157,12 +156,6 @@ async def read(scope, name, args):
             writer.writerows([[org["org_name"], *row] for row in rows[1:]])
         return "\ufeff" + output.getvalue()
     raise RuntimeError("未声明的跨组织查询")
-
-async def history(scope):
-    async with get_session_context() as session:
-        rows = await repo.history(session, scope.user, scope.selected_org_id)
-        orgs = {str(row["id"]): row["org_name"] for row in await repo.organizations(session, scope.user)}
-    return [{"id": str(row.id), "org_id": str(row.org_id), "org_name": orgs.get(str(row.org_id), ""), "sheet_name": row.sheet_name, "row_no": row.row_no, "source_name": row.source_name, "source_cells": row.source_cells, "handling_key": row.handling_key, "handling_note": row.handling_note} for row in rows]
 
 async def invoke(name, scope, *args):
     if name in READ_LISTS | {"cash_ledger", "payroll_lines", "export_csv", "software_claims"}:

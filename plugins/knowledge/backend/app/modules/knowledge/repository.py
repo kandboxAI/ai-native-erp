@@ -22,7 +22,7 @@ from app.modules.department.models import SysDepartment
 
 from .models import AiKnowledgeConnection, AiKnowledgeCredentialBinding, AiKnowledgeSecret, KbDocument, KbDocumentFolder, KbDocumentVersion, KbKnowledgeBase, KbReadGrant, KbBaseGrant, KbPositionBinding
 from .version_content import version_hash
-from .business_scope import project_access, restrict_project, document_condition, base_member_condition, providers
+from .business_scope import EXCLUSIVE_OWNERS, project_access, restrict_project, document_condition, base_member_condition, providers
 from .position_repository import member_condition as position_member_condition
 from .position_repository import audience_rows as position_audience_rows
 
@@ -580,13 +580,13 @@ async def read_audience_rows(session, document_ids):
         KbKnowledgeBase, KbDocument.knowledge_base_id == KbKnowledgeBase.id,
     ).where(KbDocument.id.in_(document_ids), KbDocument.deleted_at.is_(None)))).all()
     project_doc_ids = [doc_id for doc_id, owner_key in doc_owners if owner_key == "mini.project"]
-    ordinary_doc_ids = [doc_id for doc_id, owner_key in doc_owners if owner_key != "mini.project"]
+    ordinary_doc_ids = [doc_id for doc_id, owner_key in doc_owners if owner_key not in EXCLUSIVE_OWNERS]
     rows = []
     if ordinary_doc_ids:
         rows.extend((await session.exec(read_audience_statement(ordinary_doc_ids))).all())
         rows.extend((await session.exec(manager_read_audience_statement(ordinary_doc_ids))).all())
         rows.extend((await session.exec(base_creator_read_audience_statement(ordinary_doc_ids))).all())
-        owners = {owner_key for _, owner_key in doc_owners if owner_key and owner_key != "mini.project"}
+        owners = {owner_key for _, owner_key in doc_owners if owner_key and owner_key not in EXCLUSIVE_OWNERS}
         for key, provider in providers("BASE_AUDIENCES").items():
             if key in owners:
                 rows.extend(await provider(session, ordinary_doc_ids))
@@ -612,7 +612,7 @@ async def creator_audience_rows(session, document_ids):
         .join(KbKnowledgeBase, KbKnowledgeBase.id == KbDocument.knowledge_base_id)
         .join(SysUser, SysUser.id == KbDocument.created_by).where(
             KbDocument.id.in_(document_ids), KbDocument.deleted_at.is_(None),
-            KbKnowledgeBase.owner_key.is_distinct_from("mini.project"),
+            or_(KbKnowledgeBase.owner_key.is_(None), KbKnowledgeBase.owner_key.not_in(EXCLUSIVE_OWNERS)),
             created_in_erp_condition(),
             SysUser.is_active.is_(True), SysUser.deleted_at.is_(None),
         ))).all()

@@ -127,3 +127,81 @@ def test_weekly_query_scopes_report_body_and_does_not_load_names():
         assert ("work_content" in sql) == (viewer is not None)
         if viewer:
             assert "CASE WHEN" in sql and "NOT IN" in sql
+
+
+def test_progress_history_weekly_revision_and_visibility(monkeypatch):
+    from sqlalchemy import JSON, Column, MetaData, Table, create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.schema import CreateIndex
+    from sqlmodel import Session
+    from uuid import UUID
+    from app.modules.mini.models import ProjectTask, DailyReport
+
+    engine = create_engine("sqlite://")
+    meta = MetaData()
+    for model in (ProjectProgressBrief, ProjectProgressSource, ProjectTask, DailyReport):
+        Table(model.__tablename__, meta, *(Column(c.name, JSON if isinstance(c.type, JSONB) else c.type,
+              primary_key=c.primary_key, nullable=c.nullable) for c in model.__table__.columns))
+    meta.create_all(engine)
+    index = next(i for i in ProjectProgressBrief.__table__.indexes if i.unique)
+    ddl = str(CreateIndex(index).compile(dialect=postgresql.dialect())).lower()
+    assert "project_id, period_start" in ddl and "finalized_at is not null" in ddl
+
+    @asynccontextmanager
+    async def context():
+        with Session(engine) as db:
+            async def execute(stmt):
+                return db.exec(stmt)
+            yield NS(add=db.add, exec=execute, flush=AsyncMock(side_effect=db.flush),
+                     commit=AsyncMock(side_effect=db.commit))
+
+    project = NS(id=uuid4(), org_id=uuid4(), project_name="试点")
+    scopes = [BusinessScope(NS(user_id=uuid4(), permissions=["mini:access"],
+                              permission_scopes={"mini:access": "organization"})) for _ in range(2)]
+    owner, other = scopes
+    task = NS(id=uuid4(), task_name="发布", status_code="blocked", planned_end_at=None)
+    report = NS(id=uuid4(), task_id=task.id, task_name=task.task_name, report_date=date(2027, 3, 1),
+                is_work=True, is_blocker=True, work_content="私人日报原文", blockers="隐私")
+    monkeypatch.setattr(service, "get_session_context", context)
+    monkeypatch.setattr(service.tasks, "project", AsyncMock(return_value=project))
+    monkeypatch.setattr(service.evidence, "project_evidence", AsyncMock(return_value=([task], [report])))
+    monkeypatch.setattr(service, "summarize_project", AsyncMock(return_value="初稿"))
+    monkeypatch.setattr(service, "local_now", lambda: datetime(2027, 3, 4, tzinfo=timezone.utc))
+    pid = project.id
+    draft = run(service.brief(owner, pid, "重点关注", "this_week"))
+    bid = UUID(draft["id"])
+    assert run(service.history(other, pid, "all", 1, 10))["total"] == 0
+    with pytest.raises(AppException):
+        run(service.history_detail(other, pid, bid))
+    edit = NS(summary_text="校对稿", revision=1, finalize=False)
+    saved = run(service.save(owner, pid, bid, edit))
+    assert saved["revision"] == 2 and saved["summary_text"] == "校对稿"
+    with pytest.raises(AppException):
+        run(service.save(owner, pid, bid, edit))
+    edit.revision, edit.finalize = 2, True
+    assert not run(service.save(owner, pid, bid, edit))["can_edit"]
+    detail = run(service.history_detail(other, pid, bid))
+    assert detail["question"] is None and "私人日报原文" not in str(detail)
+    assert detail["summary_text"] == "校对稿" and detail["tasks"][0]["name"] == "发布"
+    assert detail["reports"][0]["tasks"] == "工作 · 发布；阻碍 · 发布"
+    edit.revision = 3
+    for actor in scopes:
+        with pytest.raises(AppException):
+            run(service.save(actor, pid, bid, edit))
+    monkeypatch.setattr(service, "local_now", lambda: datetime(2027, 3, 9, tzinfo=timezone.utc))
+    another = run(service.brief(other, pid, None, "last_week"))
+    edit.revision = 1
+    with pytest.raises(AppException) as conflict:
+        run(service.save(other, pid, UUID(another["id"]), edit))
+    assert conflict.value.status_code == 409
+    analysis = run(service.brief(other, pid, None))
+    with pytest.raises(AppException) as invalid:
+        run(service.save(other, pid, UUID(analysis["id"]), edit))
+    assert invalid.value.status_code == 422
+    for kind, count in [("weekly", 2), ("analysis", 1), ("final", 1), ("all", 3)]:
+        page = run(service.history(other, pid, kind, 1, 1))
+        assert page["total"] == count and len(page["items"]) == 1
+    service.tasks.project.return_value = NS(id=uuid4(), org_id=project.org_id)
+    with pytest.raises(AppException):
+        run(service.history_detail(owner, pid, bid))
+    engine.dispose()

@@ -1,4 +1,4 @@
-"""本人报销事务。MCP 只能准备/查询/消费，人工确认入口使用正常登录鉴权。"""
+"""本人报销事务。智能体仅准备和查询本人申请，人工确认入口使用正常登录鉴权。"""
 from datetime import timedelta
 from uuid import UUID
 from sqlalchemy.exc import IntegrityError
@@ -9,11 +9,11 @@ from app.framework.db.session import get_session_context
 from app.modules.file.service import service as files
 from app.modules.user_profile.service import service as users
 from app.modules.user_profile.schemas import UserListQuery
-from . import employee_mcp_repository as repo, repository
-from .employee_mcp_models import EmployeeUser, EmployeeExpenseRequest, EmployeeExpenseFile, EmployeeExpenseInvoice
+from . import employee_self_repository as repo, repository
+from .employee_self_models import EmployeeUser, EmployeeExpenseRequest, EmployeeExpenseFile, EmployeeExpenseInvoice
 from .pending_file import described_pending
 from .reimbursement_files import SCENE, BUSINESS_TYPE
-from .employee_mcp_manifest import manifest_hash
+from .employee_self_manifest import manifest_hash
 
 SELF_PERMISSION = "mini:reimbursement:self"
 
@@ -200,7 +200,7 @@ async def verified_invoices(session, user, row):
     return links
 
 
-async def prepare(user, body, *, source="mcp"):
+async def prepare(user, body, *, source="agent", pending_ids=None):
     authorize(user)
     if not body.subject or not body.subject.strip():
         return {"status": "needs_input", "missing_fields": ["subject"], "question": "这批发票用于什么事项？请提供报销事由。"}
@@ -217,7 +217,7 @@ async def prepare(user, body, *, source="mcp"):
         raise AppException("同一份发票原件不能重复提交", status_code=422)
     if body.invoice_manifest_hash and fingerprint != body.invoice_manifest_hash:
         raise AppException("发票清单与声明的摘要不一致，请重新准备", status_code=422)
-    if source not in {"manual", "mcp"}:
+    if source not in {"manual", "agent"}:
         raise AppException("不支持的报销来源", status_code=422)
     if source != "manual" and not (body.invoice_title and body.invoice_title.strip()):
         return {"status": "needs_input", "missing_fields": ["invoice_title"],
@@ -245,7 +245,7 @@ async def prepare(user, body, *, source="mcp"):
                     raise AppException("幂等标识已用于另一份内容，请使用新的标识", status_code=409)
                 if row.expires_at <= utc_now() and not row.reimbursement_id:
                     raise AppException("申请已过期，请使用新的幂等标识", status_code=410)
-                if row.status_code in {"superseded", "legacy"} and not row.reimbursement_id:
+                if row.status_code == "superseded" and not row.reimbursement_id:
                     raise AppException("旧申请已失效，请重新准备并使用新的幂等标识", status_code=409)
             else:
                 previous = None
@@ -264,9 +264,17 @@ async def prepare(user, body, *, source="mcp"):
                     previous_request_id=body.previous_request_id,
                     occurred_on=body.occurred_on, expires_at=utc_now() + timedelta(hours=24),
                     created_by=user.user_id, updated_by=user.user_id))
-                for item in descriptions:
+                for index, item in enumerate(descriptions):
+                    file_id = pending_ids[index] if pending_ids else None
+                    if file_id:
+                        await repo.insert(session, EmployeeExpenseFile(org_id=expense_org_id, request_id=row.id,
+                            file_id=file_id, created_by=user.user_id, updated_by=user.user_id))
                     await repo.insert(session, EmployeeExpenseInvoice(org_id=expense_org_id, request_id=row.id,
-                        **item, created_by=user.user_id, updated_by=user.user_id))
+                        file_id=file_id, **item, created_by=user.user_id, updated_by=user.user_id))
+                if pending_ids:
+                    await verified_invoices(session, user, row)
+                    row.status_code = "ready"
+                    session.add(row)
                 await session.commit()
             return {"status": row.status_code, **summary(row)}
     except IntegrityError:
@@ -332,7 +340,7 @@ async def detail(user, request_id):
             person = await repo.active_employee(session, row.employee_id)
             return {**summary(row), **await reimbursement_detail_in_session(session, person, result),
                     "request_id": str(row.id)}
-        inactive = row.status_code in {"superseded", "legacy"} or row.expires_at <= utc_now()
+        inactive = row.status_code == "superseded" or row.expires_at <= utc_now()
         links = await repo.request_files(session, row.id) if not inactive else []
         items = await described_pending(session, [link.file_id for link in links], user=user, scene_code=SCENE) if links else []
         person = await repo.active_employee(session, row.employee_id)
@@ -350,7 +358,7 @@ async def revise_manual(user, request_id):
         row = await request_in_session(session, user, request_id, allow_inactive=True)
         if (row.source_code != "manual" or row.reimbursement_id
                 or row.status_code not in {"preparing", "ready", "approved", "superseded"}):
-            raise AppException("只有本人手动创建且尚未提交的申请可以返回修改；MCP申请请让AI整体重新准备", status_code=409)
+            raise AppException("只有本人手动创建且尚未提交的申请可以返回修改；智能体申请请在对话中重新准备", status_code=409)
         if await repo.next_request(session, row.id) is not None:
             raise AppException("旧申请已有新版本，请打开最新版本修改", status_code=409)
         row.status_code, row.updated_at, row.updated_by = "superseded", utc_now(), user.user_id
@@ -415,7 +423,7 @@ async def complete_upload(user, request_id, file_id):
 
 
 async def approve(user, request_id):
-    """只能由正常登录页面调用；MCP 凭证不得调用此动作。"""
+    """只能由正常登录页面调用。"""
     async with get_session_context() as session:
         row = await request_in_session(session, user, request_id)
         if row.reimbursement_id:

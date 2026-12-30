@@ -89,7 +89,7 @@ const projectProgress = ref<InstanceType<typeof ProjectProgress>>();
 const specification = ref<InstanceType<typeof ProjectSpecification>>();
 function openView(view: string, status = "") {
   void router.push(projectLocation(router, workspaceId.value, view, {
-    ...route.query, task_id: undefined, status: status || undefined,
+    ...route.query, analysis: undefined, task_id: undefined, status: status || undefined,
   }));
 }
 function workspaceBusy() {
@@ -618,17 +618,15 @@ const columns = computed<TableColumnList>(() => [
       <el-tab-pane label="计划" name="gantt" />
       <el-tab-pane label="里程碑" name="milestones" />
       <el-tab-pane label="资料" name="materials" />
-      <el-tab-pane v-if="canManage" label="进展" name="progress" />
       <el-tab-pane label="AI 协作" name="collaboration" />
       <el-tab-pane v-if="canManage" label="项目设置" name="settings" />
     </el-tabs>
-    <div v-if="workspaceId && ['settings', 'collaboration', 'progress'].includes(section)" v-loading="loading" class="workspace-panel list-query-panel">
+    <div v-if="workspaceId && ['settings', 'collaboration'].includes(section)" v-loading="loading" class="workspace-panel list-query-panel">
       <el-button v-if="failed" @click="load">重新加载</el-button>
       <template v-else-if="currentProject?.id === workspaceId">
         <ProjectCollaboration v-if="section === 'collaboration'" :key="workspaceId" :project="currentProject"
           :can-manage="canManage" @settings="openView('settings')" />
         <el-empty v-else-if="!canManage" description="当前没有项目管理权限" />
-        <ProjectProgress v-else-if="section === 'progress'" ref="projectProgress" :current="currentProject" :key="workspaceId" />
         <ProjectEditor v-else ref="projectEditor" :key="workspaceId" :project-id="workspaceId" :team-only="!isAdmin"
           @saved="ElMessage.success('项目设置已保存'); openView('overview')" @cancel="openView('overview')" />
       </template>
@@ -677,11 +675,16 @@ const columns = computed<TableColumnList>(() => [
         v-if="currentProject && !failed"
         :data="data"
         :project="currentProject"
-        @progress="openView('progress')"
+        :key="currentProject.id"
+        :focus-analysis="route.query.analysis === '1'"
         :statuses="statusOptions"
         @inspect="openView('list', $event)"
         @detail="detailTask = $event"
-      />
+      >
+        <template #analysis>
+          <ProjectProgress ref="projectProgress" :current="currentProject" />
+        </template>
+      </ProjectOverview>
     </div>
     <BusinessTable
       v-else

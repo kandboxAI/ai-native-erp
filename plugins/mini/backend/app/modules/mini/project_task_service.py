@@ -5,7 +5,7 @@ from datetime import timedelta
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.datetime_local import local_now
-from . import employee_mcp_repository as employees
+from . import employee_self_repository as employees
 from app.framework.db.session import get_session_context
 
 from . import project_task_repository as repo

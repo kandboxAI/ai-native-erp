@@ -28,7 +28,7 @@ from .models import (
     SampleSalary,
     SampleSocialPlan,
 )
-from .social_models import PayrollPayment, SocialBasis, SocialBill, SocialBillLine
+from .social_models import SocialBasis
 
 
 DEMO_ORDER = 100
@@ -325,38 +325,11 @@ async def seed_demo(session, ctx):
     await cash("云资源服务费", date(2026, 11, 5), "expense", "fixed_cost", "12000", project_id=delivery.id)
     reimbursement = await _first(session, SampleReimbursement, SampleReimbursement.org_id == org_id, SampleReimbursement.employee_id == internal[0].id, SampleReimbursement.subject == "客户现场差旅", SampleReimbursement.deleted_at.is_(None))
     if reimbursement is None:
-        reimbursement = await _create(session, SampleReimbursement, org_id=org_id, employee_id=internal[0].id, account_id=account.id, amount=Decimal("1280"), subject="客户现场差旅", status_code="posted", occurred_on=date(2026, 11, 12), created_by=user_id, updated_by=user_id)
-        await cash("客户现场差旅", date(2026, 11, 12), "expense", "reimbursement", "1280", source_type="reimbursement", source_id=reimbursement.id)
+        reimbursement = await _create(session, SampleReimbursement, org_id=org_id, employee_id=internal[0].id, account_id=account.id, amount=Decimal("1280"), subject="客户现场差旅", status_code="paid", paid_on=date(2026, 11, 12), occurred_on=date(2026, 11, 12), created_by=user_id, updated_by=user_id)
+        entry = await cash("客户现场差旅", date(2026, 11, 12), "expense", "reimbursement", "1280")
+        reimbursement.cash_entry_id = entry.id
+        session.add(reimbursement)
 
     fixed_cost = await _first(session, SampleFixedCost, SampleFixedCost.org_id == org_id, SampleFixedCost.cost_name == "云资源服务费", SampleFixedCost.deleted_at.is_(None))
     if fixed_cost is None:
         await _create(session, SampleFixedCost, org_id=org_id, account_id=account.id, cost_name="云资源服务费", category_code="cloud", monthly_amount=Decimal("12000"), is_active=True, created_by=user_id, updated_by=user_id)
-
-    social_bill = await _first(session, SocialBill, SocialBill.org_id == org_id, SocialBill.period_month == PAYROLL_MONTH, SocialBill.deleted_at.is_(None))
-    if social_bill is None:
-        social_bill = await _create(session, SocialBill, org_id=org_id, period_month=PAYROLL_MONTH, status_code="confirmed", created_by=user_id, updated_by=user_id)
-        social_cash = await cash("10月社保公积金缴费", date(2026, 11, 10), "expense", "payroll_social", "13999.60", source_type="social_bill", source_id=social_bill.id)
-        social_bill.cash_entry_id = social_cash.id
-        session.add(social_bill)
-        await session.flush()
-        for employee, social_base in zip(internal, bases, strict=True):
-            basis = await _first(session, SocialBasis, SocialBasis.org_id == org_id, SocialBasis.employee_id == employee.id, SocialBasis.valid_from == date(2026, 1, 1))
-            rates = {
-                "pension_employer_rate_snapshot": Decimal("16"), "pension_employee_rate_snapshot": Decimal("8"),
-                "unemployment_employer_rate_snapshot": Decimal("0.7"), "unemployment_employee_rate_snapshot": Decimal("0.3"),
-                "injury_employer_rate_snapshot": Decimal("0.16"), "medical_employer_rate_snapshot": Decimal("8"),
-                "medical_employee_rate_snapshot": Decimal("2"), "housing_employer_rate_snapshot": Decimal("5"),
-                "housing_employee_rate_snapshot": Decimal("5"),
-            }
-            amounts = {
-                "pension_employer_amount": _money(social_base * Decimal("0.16")), "pension_employee_amount": _money(social_base * Decimal("0.08")),
-                "unemployment_employer_amount": _money(social_base * Decimal("0.007")), "unemployment_employee_amount": _money(social_base * Decimal("0.003")),
-                "injury_employer_amount": _money(social_base * Decimal("0.0016")), "medical_employer_amount": _money(social_base * Decimal("0.08")),
-                "medical_employee_amount": _money(social_base * Decimal("0.02")), "housing_employer_amount": _money(social_base * Decimal("0.05")),
-                "housing_employee_amount": _money(social_base * Decimal("0.05")),
-            }
-            await _create(session, SocialBillLine, org_id=org_id, bill_id=social_bill.id, employee_id=employee.id, basis_id=basis.id if basis else None, social_plan_id=plan.id, social_base_snapshot=social_base, housing_base_snapshot=social_base, **rates, **amounts, created_by=user_id, updated_by=user_id)
-
-    payroll_cash = await cash("10月工资实付", date(2026, 11, 8), "expense", "payroll_social", "45300", source_type="payroll", source_id=payroll.id)
-    if await _first(session, PayrollPayment, PayrollPayment.org_id == org_id, PayrollPayment.payroll_id == payroll.id, PayrollPayment.deleted_at.is_(None)) is None:
-        await _create(session, PayrollPayment, org_id=org_id, payroll_id=payroll.id, cash_entry_id=payroll_cash.id, created_by=user_id, updated_by=user_id)

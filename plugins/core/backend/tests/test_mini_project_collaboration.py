@@ -31,7 +31,7 @@ from app.modules.knowledge.models import (
 )
 from app.modules.mini import knowledge_bindings, project_collaboration as collaboration
 from app.modules.mini.models import ProjectMember, SampleProject, SampleEmployee, ProjectEmployee
-from app.modules.mini.employee_mcp_models import EmployeeUser
+from app.modules.mini.employee_self_models import EmployeeUser
 from app.modules.permission.models import SysPermission
 from app.modules.position.models import SysPosition
 from app.modules.role.models import SysRole

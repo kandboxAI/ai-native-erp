@@ -313,16 +313,6 @@ export type PayslipRow = {
   account_no_masked: string;
 } & OrganizationRow;
 
-export type ImportSourceRow = {
-  id: string;
-  source_name: string;
-  sheet_name: string;
-  row_no: number;
-  source_cells: Record<string, string | number | null>;
-  handling_key: string;
-  handling_note: string;
-} & OrganizationRow;
-
 export const projectPriorities = [
   { value: "low", label: "低" },
   { value: "normal", label: "普通" },
@@ -449,17 +439,28 @@ export type ProjectPlan = {
 };
 
 export type ProgressPeriod = "recent" | "this_week" | "last_week";
-export type ProgressBrief = {
-  summary_text: string;
+export type ProgressFilter = "all" | "analysis" | "weekly" | "final";
+export type ProgressRecord = {
+  id: string;
+  revision: number;
+  is_weekly: boolean | null;
+  since: string | null;
+  until: string | null;
   generated_at: string;
-  warning: string;
-  task_count: number;
-  report_count: number;
-  since: string;
-  until: string;
-  facts: { total: number; done: number; completed: number; overdue: number; blocked: number; report_days: number; reports: number };
-  risks: Array<{ task_id: string; task_name: string; status: string; planned_end_on: string | null; overdue: boolean }>;
-  sources: Array<{ report_date: string; work_tasks: string[]; blocked_tasks: string[] }>;
+  finalized_at: string | null;
+  can_edit: boolean;
+  question: string | null;
+};
+export type ProgressBrief = ProgressRecord & {
+  tasks?: Array<{ task_id: string | null; name: string }>;
+  reports?: Array<{ report_date: string | null; tasks: string | null }>;
+  summary_text: string;
+  warning?: string;
+  task_count?: number;
+  report_count?: number;
+  facts?: { total: number; done: number; completed: number; overdue: number; blocked: number; report_days: number; reports: number };
+  risks?: Array<{ task_id: string; task_name: string; status: string; planned_end_on: string | null; overdue: boolean }>;
+  sources?: Array<{ report_date: string; work_tasks: string[]; blocked_tasks: string[] }>;
 };
 
 export type ProjectProfile = ProjectPlan & {
@@ -528,13 +529,12 @@ export type ProjectCashOptions = {
   record_name?: string;
 };
 export type BankEvidence = {
-  has_archive?: boolean; archive_row_no?: number | null;
   row_no: number; occurred_at: string; balance: string; counterparty: string;
   voucher_no: string | null; counterparty_bank_no: string | null;
   bank_summary: string | null; bank_purpose: string | null; bank_extra_masked: string | null;
 };
 export type BankRow = BankEvidence & {
-  amount: string; supplement: boolean;
+  amount: string;
   hint: string; category_code: string; duplicate: boolean; purpose?: string | null;
   candidates: Array<{id: string; category_code: string; purpose?: string | null; summary: string}>;
 };
@@ -696,39 +696,6 @@ export type SocialBasis = OrganizationRow & {
   valid_from: string;
   valid_to: string | null;
 };
-export type SocialLine = Record<SocialAmountKey, number> & {
-  id: string;
-  employee_id: string;
-  full_name: string;
-  employee_no: string;
-  social_base_snapshot: number;
-  housing_base_snapshot: number;
-};
-export type SocialBill = OrganizationRow & {
-  id: string;
-  bill_id: string | null;
-  period_month: string;
-  status_code: string;
-  employer_amount: number;
-  employee_amount: number;
-  total_amount: number;
-  paid_amount: number;
-  recovered_amount: number;
-  pending_recovery_amount: number;
-  gross_amount: number;
-  labor_cost_amount: number;
-  payroll_net_amount: number;
-  has_payroll: boolean;
-  payroll_status_code: string;
-  payroll_paid: boolean;
-  is_paid: boolean;
-};
-export type SocialDetail = OrganizationRow & {
-  id: string;
-  status_code: string;
-  period_month: string;
-  lines: SocialLine[];
-};
 export type PayTarget = {
   label: string;
   kind_key: "salary" | "social" | "housing" | "tax";
@@ -737,7 +704,6 @@ export type PayTarget = {
   expected: number;
   actual: number;
   remaining: number;
-  legacy: boolean;
 };
 export type PayEntry = {
   account_name: string;
@@ -842,8 +808,6 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
       "/api/mini/organizations",
     );
 
-  const listImportHistory = () =>
-    get<ImportSourceRow[]>("/api/mini/import-history");
 
   const getPluginStatus = () =>
     get<{ plugin_key: string; status: string }>("/api/mini/status");
@@ -992,6 +956,14 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
 
   const memberProjects = () => get<MemberProject[]>("/api/mini/project-memberships");
   const listProjects = () => get<ProjectRow[]>("/api/mini/projects");
+  const progressHistory = (id: string, kind: ProgressFilter, page: number) =>
+    get<{ items: ProgressRecord[]; total: number }>(`/api/mini/projects/${id}/progress-briefs`, { kind, page, page_size: 10 });
+  const progressDetail = (id: string, record: string) =>
+    get<ProgressBrief>(`/api/mini/projects/${id}/progress-briefs/${record}`);
+  const saveProgress = (id: string, record: string, revision: number, summary_text: string, finalize: boolean) =>
+    send<ProgressRecord & { summary_text: string }>("patch", `/api/mini/projects/${id}/progress-briefs/${record}`, {
+      revision, summary_text, finalize,
+    });
   const projectProgress = (id: string, question: string, period: ProgressPeriod = "recent") =>
     send<ProgressBrief>("post", `/api/mini/projects/${id}/progress-brief`, { question, period });
 
@@ -1302,10 +1274,6 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     get<SocialBasis[]>("/api/mini/social-bases");
   const saveSocialBasis = (data: Omit<SocialBasis, "id" | "valid_to">) =>
     send<SocialBasis>("post", "/api/mini/social-bases", data);
-  const listSocialBills = () =>
-    get<SocialBill[]>("/api/mini/social-bills");
-  const getSocialBill = (id: string) =>
-    get<SocialDetail>(`/api/mini/social-bills/${id}`);
   const settlementPath = (id: string) => `/api/mini/payrolls/${id}/settlement`;
   const settlement = {
     read: (id: string) => get<Settlement>(settlementPath(id)),
@@ -1338,12 +1306,9 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     unbindEmployeeAccount,
     listSocialBases,
     saveSocialBasis,
-    listSocialBills,
     settlement,
-    getSocialBill,
     listSocialPlans,
     listOrganizations,
-    listImportHistory,
     getPluginStatus,
     listEmployees,
     saveEmployee,
@@ -1379,6 +1344,9 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
     saveProjectAnswer: (baseId: string, document_name: string, content: string) =>
       send("post", `/api/knowledge/bases/${baseId}/documents/manual`, { document_name, content }),
     projectProgress,
+    progressHistory,
+    progressDetail,
+    saveProgress,
     saveProject,
     templates,
     getProjectProfile,
@@ -1402,6 +1370,12 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
         send("delete", `/api/mini/cash-entries/${id}/project/${link}`),
     },
     bank: {
+      library: (org_id: string) => get<{base_id: string | null; items: {version_id: string; name: string; version: number}[]}>(
+        "/api/mini/bank-knowledge", { org_id }),
+      enableLibrary: (org_id: string) => send<{base_id: string}>("post", "/api/mini/bank-knowledge", {org_id}),
+      fromLibrary: (org_id: string, version_id: string) => send<BankReceipt>("post",
+        "/api/mini/bank-drafts/from-knowledge", {org_id, version_id}),
+      share: (id: string) => send<{version_id: string; existing: boolean}>("post", "/api/mini/bank-archives/" + id + "/knowledge", {}),
       pending: (org_id: string) => get<BankPending[]>("/api/mini/bank-drafts", { org_id }),
       upload: (org_id: string, content_base64: string, file_name: string) =>
         send<BankReceipt>("post", "/api/mini/bank-drafts", { org_id, content_base64, file_name }),
@@ -1426,7 +1400,7 @@ export function createSampleApi(filterOrganization: () => string = () => "") {
         send<null>("delete", "/api/mini/bank-drafts/" + id + "?revision=" + revision),
       apply: (id: string, body: { revision: number; preview: string; confirmed: true;
         account_id: string | null; account_name?: string; choices: (BankChange & { match: string })[] }) =>
-        send<{ created: number; matched: number; supplemented: number; skipped: number; checkpoint_conflict: boolean }>(
+        send<{ created: number; matched: number; skipped: number; checkpoint_conflict: boolean }>(
           "post", "/api/mini/bank-drafts/" + id + "/apply", body),
     },
     createCashBalance,
@@ -1545,22 +1519,6 @@ export type SelfSoftwareList = {
   page_size: number;
 };
 
-export type SelfConnectionInfo = {
-  name: string;
-  transport: string;
-  mcp_url: string;
-  auth_type: string;
-  header_name: string;
-};
-
-export type SelfMcpToken = {
-  access_token: string;
-  token_type: string;
-  expires_in: number;
-  expires_at: number;
-  mcp_url: string;
-};
-
 const selfGet = <T>(url: string, params?: object) =>
   http.request<Envelope<T>>("get", url, { params }).then((r) => r.data);
 
@@ -1568,8 +1526,6 @@ const selfSend = <T>(method: "post" | "put", url: string, data?: object) =>
   http.request<Envelope<T>>(method, url, { data }).then((r) => r.data);
 
 export const selfEmployeeApi = {
-  connection: () => selfGet<SelfConnectionInfo>("/api/mini/employee/connection"),
-  issueToken: () => selfSend<SelfMcpToken>("post", "/api/mini/employee/token", {}),
   listRequests: (page = 1, page_size = 20) =>
     selfGet<SelfExpenseList>("/api/mini/employee/requests", { page, page_size }),
   getRequest: (id: string) =>
@@ -1643,6 +1599,4 @@ export const selfEmployeeApi = {
     new_password: string;
     confirm_password: string;
   }) => selfSend<{ message?: string }>("post", "/api/mini/employee/change-password", data),
-  pair: (browser_code: string) =>
-    selfSend<{ authorized: boolean }>("post", "/api/mini/employee/pair", { browser_code }),
 };

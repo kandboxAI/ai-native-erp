@@ -105,7 +105,7 @@ async function save() {
     const r = await api.saveSocialBasis({ ...form });
     if (r.code !== 0) throw Error(r.message);
     visible.value = false;
-    ElMessage.success("已保存独立缴费基数，历史缴费单不变");
+    ElMessage.success("已保存独立缴费基数");
     await load();
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : "保存失败");
@@ -173,7 +173,7 @@ onMounted(load);
             value-format="YYYY-MM"
         /></el-form-item>
         <el-alert
-          title="基数独立于工资，可按年度调整；新版本生效后延续使用，直到下次调整。已确认缴费单保留原快照。"
+          title="基数独立于工资，可按年度调整；新版本生效后延续使用，直到下次调整。"
           type="info"
           :closable="false"
         />
