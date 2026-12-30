@@ -107,6 +107,7 @@ python scripts/erp.py use mes --replace
 product_name = "MES智能助手"
 app_id = "org.ai-native-erp.mes"
 artifact_prefix = "mes-erp"
+api_url = "https://erp.example.com"
 icon = "desktop/icon.png"
 ```
 
@@ -115,7 +116,12 @@ icon = "desktop/icon.png"
 | `app_id` | 使用发布者的反向域名。同机并存的客户端各用一个 ID，例如 MES 用 `org.ai-native-erp.mes`。同一客户端升级时沿用原 ID。 |
 | `product_name` | 使用便于区分的应用名称，显示在主窗口和安装器。 |
 | `artifact_prefix` | 以小写英文字母开头，只用小写英文字母、数字和连字符，例如 `mes-erp`。 |
+| `api_url` | 可选。默认后端 HTTPS 根地址，不附加 `/api`。命令行 `--api-url` 优先，仅对当次打包生效。没有配置地址时停止打包。 |
 | `icon` | 可选。填写相对于套件插件目录的 PNG 路径，图标须为至少 256×256 的正方形。省略时使用 DSH 默认图标。 |
+
+同一套件面向不同企业发行时，可在 `suite.toml` 旁创建 `suite.local.toml`，仅填写 `[desktop]` 和需要覆盖的字段。构建时逐项优先使用本地配置，未填写的字段沿用公开配置。`--api-url` 优先于两份文件。常规套件加载及插件源码打包只读公开声明。
+
+Git 忽略 `plugins/*/suite.local.toml` 和 `plugins/mini/desktop/`。mini 的企业图标请放在该目录内。套件插件源码包排除本地配置，且在套件的 `desktop/` 目录中只收录公开 `suite.toml` 明确指定的 PNG。最终安装包会包含所选的品牌、图标和服务地址。
 
 助手名由 ERP 品牌合并器提供，标题 `DSH_CLIENT_TITLE` 使用 `product_name`。
 
@@ -169,6 +175,8 @@ pnpm run package:desktop:win:x64:unsigned --check
 这里的 Harness `--check` 才会执行它的配置、平台和工具检查，不构建安装包；先修复报告的缺项。`ERP_API_URL` 为后端根地址，不加 `/api`；本机 HTTP 仅供无签名本机测试。预检使用 ERP 模式，避免误用独立 DSH 的配置要求。
 
 ### 3.4 从 ERP 统一入口打包
+
+套件已配置 `[desktop].api_url` 时，Windows 和 macOS 命令均可省略 `--api-url` 及其值。下方示例临时覆盖为本机测试地址。打包前请核对 `--check` 输出的应用名称、应用 ID 和实际后端地址。
 
 在上一节的打包终端切回 **ERP 根目录**，先检查发行参数：
 

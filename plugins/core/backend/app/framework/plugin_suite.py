@@ -27,7 +27,7 @@ class PluginSuite:
     desktop: dict | None = None
 
 
-def read_suite(path: Path) -> PluginSuite:
+def read_suite(path: Path, *, local_desktop: bool = False) -> PluginSuite:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if set(data) - {"format_version", "key", "name", "version", "plugins", "desktop"} or not {"format_version", "key", "name", "version", "plugins"} <= set(data) or data["format_version"] != 1:
         raise ValueError("套件声明字段无效")
@@ -42,9 +42,18 @@ def read_suite(path: Path) -> PluginSuite:
     if owner.version != data["version"]:
         raise ValueError("套件版本必须与拥有插件版本一致")
     desktop = data.get("desktop")
+    if local_desktop:
+        local = path.with_name("suite.local.toml")
+        if local.is_file():
+            overrides = tomllib.loads(local.read_text(encoding="utf-8-sig"))
+            if set(overrides) != {"desktop"} or not isinstance(overrides["desktop"], dict):
+                raise ValueError("suite.local.toml 只允许配置 [desktop]")
+            if desktop is not None and not isinstance(desktop, dict):
+                raise ValueError("套件 desktop 字段无效")
+            desktop = {**(desktop or {}), **overrides["desktop"]}
     if desktop is not None:
         required = {"product_name", "app_id", "artifact_prefix"}
-        if not isinstance(desktop, dict) or not required <= desktop.keys() or desktop.keys() - required - {"icon"}:
+        if not isinstance(desktop, dict) or not required <= desktop.keys() or desktop.keys() - required - {"icon", "api_url"}:
             raise ValueError("套件 desktop 字段无效")
         if any(not isinstance(value, str) or not value.strip() or value != value.strip() or any(ord(char) < 32 for char in value) for value in desktop.values()):
             raise ValueError("套件 desktop 配置必须是非空文本")

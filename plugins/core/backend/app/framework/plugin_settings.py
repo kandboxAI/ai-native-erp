@@ -23,7 +23,9 @@ class PluginConfiguration:
 
 
 def is_private_plugin_configuration(name: str, key: str, configuration: PluginConfiguration | None) -> bool:
-    """仅允许声明的公开模板；其余 dotenv 文件不作为业务源码分发。"""
+    """本地套件配置和非公开 dotenv 文件不作为业务源码分发。"""
+    if PurePosixPath(name).name.lower() == "suite.local.toml":
+        return True
     template = f"plugins/{key}/{configuration.template}" if configuration else None
     if name == template:
         return False

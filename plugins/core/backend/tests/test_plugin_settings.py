@@ -41,6 +41,45 @@ def source(tmp_path, monkeypatch):
     return root
 
 
+def test_suite_desktop_overrides_are_local_only(source, tmp_path):
+    from app.framework.plugin_suite import read_suite
+
+    directory = source / "plugins/sample_app"
+    version = read_plugin_manifest(directory / "plugin.toml").version
+    suite = directory / "suite.toml"
+    suite.write_text(f'''format_version = 1
+key = "sample_app"
+name = "示例"
+version = "{version}"
+plugins = ["sample_app"]
+[desktop]
+product_name = "公开版"
+app_id = "org.example.app"
+artifact_prefix = "sample"
+icon = "desktop/public.png"
+''', encoding="utf-8")
+    local = directory / "suite.local.toml"
+    local.write_text('[desktop]\nproduct_name = "本地版"\nicon = "desktop/private.png"\n'
+                     'api_url = "https://local.example.org"\n', encoding="utf-8")
+    public = read_suite(suite).desktop
+    assert public["product_name"] == "公开版" and "api_url" not in public
+    assert read_suite(suite, local_desktop=True).desktop == {
+        **public, "product_name": "本地版", "icon": "desktop/private.png", "api_url": "https://local.example.org",
+    }
+    (directory / "desktop").mkdir(exist_ok=True)
+    for name in ("public.png", "private.png"):
+        (directory / "desktop" / name).write_bytes(b"test")
+    package = tmp_path / "suite.zip"
+    pack_plugin(source, "sample_app", package, source_only=True)
+    with zipfile.ZipFile(package) as archive:
+        assert "plugins/sample_app/desktop/public.png" in archive.namelist()
+        assert "plugins/sample_app/desktop/private.png" not in archive.namelist()
+        assert "plugins/sample_app/suite.local.toml" not in archive.namelist()
+    local.write_text('version = "1.2.3"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="suite.local.toml"):
+        read_suite(suite, local_desktop=True)
+
+
 def local_file(root):
     path = root / "plugins/core/backend/config/plugin/sample_app.env"
     path.parent.mkdir(parents=True, exist_ok=True)

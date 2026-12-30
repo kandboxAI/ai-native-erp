@@ -141,9 +141,22 @@ def pack_plugin(root: Path, key: str, output: Path, *, source_only=False):
     from app.framework.plugin_manifest import read_plugin_manifests
     if key not in {item.key for item in read_plugin_manifests(root)}:
         raise ValueError(f"插件 {key} 已被合并，不能独立打包")
-    if (root / "plugins" / key / "suite.toml").is_file():
+    suite_path = root / "plugins" / key / "suite.toml"
+    desktop_dir = suite_path.parent / "desktop"
+    public_icon = None
+    is_suite = suite_path.is_file()
+    if is_suite:
         from app.framework.plugin_suite import read_suite
-        read_suite(root / "plugins" / key / "suite.toml")
+        suite = read_suite(suite_path)
+        if suite.desktop and "icon" in suite.desktop:
+            public_icon = suite_path.parent / suite.desktop["icon"]
+
+    def private_file(path: Path) -> bool:
+        # 套件 desktop 目录可同时存放多家企业的图标，只分发公开声明的 PNG。
+        if is_suite and path.is_relative_to(desktop_dir) and path.suffix.lower() == ".png" and path != public_icon:
+            return True
+        return _private_configuration(path.relative_to(root).as_posix(), manifest)
+
     manifest_name = f"plugins/{key}/plugin.toml"
     manifest, manifest_content = _source_manifest(manifest, (root / manifest_name).read_bytes())
     roots, frontend = _roots(root, manifest)
@@ -154,7 +167,7 @@ def pack_plugin(root: Path, key: str, output: Path, *, source_only=False):
             raise ValueError(f"缺少插件目录或不能打包链接：{prefix}")
         for path in directory.rglob("*"):
             relative = path.relative_to(root)
-            if set(relative.parts) & SKIP or path.suffix == ".pyc" or _private_configuration(relative.as_posix(), manifest) or is_generated_ai_snapshot(relative.as_posix()):
+            if set(relative.parts) & SKIP or path.suffix == ".pyc" or private_file(path) or is_generated_ai_snapshot(relative.as_posix()):
                 continue
             if path.is_symlink() or not path.resolve().is_relative_to(root):
                 raise ValueError(f"插件文件不能越界或使用链接：{relative}")
@@ -162,6 +175,8 @@ def pack_plugin(root: Path, key: str, output: Path, *, source_only=False):
                 contents[_safe(relative.as_posix()).as_posix()] = path.read_bytes()
     for name in manifest.package_files:
         path = plugin_source_path(root, manifest, _safe(name).as_posix())
+        if private_file(path):
+            raise ValueError("package_files 不能包含本地配置或非公开桌面资源")
         if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root):
             raise ValueError(f"package_files 缺少文件或越界：{name}")
         contents[path.relative_to(root).as_posix()] = path.read_bytes()

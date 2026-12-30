@@ -1,4 +1,4 @@
-"""按 suite.toml 的 desktop 配置构建 ERP + DSH 客户端，不修改本地配置。"""
+"""构建 ERP + DSH 客户端，桌面配置依次读取 suite.toml、suite.local.toml 和命令行。"""
 from __future__ import annotations
 
 import argparse
@@ -13,20 +13,26 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def release_environment(root: Path, suite_key: str, api_url: str, signed: bool, inherited=None):
+def release_environment(root: Path, suite_key: str, api_url: str | None, signed: bool, inherited=None):
     from urllib.parse import urlsplit
     sys.path.insert(0, str(root / "plugins/core/backend"))
     from app.framework.plugin_suite import read_suite
     if not re.fullmatch(r"[a-z][a-z0-9_]*", suite_key):
         raise ValueError("套件标识无效")
     directory = root / "plugins" / suite_key
-    suite = read_suite(directory / "suite.toml")
+    suite = read_suite(directory / "suite.toml", local_desktop=True)
     if suite.desktop is None:
         raise ValueError(f"请在 plugins/{suite_key}/suite.toml 配置 [desktop]")
+    # Harness 的品牌声明只接受品牌字段，后端地址单独通过 ERP_API_URL 传递。
+    desktop = dict(suite.desktop)
+    default_url = desktop.pop("api_url", None)
+    if api_url is None:
+        api_url = default_url
+    if not api_url:
+        raise ValueError("请在 suite.local.toml 或 suite.toml 的 [desktop] 配置 api_url，或通过 --api-url 指定后端地址")
     url = urlsplit(api_url)
     if (url.scheme != "https" and not (not signed and url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"})) or url.path not in {"", "/"} or url.query or url.fragment or url.username or url.password or not url.hostname:
         raise ValueError("后端地址须为 HTTPS 根地址；无签名测试包允许本机 HTTP，不附加 /api")
-    desktop = dict(suite.desktop)
     if "icon" in desktop:
         icon = (directory / desktop["icon"]).resolve()
         if not icon.is_relative_to(directory.resolve()) or not icon.is_file():
@@ -61,7 +67,7 @@ def main(argv=None):
     parser.add_argument("--suite", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--harness-root", required=True, type=Path)
-    parser.add_argument("--api-url", required=True)
+    parser.add_argument("--api-url", help="覆盖本地或公开套件配置的 api_url，仅本次打包生效")
     parser.add_argument("--arch", choices=["arm64", "x64"])
     parser.add_argument("--signed", action="store_true")
     parser.add_argument("--skip-web-build", action="store_true")
@@ -87,7 +93,7 @@ def main(argv=None):
             raise ValueError("请安装 pnpm")
         script = f"package:desktop:{platform}:{arch}" + ("" if args.signed else ":unsigned")
         command = [pnpm, "run", script, "--", "--build-version", args.version]
-        print(json.dumps({"suite": args.suite, "product_name": desktop["product_name"], "assistant_name": desktop["assistant_name"], "app_id": desktop["app_id"], "artifact_prefix": desktop["artifact_prefix"], "client_version": args.version, "target": f"{platform}-{arch}"}, ensure_ascii=False, indent=2))
+        print(json.dumps({"suite": args.suite, "product_name": desktop["product_name"], "assistant_name": desktop["assistant_name"], "app_id": desktop["app_id"], "artifact_prefix": desktop["artifact_prefix"], "api_url": env["ERP_API_URL"], "client_version": args.version, "target": f"{platform}-{arch}"}, ensure_ascii=False, indent=2))
         if args.check:
             return 0
         if not args.skip_web_build:
