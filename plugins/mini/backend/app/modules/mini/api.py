@@ -972,10 +972,14 @@ async def share_bank_archive(entry_id: UUID, user=Depends(business_user)):
 
 
 @router.post("/bank-drafts/from-knowledge", dependencies=_finance_library_guard,
-             summary="使用本组织财务知识库的 XLSX 版本生成私有银行对账草案")
+             summary="从本组织财务知识库的原始 XLSX 生成私有银行对账草案，文档草稿即可，无需等待审核发布")
 async def bank_from_knowledge(body: bank_schemas.KnowledgeUpload, user=Depends(business_user)):
     """查询 bank-knowledge 获取财务库 base_id，用户确认后通过知识库上传工具上传原表。
-    若回执只有 document_id，调用 erp_knowledge_version_status 获取确切 version_id。使用该版本生成草案，打开 MiniCash，query.bank_draft_id 为草案 id。不要重复上传或自动入账。"""
+    已有原件请复用。draft/idle 或 draft_saved_submit_unconfirmed 均可继续，无需重复上传或送审。
+    只有 document_id 时先用 erp_knowledge_version_status 核实 version_id。
+    请求体传 version_id 和本次唯一 UUID request_no，可选 org_id。成功或结果不明时用同一编号
+    GET /api/mini/bank-drafts/receipt?request_no=...，用回执 id 调用 erp_open_page 打开 /mini/cash，
+    query.bank_draft_id 传草案 id，交用户确认。422 时检查参数和 data 中的校验提示，勿推断为待审核。"""
     return success_response(await bank_service.stage_workbook(user, body))
 
 

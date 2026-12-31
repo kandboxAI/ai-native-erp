@@ -3,17 +3,24 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-_model_request = ContextVar("model_request", default=False)
+_model_request = ContextVar("model_request", default=None)
 
 
 def is_model_request():
-    return _model_request.get()
+    return _model_request.get() is not None
+
+
+def record_validation_error(detail):
+    if (context := _model_request.get()) is not None:
+        context["validation_error"] = detail
 
 
 @contextmanager
 def model_request_context():
-    token = _model_request.set(True)
+    # 内部 ASGI 派发可能复制上下文。每次请求独享结果，不解析上游的任意报错正文。
+    context = {}
+    token = _model_request.set(context)
     try:
-        yield
+        yield context
     finally:
         _model_request.reset(token)

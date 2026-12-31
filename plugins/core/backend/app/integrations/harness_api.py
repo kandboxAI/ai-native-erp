@@ -247,7 +247,7 @@ async def call_erp_api(
         follow_redirects=False, timeout=30.0,
     ) as client:
         from app.framework.harness_context import model_request_context
-        with model_request_context():
+        with model_request_context() as context:
             response = await client.request(
                 payload.method, target, headers=headers,
                 json=payload.body if payload.method != "GET" else None,
@@ -255,6 +255,8 @@ async def call_erp_api(
 
     status = response.status_code
     visible: dict[str, Any] = {"status": status, "ok": 200 <= status < 300}
+    if status == 422 and "validation_error" in context:
+        visible["data"] = context["validation_error"]
     if is_read and visible["ok"]:
         if len(response.content) > MAX_UPSTREAM_RESPONSE_BYTES:
             return _response_limit_failure(request, current_user, payload.method, path, "upstream_response_too_large", operation)

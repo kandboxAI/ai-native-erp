@@ -1,3 +1,4 @@
+from enum import StrEnum
 from typing import Any
 import logging
 
@@ -15,6 +16,18 @@ class AppException(Exception):
         self.message = message
         self.status_code = status_code
         super().__init__(message)
+
+
+class ModelValidationError(AppException):
+    """仅限经审核的固定提示和行号，不得插入业务字段或底层异常。"""
+
+    def __init__(self, reason: StrEnum, row_no: int | None = None):
+        if not isinstance(reason, StrEnum) or (row_no is not None and type(row_no) is not int):
+            raise TypeError("校验提示仅支持固定枚举和整数行号")
+        super().__init__(reason.value.format(row_no=row_no), 422)
+        self.detail = {"reason": reason.name.lower(), "message": self.message}
+        if row_no is not None:
+            self.detail["row_no"] = row_no
 
 
 def _json_safe_validation_errors(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -35,6 +48,9 @@ def _json_safe_validation_errors(errors: list[dict[str, Any]]) -> list[dict[str,
 
 
 async def app_exception_handler(_: Request, exc: AppException) -> JSONResponse:
+    if isinstance(exc, ModelValidationError):
+        from app.framework.harness_context import record_validation_error
+        record_validation_error(exc.detail)
     return JSONResponse(
         status_code=exc.status_code,
         media_type="application/json; charset=utf-8",

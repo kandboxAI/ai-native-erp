@@ -23,7 +23,7 @@ from app.modules.mini.ai_catalog import PROVIDER
 from app.modules.mini.models import ProjectSettlement, BankBinding, BankDraft, BankLine, SampleAccount, SampleAccountBalance, SampleCashEntry
 
 
-def workbook(error=None, *, extra=False):
+def workbook(error=None, *, extra=False, reversals=False):
     book = Workbook()
     sheet = book.active
     sheet.append(["历史明细"])
@@ -32,6 +32,8 @@ def workbook(error=None, *, extra=False):
         sheet.append(["0", "1234567890", "", "2026-04-09 09:00:00", "借", "1.00", "", "", "手续费", "", "", "2,099.01"])
     sheet.append(["0", "1234567890", "3333333", "2026-04-04 12:00:00", "贷", " ", "2,000.01", "", "利息", "", "测试", "2,100.01"])
     sheet.append(["0", "1234567890", "", "2026-04-02 10:00:00", "借", "10.00", "", "", "报销", "", "", "100.00"])
+    if reversals:
+        sheet["F4"], sheet["G3"], sheet["L3"] = "-10.00", "-20.00", "80.00"
     if error:
         sheet[error[0]] = error[1]
     stream = BytesIO()
@@ -44,6 +46,28 @@ def workbook(error=None, *, extra=False):
 def test_reject_invalid(error):
     with pytest.raises(AppException):
         bank_parser.parse(workbook(error), uuid4())
+
+
+def test_reversals(scope):
+    data = workbook(reversals=True)
+    rows = bank_parser.parse(data, scope.org)[2]
+    assert [(r["row_no"], r["amount"], r["category_code"]) for r in rows] == [
+        (4, Decimal("10"), "other_income"), (3, Decimal("-20"), "other_expense")]
+    asyncio.run(flow(scope, data, 2))
+
+
+@pytest.mark.parametrize("error", [("F4", "0"), ("G4", "-1"), ("E4", "贷"), ("L3", "120")])
+def test_invalid_reversals(error):
+    with pytest.raises(AppException, match="余额|借贷"):
+        bank_parser.parse(workbook(error, reversals=True), uuid4())
+
+
+@pytest.mark.skipif(not os.getenv("MINI_BANK_REVERSAL_SAMPLE"), reason="未指定含冲正的本地验收文件")
+def test_local_reversals(scope):
+    data = base64.b64encode(Path(os.environ["MINI_BANK_REVERSAL_SAMPLE"]).read_bytes()).decode()
+    rows = bank_parser.parse(data, scope.org)[2]
+    assert {r["row_no"] for r in rows if r["amount"] > 0} >= {65, 68}
+    asyncio.run(flow(scope, data, 67))
 
 
 def test_policy():
@@ -263,6 +287,46 @@ def test_overlapping_batch_and_rollback(scope, monkeypatch):
     third, draft = new_batch(False)
     run(svc.discard(scope, third, draft["revision"]))
     assert not run(svc.pending(scope))
+
+
+def test_knowledge_bank_validation_feedback(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.auth.dependencies import get_current_user
+    from app.core.exceptions import register_exception_handlers
+    from app.framework.router import framework_router
+    from app.integrations import harness_api, harness_api_policy, harness_http_catalog
+    from app.modules.mini.api import business_user
+
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(framework_router)
+    path = "/api/mini/bank-drafts/from-knowledge"
+    operation = harness_api_policy.http_registry(app.routes).operations["POST", path]
+    monkeypatch.setattr(harness_http_catalog, "static_operations",
+                        lambda *_: [harness_http_catalog.operation_document(operation)])
+    user = SimpleNamespace(user_id=uuid4(), tenant_id=uuid4(), org_id=uuid4(),
+        permissions=["mini:access", svc.archives.PERMISSION,
+        "knowledge:authorization:manage"], enabled_plugin_keys=["mini", "knowledge"])
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[business_user] = lambda: user
+    monkeypatch.setattr(harness_api, "consume_grant", AsyncMock())
+    monkeypatch.setattr(svc.scoped_service, "new_org", AsyncMock(return_value=uuid4()))
+    raw = base64.b64decode(workbook(("G3", "private-account")))
+    read = AsyncMock(return_value=("private.xlsx", raw))
+    monkeypatch.setattr(svc.archives, "workbook", read)
+    request = {"method": "POST", "path": path, "write_approval": "test-token",
+               "body": {"version_id": str(uuid4()), "request_no": str(uuid4())}}
+    with TestClient(app) as client:
+        response = client.post("/api/harness/api", json=request)
+        assert response.status_code == 422 and "private" not in response.text
+        assert response.json()["data"]["data"] == {
+            "reason": "amount_format", "message": "第 3 行金额格式错误", "row_no": 3}
+        read.side_effect = AppException("private-account", 422)
+        response = client.post("/api/harness/api", json=request)
+        assert response.json()["data"] == {"status": 422, "ok": False}
+        request["body"]["version_id"] = "private-account"
+        assert client.post("/api/harness/api", json=request).json()["data"] == {"status": 422, "ok": False}
 
 
 def test_approved_upload_only_with_current_snapshot_and_permission(monkeypatch):
@@ -790,6 +854,7 @@ def test_bank_knowledge_roundtrip(scope, monkeypatch):
     raw = submit.await_args.kwargs["content"]
     assert raw == base64.b64decode(data)
     version = SimpleNamespace(id=version_id, file_id=uuid4(), source_kind_key="file", is_business_generated=False,
+        status_code="draft", publish_status_code="idle",
         document_name="bank.xlsx", file_hash_snapshot=hashlib.sha256(raw).hexdigest())
     monkeypatch.setattr(governance, "version_context", AsyncMock(return_value=(
         version, None, base, SimpleNamespace(is_active=True))))
