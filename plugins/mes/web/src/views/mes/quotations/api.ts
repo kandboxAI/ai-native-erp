@@ -57,10 +57,6 @@ export type Recognition = Pick<CncRecord, "id" | "stage" | "status_code" | "crea
   has_retained_data?: boolean;
   reviewed_at?: string | null;
 };
-export function canSupplement(line: QuoteLine) {
-  return !!line.id && !!line.recognition && ["completed", "failed", "cancelled"].includes(line.recognition.status_code)
-    && line.files.some(file => file.role_key === "drawing" || (!file.role_key && file.kind === "pdf"));
-}
 export type CncProgress = {
   lines: { id: string; cnc_records?: CncRecord[]; recognition?: Recognition }[];
 };

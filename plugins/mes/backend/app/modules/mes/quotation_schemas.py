@@ -53,7 +53,6 @@ class QuotationLineBody(StrictBody):
 
 
 class DrawingReviewRetry(StrictBody):
-    supplement_paddle: bool = False
     version_no: int = Field(ge=1)
     line_id: UUID
     recognition_id: UUID
@@ -330,7 +329,6 @@ class QuotationCncBody(QuotationCommand):
 
 
 class QuotationRecognitionBody(QuotationCncBody):
-    paddle_recognition_id: UUID | None = None
     line_ids: list[UUID] = Field(min_length=1, max_length=500)
 
 

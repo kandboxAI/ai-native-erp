@@ -2,9 +2,9 @@
 import { computed, ref, shallowRef } from "vue";
 import type { ManualField, ManualCost, ProcessCostKey, ProcessCostRow, QuoteLine } from "./api";
 import { ElMessage } from "element-plus";
-import { displayedMaterial, tierAmount, commonCosts, type CommonCosts, pastedCosts, storedUnitPrice, toolingShare, unitCost } from "./manualCost";
+import { purchaseTotalCents, displayedMaterial, tierAmount, commonCosts, type CommonCosts, pastedCosts, storedUnitPrice, toolingShare, unitCost } from "./manualCost";
 
-import { savedDetails, pricingError, costDetails, keepOriginal, toolingAmount, sheetHeaders, operations, parameters, extra, operationCost, type Column, type CostDraft } from "./costSheet";
+import { hasDirectPrice, savedDetails, pricingError, costDetails, keepOriginal, toolingAmount, sheetHeaders, operations, parameters, extra, operationCost, type Column, type CostDraft } from "./costSheet";
 import ComponentRows from "./ComponentRows.vue";
 import MaterialRows from "./MaterialRows.vue";
 import type { MaterialOption } from "./manualCost";
@@ -33,6 +33,22 @@ const props = defineProps<{
   readonly?: boolean;
 }>();
 const emit = defineEmits<{ "update:widths": [value: Record<string,number>]; activate: [row: CostDraft]; preview: [row: CostDraft]; "update:hidden": [value: string[]]; "update:tooling": [value?: number] }>();
+type Panel = { add: () => void };
+const componentPanels = new Map<string, Panel>();
+const materialPanels = new Map<string, Panel>();
+function bindPanel(map: Map<string, Panel>, id: string, panel: unknown) {
+  if (panel) map.set(id, panel as Panel);
+  else map.delete(id);
+}
+const selection = ref<{ id: string; tier: number }>();
+function selectTier(event: Event) {
+  const row = (event.target as HTMLElement).closest<HTMLTableRowElement>("tr[data-tier]");
+  if (row) selection.value = { id: row.closest("tbody")?.dataset.id ?? props.line.id, tier: Number(row.dataset.tier) };
+}
+const selectedTier = computed(() => {
+  const selected = selection.value;
+  return selected && selected.id === props.line.id && props.rows[selected.tier] ? selected.tier : 0;
+});
 const fees = computed(() => props.fields?.map(f => [f.id, f.name, f.color] as const) ?? operations);
 const headers = computed(() => sheetHeaders(fees.value));
 const columnKeys = computed(() => headers.value.map(([key]) => key));
@@ -41,6 +57,35 @@ function rowPrice(i: number) {
   return props.useStoredPrices ? storedUnitPrice(props.line, i) :
     unitCost(props.rows[i], props.tooling, props.common, props.fields);
 }
+// 汇总只读取当前档的工程单价，所有分项按分拆分，不写回核价数据。
+const summary = computed(() => {
+  const i = selectedTier.value;
+  const row = props.rows[i];
+  if (!row) return;
+  const draft = props.currentDraft ?? props.drafts?.find(d => d.line.id === props.line.id);
+  const common = props.common ?? commonCosts(props.form, draft?.materials, draft?.components);
+  const direct = props.drafts && draft && hasDirectPrice(draft, common.material);
+  const stored = props.readonly || props.useStoredPrices || direct;
+  const price = props.invalid ? undefined : stored ? storedUnitPrice(props.line, i) : rowPrice(i);
+  const saved = props.line.manual_cost;
+  const hasDetails = !stored || (saved && ("mode" in saved || !i));
+  const raw = displayedMaterial(props.line, row.quantity, common, !!stored);
+  const purchased = purchaseTotalCents(common.materials ?? [], row.quantity);
+  let cents = Math.round(Number(raw === "—" ? 0 : raw) * 100) + (purchased ?? 0);
+  for (const part of common.components ?? []) {
+    const material = commonCosts(part.parameters).material;
+    if (material != null && part.usage)
+      cents += Math.round(Number(tierAmount(material, part.usage)) * 100);
+  }
+  const priced = price != null && hasDetails && purchased != null && cents <= Math.round(price * 100);
+  return {
+    quantity: row.quantity,
+    material: priced ? (cents / 100).toFixed(2) : "—",
+    processing: priced ? ((Math.round(price * 100) - cents) / 100).toFixed(2) : "—",
+    price: price?.toFixed(2) ?? (props.invalid ? "待核对" : "待填写"),
+    total: tierAmount(price, row.quantity),
+  };
+});
 function headerTitle(key: string, label: string) {
   if (key === "casting" && !props.fields) return "外发加工（含原铸造费），按件单独计入单件价格";
   if (key === "amount") return "本档数量 × 单件价格（含开模费分摊）";
@@ -241,16 +286,22 @@ function fillEmpty() {
         拖选或 Shift + 点击选择区域，拖右下角向下填充。Ctrl + D 向下填充，Delete 清空数值，Ctrl + Z / Y 撤销或重做。
         方向键在数值格间移动，Enter 上下换行，Tab 切列，Ctrl + Enter 保存并继续。拖动表头边缘调整列宽，点击单件价格查看明细。
       </el-popover>
+      <template v-if="!readonly && currentDraft">
+        <el-button size="small" link type="primary" :disabled="disabled || (currentDraft.components?.length ?? 0) >= 100"
+          @click="componentPanels.get(line.id)?.add()">＋ 新增组件</el-button>
+        <el-button size="small" link type="primary" :disabled="disabled || (currentDraft.materials?.length ?? 0) >= 100"
+          @click="materialPanels.get(line.id)?.add()">＋ 添加附加材料</el-button>
+      </template>
       <el-button v-if="!readonly && rows.length > 1" size="small" :disabled="disabled" @click="fillEmpty"
         >用主档补齐空白费用</el-button
       >
       <span v-if="hidden?.some(id => columnKeys.some(key => key === id))" class="hidden-hint">隐藏列仍计价，粘贴按可见列顺序</span>
       <span v-if="!readonly"
-        >尺寸 mm · 重量 kg · 工序金额显示取整，计算保留小数。开模费按数量分摊，其他档留空沿用主档。</span
+        >尺寸 mm · 重量 kg · 工序金额最多显示两位小数。蓝色表面处理费按面积计算，手填优先，清空恢复自动计算。开模费按数量分摊，其他档留空沿用主档。</span
       >
     </div>
     <div ref="scroll" class="scroll" :style="sizing">
-      <table :style="{ width: tableWidth + 'px' }" @keydown.capture="!readonly && !disabled && keydown($event)" aria-label="各数量档单件费用明细" @click="showDetail" v-on="!readonly && !disabled ? handlers : {}">
+      <table :style="{ width: tableWidth + 'px' }" @keydown.capture="!readonly && !disabled && keydown($event)" aria-label="各数量档单件费用明细" @focusin.capture="selectTier" @click.capture="selectTier" @click="showDetail" v-on="!readonly && !disabled ? handlers : {}">
         <colgroup>
           <col v-for="[key] in visibleHeaders" :key="key" :style="{ width: columnWidth(key) + 'px' }" />
         </colgroup>
@@ -294,17 +345,17 @@ function fillEmpty() {
             >
               <template #material><slot name="material" /></template>
             </ContinuousCostRows>
-            <ComponentRows v-if="(!readonly && draft.line.id === line.id) || draft.components?.length"
+            <ComponentRows :ref="panel => bindPanel(componentPanels, draft.line.id, panel)" v-if="(!readonly && draft.line.id === line.id) || draft.components?.length"
               :draft="draft" :headers="visibleHeaders" :library="library" :currency="currency"
               :disabled="disabled" :readonly="readonly" @activate="emit('activate', draft)" />
-            <MaterialRows v-if="(!readonly && draft.line.id === line.id) || draft.materials?.length"
+            <MaterialRows :ref="panel => bindPanel(materialPanels, draft.line.id, panel)" v-if="(!readonly && draft.line.id === line.id) || draft.materials?.length"
               :items="draft.materials || []" :rows="draft.breakdown" :cols="visibleHeaders.length"
               :library="library" :currency="currency" :unit="draft.line.unit_name" :disabled="disabled" :readonly="readonly"
               @activate="emit('activate', draft)" />
           </template>
         </template>
         <tbody v-else>
-          <tr v-for="(row, i) in rows" :key="row.quantity">
+          <tr v-for="(row, i) in rows" :key="row.quantity" :data-tier="i">
             <td v-if="shown('description')" class="text" :title="line.description">
               {{ i ? "" : line.description }}
             </td>
@@ -318,20 +369,10 @@ function fillEmpty() {
             <td v-for="[key, label, precision, max] in visibleParams" :key="key">
               <template v-if="!i && !(key === 'height_mm' && form.shape === 'round')">
                 <template v-if="readonly">{{ displayValue(form[field(key)], key) || "—" }}</template>
-                <input v-else-if="key === 'density'" v-sheet-value:density="form.density" class="cell"
-                  inputmode="decimal" :aria-label="label" :disabled="disabled"
-                  @input="editNumber($event, { digits: precision, max }, value => form.density = value)" />
-                <el-input-number
-                  v-else
-                  v-model="form[field(key)]"
-                  :aria-label="field(key) === 'diameter_mm' ? '直径' : label"
-                  :placeholder="field(key) === 'diameter_mm' ? '直径' : ''"
-                  :precision="precision"
-                  :min="0"
-                  :max="max"
-                  :disabled="disabled"
-                  :controls="false"
-                />
+                <input v-else v-sheet-value:[key]="form[field(key)]" class="cell"
+                  inputmode="decimal" :aria-label="field(key) === 'diameter_mm' ? '直径' : label" :disabled="disabled"
+                  :placeholder="field(key) === 'diameter_mm' ? '直径' : ''" :title="String(form[field(key)] ?? '')"
+                  @input="editNumber($event, { digits: precision, max }, value => form[field(key)] = value)" />
               </template>
             </td>
             <td v-if="shown('net')">
@@ -346,18 +387,19 @@ function fillEmpty() {
             <td v-if="shown('material')" class="material-col">
               {{ displayedMaterial(line, row.quantity, common, useStoredPrices) }}
             </td>
-            <td v-for="([key, label], j) in visibleOps" :key="key" @paste.capture="paste($event, i, j)">
+            <td v-for="([key, label], j) in visibleOps" :key="key" @paste.capture="paste($event, i, j)"
+                :class="{ 'auto-surface': key === 'surface' && row.costs.surface == null && common?.surface != null }">
               <template v-if="readonly">{{
-                (amount(i, key) ?? (key === "tooling" ? tooling : key === "surface" ? common?.surface : undefined))?.toFixed(0) ?? "—"
+                displayValue(amount(i, key) ?? (key === "tooling" ? tooling : key === "surface" ? common?.surface : undefined), "fee") || "—"
               }}</template>
               <input v-else v-sheet-value:fee="amount(i, key)" class="cell" inputmode="decimal"
-                :title="String(amount(i, key) ?? '')"
+                :title="String(amount(i, key) ?? (key === 'surface' ? common?.surface : undefined) ?? '')"
                 @input="editNumber($event, { digits: 2, max: 100000000 }, n => setAmount(i, key, n))"
                 :aria-label="row.quantity + unit + label"
                 :disabled="disabled"
                 :placeholder="
-                  key === 'surface' ? common?.surface?.toFixed(0) : key === 'tooling' && i
-                    ? (tooling?.toFixed(0) ?? '同主档')
+                  key === 'surface' ? displayValue(common?.surface, 'fee') : key === 'tooling' && i
+                    ? (displayValue(tooling, 'fee') || '同主档')
                     : ''
                 "
               />
@@ -376,10 +418,10 @@ function fillEmpty() {
             </td>
           </tr>
         </tbody>
-        <ComponentRows v-if="!drafts && currentDraft && (!readonly || currentDraft.components?.length)"
+        <ComponentRows :ref="panel => bindPanel(componentPanels, line.id, panel)" v-if="!drafts && currentDraft && (!readonly || currentDraft.components?.length)"
           :draft="currentDraft" :headers="visibleHeaders" :library="library" :currency="currency"
           :disabled="disabled" :readonly="readonly" />
-        <MaterialRows v-if="!drafts && (currentDraft || common?.materials?.length)"
+        <MaterialRows :ref="panel => bindPanel(materialPanels, line.id, panel)" v-if="!drafts && (currentDraft || common?.materials?.length)"
           :items="currentDraft?.materials || common?.materials || []" :rows="rows" :cols="visibleHeaders.length"
           :library="library" :currency="currency" :unit="unit" :disabled="disabled" :readonly="readonly" />
       </table>
@@ -397,24 +439,56 @@ function fillEmpty() {
         <strong v-if="readonly || !detailData.issue || detail?.stored">单件价格　{{ detailData.price?.toFixed(2) ?? "待填写" }}</strong>
       </template>
     </el-dialog>
+    <div v-if="summary" class="tier-summary" aria-label="当前数量档报价汇总">
+      <span class="drawing" :title="line.drawing_no">图号 <b>{{ line.drawing_no }}</b></span>
+      <span>数量 <b>{{ summary.quantity }} {{ unit }}</b></span>
+      <span title="每件成品的主料、附加材料和组件原料合计">材料费/件 <b>{{ summary.material }}</b></span>
+      <span title="单价扣除材料费，含计入单价的外发、分摊和其他费用">加工总费用/件 <b>{{ summary.processing }}</b></span>
+      <span>单价 <strong>{{ summary.price }}</strong></span>
+      <span>总价 <strong>{{ summary.total }}</strong> {{ currency }}</span>
+    </div>
     <div :key="line.id" class="supplement">
-      <strong v-if="drafts">{{ line.drawing_no }}</strong>
-      <div v-for="row in rows" :key="row.quantity" class="tier">
-        <strong>{{ row.quantity }} {{ unit }}</strong>
+      <div v-for="(row,i) in rows" :key="row.quantity" class="tier" :class="{ selected: i === selectedTier && rows.length > 1 }"
+        @focusin="selection = { id: line.id, tier: i }" @click="selection = { id: line.id, tier: i }">
+        <strong v-if="rows.length > 1">{{ row.quantity }} {{ unit }}</strong>
         <label v-for="[key, label] in extra" :key="key"
           >{{ label }}
-          <span v-if="readonly">{{ row.costs[key]?.toFixed(0) ?? "—" }}</span>
+          <span v-if="readonly">{{ displayValue(row.costs[key], "fee") || "—" }}</span>
           <input v-else v-sheet-value:fee="row.costs[key]" class="extra-fee" inputmode="decimal"
             :disabled="disabled" :aria-label="row.quantity + unit + label" :title="String(row.costs[key] ?? '')"
             @input="editNumber($event, { digits: 2, max: 100000000 }, n => row.costs[key] = n)" />
         </label>
-        <span v-if="!readonly || (row.tooling_amount ?? tooling) != null">每件开模费 {{ toolingShare(row.tooling_amount ?? tooling, row.quantity).toFixed(2) }}</span>
+        <span v-if="row.tooling_amount ?? tooling">每件开模费 {{ toolingShare(row.tooling_amount ?? tooling, row.quantity).toFixed(2) }}</span>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.tier-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 0;
+  padding: 9px 0;
+  background: var(--el-color-primary-light-9);
+  border-block: 1px solid var(--el-color-primary-light-7);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.tier-summary span {
+  flex: 1 0 auto;
+  padding-inline: 12px;
+  white-space: nowrap;
+  color: var(--el-text-color-regular);
+}
+.tier-summary span + span { border-left: 1px solid var(--el-color-primary-light-7); }
+.tier-summary .drawing { flex: 2 1 180px; overflow: hidden; text-overflow: ellipsis; }
+.tier-summary b, .tier-summary strong { margin-left: 6px; color: var(--el-text-color-primary); }
+.tier-summary strong { font-size: 16px; color: var(--el-color-primary); }
+.tier.selected strong { color: var(--el-color-primary); }
+.sheet:not(.multi) .scroll { max-height: 48vh; scroll-padding-block-start: 42px; }
+.sheet:not(.multi) .tier-summary { position: sticky; bottom: 0; z-index: 5; }
 .price-list { margin: 12px 0; overflow: auto; max-height: 55vh; }
 .price-list div { display: grid; grid-template-columns: 1fr auto minmax(82px, auto); padding: 8px 0; border-bottom: 1px solid var(--el-border-color-lighter); font-variant-numeric: tabular-nums; }
 .price-list b { text-align: right; }
@@ -651,12 +725,12 @@ thead .red {
   min-width: var(--drawing-width);
   max-width: var(--drawing-width);
 }
-.multi .scroll thead th {
+.sheet .scroll thead th {
   position: sticky;
   top: 0;
   z-index: 3;
 }
-.multi .scroll thead :is(.drawing-col, .quantity, .total, .processing-col, .amount-col) {
+.sheet .scroll thead :is(.drawing-col, .quantity, .total, .processing-col, .amount-col) {
   z-index: 4;
 }
 .multi .scroll :deep(tbody.active .drawing-col) {
@@ -703,6 +777,11 @@ tbody tr:hover td:not(.total, .processing-col) {
 }
 .extra-fee { width: 86px; height: 26px; text-align: right; }
 .scroll .cell { text-align: right; }
+.scroll :deep(td.auto-surface),
+.scroll :deep(td.auto-surface .cell::placeholder) {
+  color: var(--el-color-primary);
+  opacity: 1;
+}
 .scroll :deep(.sheet-note:focus), .scroll .cell:focus { outline: 1px solid var(--el-color-primary); }
 .scroll :deep(.price-link) { padding-inline: 0; }
 .scroll :deep(.material-input) { gap: 3px; }

@@ -18,7 +18,7 @@ const directory = fileURLToPath(
 );
 const output = await build({
   stdin: {
-    contents: `export {default as Viewer} from "./ManualCostDialog.vue";export {tierAmount} from "./manualCost";export * as costSheet from "./costSheet";export {default as PartRows} from ${JSON.stringify(path.join(directory, "MaterialRows.vue"))};export {default as CostGrid} from ${JSON.stringify(path.join(directory, "ProcessCostGrid.vue"))};export {default as DrawingWindow} from ${JSON.stringify(path.join(directory, "CostDrawingWindow.vue"))};export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
+    contents: `export {default as Viewer} from "./ManualCostDialog.vue";export {tierAmount, commonCosts, unitCost} from "./manualCost";export {displayValue} from "./sheetValue";export * as costSheet from "./costSheet";export {default as PartRows} from ${JSON.stringify(path.join(directory, "MaterialRows.vue"))};export {default as CostGrid} from ${JSON.stringify(path.join(directory, "ProcessCostGrid.vue"))};export {default as DrawingWindow} from ${JSON.stringify(path.join(directory, "CostDrawingWindow.vue"))};export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
     resolveDir: directory,
   },
   bundle: true,
@@ -34,7 +34,7 @@ const output = await build({
           "element-plus": `const record=t=>globalThis.__quotationFixture.messages.push(t);export const ElMessage=Object.assign(t=>globalThis.__quotationFixture.toasts.push(t),{error:record,success:record,warning:record});export const ElMessageBox={confirm:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';},prompt:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';return {value:globalThis.__quotationFixture.promptValue ?? ''};}};`,
           "@pureadmin/utils": `export const isFunction=value=>typeof value==='function';`,
           "vue-router": `export const useRoute=()=>globalThis.__quotationFixture.route;export const onBeforeRouteUpdate=guard=>{globalThis.__quotationFixture.routeGuard=guard};export const useRouter=()=>({push:async()=>{},replace:async target=>{const f=globalThis.__quotationFixture;f.replacements.push(target);f.onReplace?.(target);}});`,
-          "@/utils/http": `export const http={request:(...args)=>globalThis.__quotationFixture.request(...args)};`,
+          "@/utils/http": `export const http={request:(...args)=>globalThis.__quotationFixture.request(...args)};export const getHttpErrorMessage=(e,fallback)=>e.message||fallback;`,
           "@/utils/auth": `export const getToken=()=>({userId:'test-user'});export const hasPerms=key=>globalThis.__quotationFixture.principal.permissions.includes(key);`,
           "@/store/modules/user": `export const useUserStoreHook=()=>globalThis.__quotationFixture.principal;`,
           "@/utils/todoRefresh": `export const notifyTodosChanged=()=>{};`,
@@ -71,7 +71,7 @@ const output = await build({
         }));
         builder.onLoad({ filter: /\.vue$/ }, (args) => {
           if (
-            !/\/(QuotationPage|ManualCostDialog|BatchManualCost|ProcessCostGrid|MaterialRows|CostDrawingWindow|CncAdoptionPanel|quoting\/index)\.vue$/.test(
+            !/\/(QuotationPage|ManualCostDialog|BatchManualCost|ProcessCostGrid|MaterialRows|CostDrawingWindow|CostDrawingPreview|CncAdoptionPanel|quoting\/index)\.vue$/.test(
               args.path.replaceAll("\\", "/"),
             )
           )
@@ -98,6 +98,66 @@ new Function("require", "module", "exports", output.outputFiles[0].text)(
   module.exports,
 );
 const { Desk, Page, Panel, Workbench, DrawingWindow, CostGrid } = module.exports;
+
+test("单项和连续报价按当前档汇总主料、组件、附加材料及分摊，切换档位不改草稿", () => {
+  const { displayValue, commonCosts } = module.exports;
+  for (const kind of ["length_mm", "width_mm", "height_mm", "diameter_mm", "area"])
+    assert.equal(displayValue(145.632, kind), "146");
+  for (const continuous of [false, true]) {
+    const rows = reactive([10, 20].map(quantity => ({ quantity, costs: { cnc3: 400 } })));
+    const line = { id: "A", drawing_no: "A", engineering_note: "保留备注" };
+    const form = { shape: "block", length_mm: 100, width_mm: 100, height_mm: 100, density: 1, price_per_kg: 30 };
+    const materials = [{ usage: 2, unit_price: 5, tier_prices: [{ quantity: 20, unit_price: 3 }] }];
+    const components = [{ parameters: { ...form, price_per_kg: 5 }, usage: 2, rows: [{ quantity: 10, costs: { cnc3: 20 } }] }];
+    const draft = { line, form, materials, components, breakdown: rows, tooling: 600 };
+    const snapshot = JSON.stringify(draft);
+    const app = renderer.createApp(CostGrid, {
+      rows, line, form, tooling: 600, common: commonCosts(form, materials, components),
+      currentDraft: draft, drafts: continuous ? [draft] : undefined, currency: "CNY", unit: "件",
+    });
+    const grid = app.mount({ children: [] }).$.setupState;
+    try {
+      assert.deepEqual(grid.summary, { quantity: 10, material: "50.00", processing: "500.00", price: "550.00", total: "5500.00" });
+      grid.selection = { id: "A", tier: 1 };
+      assert.deepEqual(grid.summary, { quantity: 20, material: "46.00", processing: "470.00", price: "516.00", total: "10320.00" });
+      assert.equal(JSON.stringify(draft), snapshot);
+      rows[1].costs.cnc3 = 400.01;
+      assert.equal(grid.summary.total, "10320.20");
+    } finally { app.unmount(); }
+  }
+});
+
+test("历史直接报价仅展示已存价格，不倒推缺失的成本", () => {
+  const rows = [{ quantity: 10, costs: {} }];
+  const line = { id: "B", unit_price: 99.98 };
+  const app = renderer.createApp(CostGrid, {
+    rows, line, form: {}, readonly: true, drafts: [{ line, breakdown: rows }],
+    currency: "EUR", unit: "件",
+  });
+  const grid = app.mount({ children: [] }).$.setupState;
+  try {
+    assert.deepEqual(grid.summary, { quantity: 10, material: "—", processing: "—", price: "99.98", total: "999.80" });
+  } finally { app.unmount(); }
+});
+
+test("工序费用保留有效小数，表面处理各档自动计费、手填零和清空恢复", () => {
+  const { commonCosts, unitCost, displayValue, costSheet } = module.exports;
+  const fee = value => displayValue(value, "fee");
+  assert.deepEqual([240, "2.50", 0.01, 0, null].map(fee), ["240", "2.5", "0.01", "0", ""]);
+  const form = { surface_area_mm2: 144680.879003, surface_rate_per_m2: 2 };
+  const common = commonCosts(form);
+  const draft = { form, breakdown: [100, 250, 1000].map(quantity => ({ quantity, costs: { cnc3: 10 } })) };
+  const line = { draft, tier: 1 };
+  const prices = () => draft.breakdown.map(row => unitCost(row, undefined, common));
+  assert.equal(fee(common.surface), "0.29");
+  assert.deepEqual(prices(), [10.29, 10.29, 10.29]);
+  costSheet.writeCell(line, "surface", 2.5);
+  assert.deepEqual(prices(), [10.29, 12.5, 10.29]);
+  costSheet.writeCell(line, "surface", 0);
+  assert.deepEqual(prices(), [10.29, 10, 10.29]);
+  costSheet.writeCell(line, "surface", undefined);
+  assert.deepEqual(prices(), [10.29, 10.29, 10.29]);
+});
 module.exports.Viewer.render = module.exports.PartRows.render = CostGrid.render = DrawingWindow.render = Desk.render = Page.render = Panel.render = Workbench.render = () => null;
 const renderer = createRenderer({
   createElement: (tag) => ({ tag, children: [] }),
@@ -814,7 +874,7 @@ test("图纸审核进度按整单主文件统计，跨页、筛选、重试和�
   }
 });
 
-test("手动补识别只发送确认的货品和原任务编号", async () => {
+test("已完成但无有效参数的货品不提供手动补识别", async () => {
   const f = await fixture(state => {
     state.server.status_code = "draft";
     state.server.customer_id = "customer";
@@ -828,13 +888,10 @@ test("手动补识别只发送确认的货品和原任务编号", async () => {
     p.mode = "sales";
     const first = p.draft.lines[0];
     assert.equal(p.drawingStatus(first).label, "无可用参数");
-    globalThis.__quotationFixture.cancel = true;
-    await p.run(() => p.retryDrawing(first, true));
+    assert.equal(p.canRetryDrawing(first), false);
+    await p.run(() => p.retryDrawing(first));
     assert.ok(!f.calls.some(c => c.url.endsWith("/drawing-review/retry")));
-    globalThis.__quotationFixture.cancel = false;
-    await p.run(() => p.retryDrawing(first, true));
-    assert.deepEqual(f.calls.at(-1).data, { version_no: 1, line_id: first.id, recognition_id: "empty", supplement_paddle: true });
-    assert.equal(first.recognition.status_code, "queued");
+    assert.equal(first.recognition.status_code, "completed");
   } finally {
     f.cleanup();
   }
@@ -1991,6 +2048,45 @@ test("铸造件可不填毛坯和净重，按档保存，只更新当前货品�
   }
 });
 
+test("核价副屏按货品连续展示主图、补充图和多页 PDF，滚回时复用页码", async () => {
+  const paths = [];
+  globalThis.__quotationFixture = {
+    principal: { userId: "U" },
+    request: async (_, path) => {
+      paths.push(path);
+      return { code: 0, data: { pages: [{ number: 1 }, { number: 2 }] } };
+    },
+  };
+  const line = reactive({ id: "L", files: [
+    { kind: "pdf", name: "B.pdf", attachment_id: "b" },
+    { kind: "model", name: "A.stp" },
+    { kind: "pdf", name: "A.pdf", role_key: "drawing", attachment_id: "a" },
+    { kind: "other", name: "C.PNG", attachment_id: "c" },
+  ] });
+  const app = renderer.createApp(DrawingWindow, { line, quoteId: "Q" });
+  const state = app.mount({ children: [] }).$.setupState;
+  let preview;
+  try {
+    assert.deepEqual(state.drawings.map(f => f.name), ["A.pdf", "B.pdf", "C.PNG"]);
+    const component = state.CostDrawingPreview;
+    component.render = () => null;
+    preview = renderer.createApp(component, { file: state.drawings[0], index: 0, lineId: "L", quoteId: "Q" });
+    const view = preview.mount({ children: [] }).$.setupState;
+    assert.equal(paths.length, 0);
+    view.visibility(0, true);
+    await flush();
+    assert.deepEqual(view.pages.map(p => p.number), [1, 2]);
+    view.visibility(0, false);
+    view.visibility(1, true);
+    view.visibility(0, true);
+    assert.deepEqual(paths, ["/api/mes/quotations/Q/lines/L/files/a/preview"]);
+  } finally {
+    preview?.unmount();
+    app.unmount();
+    delete globalThis.__quotationFixture;
+  }
+});
+
 test("核价图纸窗口按需打开、复用，跟随货品并在离开工作台时关闭", async () => {
   const props = reactive({ quoteId: "Q", line: { drawing_no: "A" } });
   const messages = [];
@@ -2480,7 +2576,9 @@ test("自动识别只回填空白货品，已开填的行保留手工值，失�
     assert.equal(desk.rows[1].material,"铜");
     assert.equal(desk.dirty[1], false);
     assert.equal(desk.rows[1].form.surface_area_mm2,9000);
+    assert.equal(desk.canAdoptQuick, true);
     desk.acceptSuggestions(desk.current);
+    assert.equal(desk.canAdoptQuick, false);
     assert.equal(desk.current.material,"手填铝");
     assert.equal(desk.current.line.weight_kg,5);
   } finally { app.unmount(); f.app?.unmount(); }
@@ -2514,7 +2612,16 @@ test("快速识别完成后补齐核价参数，跨数量档按面积计费且�
     assert.equal(row.form.length_mm,45);
     assert.equal(row.line.weight_kg,0.27);
     assert.equal(row.form.surface_area_mm2,144684.734304);
-    assert.match(desk.quickInfo,/喷涂/);
+    const facts = Object.fromEntries(desk.quickInfo.map(({label, value}) => [label, value]));
+    assert.equal(facts["表面处理"], "喷涂");
+    assert.equal(facts["表面积"], "144685 mm²");
+    assert.equal(facts["净尺寸"], "40.0 × 20.0 × 10.0 mm");
+    assert.equal(facts["推荐毛坯"], "45 × 25 × 15 mm");
+    row.form.surface_area_mm2 = undefined;
+    assert.equal(desk.canAdoptQuick, true);
+    desk.acceptSuggestions(row);
+    assert.equal(row.form.surface_area_mm2, 144684.734304);
+    assert.equal(desk.canAdoptQuick, false);
     row.form.surface_rate_per_m2 = 100;
     assert.equal(desk.commonAmount.surface,14.47);
     assert.equal(desk.result.unit_price,"25.38");
@@ -2557,6 +2664,28 @@ test("铸件识别后不自动算毛坯费，补选密度联动净重，手填�
     await flush();
     assert.equal(row.line.weight_kg,1.1);
     assert.equal(desk.result.unit_price,"214.47");
+    row.line.unit_price = 214.47;
+    row.material = "AL6061-T6板";
+    row.form.price_per_kg = 3.94;
+    await flush();
+    assert.equal(row.form.length_mm, undefined);
+    assert.equal(desk.canAdoptQuick, true);
+    desk.acceptSuggestions(row);
+    assert.deepEqual([row.form.length_mm,row.form.width_mm,row.form.height_mm], [150,155,155]);
+    assert.equal(desk.canAdoptQuick, false);
+    row.form.length_mm = 160;
+    row.form.width_mm = undefined;
+    assert.equal(desk.canAdoptQuick, true);
+    desk.acceptSuggestions(row);
+    assert.deepEqual([row.form.length_mm,row.form.width_mm,row.form.height_mm], [160,155,155]);
+    assert.equal(row.line.weight_kg, 1.1);
+    assert.equal(row.breakdown[0].costs.casting, 200);
+    assert.equal(row.material, "AL6061-T6板");
+    assert.equal(row.line.unit_price, 214.47);
+    assert.equal(lines[0].unit_price, null);
+    row.form.shape = "round";
+    row.form.length_mm = undefined;
+    assert.equal(desk.canAdoptQuick, false);
   } finally { app.unmount(); f.cleanup(); }
 });
 

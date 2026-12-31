@@ -3,7 +3,7 @@ import { computed, nextTick } from "vue";
 import { displayValue, editNumber, vSheetValue } from "./sheetValue";
 import { displayedMaterial, tierAmount, commonCosts, storedUnitPrice, unitCost } from "./manualCost";
 import {
-  cellKey, savedLabor, keepOriginal, operationCost, pricingError,
+  cellKey, hasDirectPrice, savedLabor, keepOriginal, operationCost, pricingError,
   readCell, toolingAmount, writeCell, type CostDraft, type Header, type SheetLine
 } from "./costSheet";
 
@@ -27,9 +27,7 @@ const lines = computed(() => props.draft.breakdown.map((row, tier) => {
     return { key, label, edit: spec && { line, spec } };
   }) };
 }));
-const directPrice = computed(() => !props.draft.line.manual_cost && props.draft.line.unit_price != null &&
-  props.draft.breakdown.every(row => Object.values(row.costs).every(n => n == null)) &&
-  !props.draft.components?.length && !props.draft.materials?.length && common.value.material == null);
+const directPrice = computed(() => hasDirectPrice(props.draft, common.value.material));
 function total(tier: number, extended = false) {
   if (issue.value) return "待核对";
   const amount = props.readonly || original.value || directPrice.value ? storedUnitPrice(props.draft.line, tier)
@@ -47,7 +45,7 @@ function display(edit: Edit) {
 function displayKind(edit: Edit) {
   if (edit.spec.field === "density" || edit.spec.field === "price_per_kg") return edit.spec.field;
   if (edit.spec.field === "net") return "weight";
-  return edit.spec.digits === 2 ? "fee" : "parameter";
+  return edit.spec.digits === 2 ? "fee" : edit.spec.field;
 }
 function change(event: Event, edit: Edit) {
   editNumber(event, edit.spec, value => writeCell(edit.line, edit.spec.field, value));
@@ -65,9 +63,10 @@ async function editMaterial(event: Event) {
 
 <template>
   <tbody :class="{ active }" :data-id="draft.line.id" @focusin="activateCell" @click="emit('activate')">
-    <tr v-for="{ row, tier, cells } in lines" :key="row.quantity" :class="{ secondary: tier }">
+    <tr v-for="{ row, tier, cells } in lines" :key="row.quantity" :data-tier="tier" :class="{ secondary: tier }">
       <td v-for="{ key, label, edit } in cells" :key="key" :data-key="key"
-        :class="[key + '-col', { total: key === 'price', quantity: key === 'quantity' }]">
+        :class="[key + '-col', { total: key === 'price', quantity: key === 'quantity',
+          'auto-surface': key === 'surface' && row.costs.surface == null && common.surface != null }]">
         <button v-if="key === 'drawing'" type="button" class="drawing-link"
           :title="draft.line.drawing_no + ' · ' + draft.line.drawing_revision + ' · ' + status + ' · 查看图纸'"
           :disabled="disabled" @click.stop="emit('preview')">
@@ -85,22 +84,22 @@ async function editMaterial(event: Event) {
         <template v-else-if="key === 'weight'">{{ tier ? "" : (common.weight?.toFixed(3) ?? "—") }}</template>
         <template v-else-if="key === 'material'">{{ displayedMaterial(draft.line, row.quantity, common, readonly || original) }}</template>
         <template v-else-if="key === 'processing'">{{ readonly && draft.line.manual_cost && !("mode" in draft.line.manual_cost)
-          ? savedLabor(draft, tier)?.toFixed(0) ?? "—" : displayValue(operationCost(row, draft.fields, common.surface), "fee") }}</template>
+          ? displayValue(savedLabor(draft, tier), "fee") || "—" : displayValue(operationCost(row, draft.fields, common.surface), "fee") }}</template>
         <template v-else-if="key === 'amount'">{{ total(tier, true) }}</template>
         <button type="button" class="price-link" v-else-if="key === 'price'" :data-stored="original || directPrice" :title="readonly ? '查看单件价格明细' : issue || (original ? '保留历史单价' : directPrice ? '已存工程价，填写费用后重新计算' : '')">{{ total(tier) }}</button>
         <template v-else-if="key === 'engineering_note' && !tier">
           <span v-if="readonly" class="saved-material">{{ draft.line.engineering_note }}</span>
           <input v-else v-model="draft.line.engineering_note" class="sheet-note" aria-label="工程内部备注" maxlength="1000" :disabled="disabled" :title="draft.line.engineering_note" />
         </template>
-        <span v-else-if="readonly && edit">{{ displayValue(display(edit), displayKind(edit)) || (key === "surface" ? common.surface?.toFixed(0) : "") || "—" }}</span>
+        <span v-else-if="readonly && edit">{{ displayValue(display(edit), displayKind(edit)) || (key === "surface" ? displayValue(common.surface, "fee") : "") || "—" }}</span>
         <input v-else-if="edit" v-sheet-value:[displayKind(edit)]="display(edit)" class="cell" type="text" inputmode="decimal"
           autocomplete="off" :disabled="disabled"
           :aria-label="[draft.line.drawing_no, row.quantity + draft.line.unit_name, edit.spec.field === 'diameter_mm' ? '直径' : label].join(' ')"
           :placeholder="key === 'net' ? '可留空' :
-            key === 'surface' ? common.surface?.toFixed(0) :
-            key === 'tooling' ? (tier ? tooling?.toFixed(0) ?? '同主档' : '') :
+            key === 'surface' ? displayValue(common.surface, 'fee') :
+            key === 'tooling' ? (tier ? displayValue(tooling, 'fee') || '同主档' : '') :
             edit.spec.field === 'diameter_mm' ? '直径' : ''"
-          :title="display(edit)"
+          :title="display(edit) || (key === 'surface' ? displayValue(common.surface, 'fee') : '')"
           @input="change($event, edit)" />
       </td>
     </tr>

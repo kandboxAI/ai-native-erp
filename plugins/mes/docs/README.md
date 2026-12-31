@@ -52,7 +52,7 @@
 
 - 默认 `MES_CNC_QUICK_PROVIDER=qwen`，将二维主图的整页、局部高清图及文字层直接发送至百炼。填写 `MES_CNC_QWEN_API_KEY` 和配套的 `MES_CNC_QWEN_BASE_URL`（OpenAI 兼容地址，截止到 /compatible-mode/v1）。`MES_CNC_QWEN_MODEL` 默认 `qwen4-max`，可改用同接口且支持图像和 JSON 的模型。
 - `MES_CNC_QUICK_PADDLE_FALLBACK=true` 时，千问接口错误、超时或响应格式错误且批次重试后仍未恢复，才自动切换到已配置的 PaddleOCR 和配套 AI 服务，可能额外计费。正常返回空数组、字段被过滤、证据不足、缺少千问配置和本地文件错误均不触发。设为 `false` 可禁用自动回退。将 `MES_CNC_QUICK_PROVIDER` 改为 `paddle` 可直接使用原流程。
-- 询价草稿的 AI 图纸审核列、工程报价的图号列及人工核价工作台可对单项已结束的任务点「PaddleOCR 补识别」。确认后仅发送该货品的二维主图，可能计费。草稿须开启 cloud，工程端须具备云识别权限。按字段补空，冲突保留原值并提示复核，尺寸组整组处理。仅保存核价建议，不修改人工报价。
+- 询价草稿、工程报价和人工核价工作台均不提供手动指定 PaddleOCR 补识别的入口。失败重试沿用系统配置，原有任务保留历史结果。
 - 任务日志按 job_id 查询。quick.finished 记录有效字段名、过滤原因、警告数和是否切换。quick.fallback 和 drawing.fallback 记录触发原因及失败页，quick.supplement 标记手动请求。诊断摘要不输出字段值或图纸正文。
 - 可按任务编号在 `storage/mes-cnc/logs` 查看 `quick.started` 与 `quick.finished` 的服务、状态和耗时。图纸不清或多种标注冲突时请人工核对，识别失败仍可手动报价。
 

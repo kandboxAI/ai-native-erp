@@ -104,7 +104,7 @@ export function reviewStatus(line: QuoteLine, saved?: QuoteLine) {
     !comparisons.some(row => row.value);
   const label = stale ? "需重新识别" : !task ? (line.files.some(f => f.role_key !== "extra") ? "未识别" : "无主文件") :
     task.status_code === "queued" ? "待识别" : task.status_code === "running" ? "识别中" :
-    !data ? "识别未完成" : task.has_retained_data ? "补识别失败，查看原值" :
+    !data ? "识别未完成" : task.has_retained_data ? "识别未完成，查看原值" :
     !Object.keys(data).length ? "无可用参数" : confirmed ? "已确认" : mismatches.length ? mismatches.length + " 项差异" :
     check ? "待核对" : "未发现差异";
   const interrupted = task && ["failed", "cancelled"].includes(task.status_code);

@@ -439,34 +439,20 @@ def test_drawing_review_disabled_or_failed_does_not_block_business_save(store, m
     assert "已保存" in result["review_message"] and run(service.detail(result["id"], store.user))["status_code"] == "draft"
 
 
-def test_paddle_supplement_is_explicit_and_retains_previous(store, monkeypatch):
+def test_manual_paddle_options_are_rejected():
+    from app.modules.mes.quotation_schemas import DrawingReviewRetry
+    identifier = UUID(int=1)
+    with pytest.raises(ValidationError, match="supplement_paddle"):
+        DrawingReviewRetry(version_no=1, line_id=identifier, recognition_id=identifier, supplement_paddle=True)
+    with pytest.raises(ValidationError, match="paddle_recognition_id"):
+        QuotationRecognitionBody(version_no=1, line_ids=[identifier], cloud_allowed=True,
+                                 paddle_recognition_id=identifier)
+
+
+def test_legacy_supplement_preserves_previous_values():
     from app.modules.mes.quotation_recognition import supplement_result
-    from pydantic import SecretStr
-    quote = submit(store)
-    user = cnc_reader(store)
-    for key in (module.MANAGE, module.ANALYZE):
-        user.permissions.append(key)
-        user.permission_scopes[key] = "organization"
-    with Session(store.engine) as session:
-        task = session.execute(select(MesQuotationRecognition)).scalar_one()
-        task.status_code, task.quick_data = "completed", {"material":"AL6061"}
-        task_id = task.id
-        session.commit()
-    body = QuotationRecognitionBody(version_no=quote["version_no"], line_ids=[quote["lines"][0]["id"]],
-                                    paddle_recognition_id=task_id)
-    call = lambda: run(service.recognition_progress(quote["id"], user, body))
-    with pytest.raises(AppException, match="云端"):
-        call()
-    monkeypatch.setattr(module, "cnc_settings", lambda: NS(paddleocr_access_token=SecretStr("mock"), ai_api_key=SecretStr("mock")))
-    body = body.model_copy(update={"cloud_allowed":True})
-    new = call()["lines"][0]["recognition"]
-    assert new["status_code"] == "queued" and not new["quick_data"]
-    with pytest.raises(AppException, match="任务"):
-        call()
-    with Session(store.engine) as session:
-        base = session.get(MesQuotationRecognition, UUID(new["id"])).quick_data["_paddle_base"]
-        data, stage = supplement_result(base, {"material":"AL5083", "weight_kg":2})
-        assert data["material"] == "AL6061" and data["weight_kg"] == 2 and data["warnings"]
+    data, _ = supplement_result({"material": "AL6061"}, {"material": "AL5083", "weight_kg": 2})
+    assert data["material"] == "AL6061" and data["weight_kg"] == 2 and data["warnings"]
 
 
 def test_recognition_submit_retry_and_manual_independence(store, monkeypatch):
@@ -1345,15 +1331,14 @@ def test_recognition_worker_isolated(store, monkeypatch, tmp_path, scenario):
         config.qwen_api_key = SecretStr("offline")
         with Session(store.engine) as session:
             original = session.get(MesQuotationRecognition, job_id)
-            original.status_code, original.quick_data = "completed", {"material":"AL6061"}
+            # 模拟升级前已排队的补识别任务，旧任务仍可正常完成。
+            original.is_automatic = False
+            original.quick_data = {"_paddle_base": {"material": "AL6061"}}
             session.commit()
         actor = cnc_reader(store)
         for key in (module.MANAGE, module.ANALYZE):
             actor.permissions.append(key)
             actor.permission_scopes[key] = "organization"
-        request = QuotationRecognitionBody(version_no=quote["version_no"], line_ids=[quote["lines"][0]["id"]],
-                                           cloud_allowed=True, paddle_recognition_id=job_id)
-        job_id = UUID(run(service.recognition_progress(quote["id"], actor, request))["lines"][0]["recognition"]["id"])
     async def claim(session):
         job = await session.get(MesQuotationRecognition, job_id)
         return job if job.status_code == "queued" else None

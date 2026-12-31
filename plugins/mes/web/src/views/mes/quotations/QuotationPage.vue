@@ -3,7 +3,6 @@ import RecordTimeColumns from "../components/RecordTimeColumns.vue";
 import { actionMessage } from "@/utils/message";
 import QuotationImports from "./QuotationImports.vue";
 import DrawingReview from "./DrawingReview.vue";
-import { canSupplement } from "./api";
 import { reviewStatus, sourceOf, submissionReminder, type ReviewKey, type ReviewValues } from "./drawingReview";
 import CncAdoptionPanel from "./CncAdoptionPanel.vue";
 import QuantityTiers from "./QuantityTiers.vue";
@@ -833,14 +832,11 @@ function canRetryDrawing(line: QuoteLine) {
   return business.value && !!line.id && !!line.recognition &&
     ["failed", "cancelled"].includes(line.recognition.status_code) && !drawingStatus(line).stale;
 }
-async function retryDrawing(line: QuoteLine, supplement = false) {
+async function retryDrawing(line: QuoteLine) {
   const quote = draft.value;
   if (!quote?.id || !line.recognition || !quote.lines.includes(line) || !business.value) return;
-  if (supplement ? !canSupplement(line) || drawingStatus(line).stale : !canRetryDrawing(line)) return;
-  if (supplement) await confirmPaddle();
-  if (draft.value !== quote) return;
+  if (!canRetryDrawing(line)) return;
   const result = await request<CncProgress>(`/${quote.id}/drawing-review/retry`, "post", {
-    ...(supplement ? { supplement_paddle: true } : {}),
     version_no: quote.version_no, line_id: line.id, recognition_id: line.recognition.id,
   });
   if (draft.value !== quote) return;
@@ -1019,20 +1015,13 @@ async function revise() {
   await show(result, "sales");
 }
 const recognizing = ref(false);
-function confirmPaddle() {
-  return ElMessageBox.confirm("仅将该货品的二维主图发送至 PaddleOCR 和配套 AI 服务，可能产生费用。只补充缺失的建议，保留已有值。确认有权发送并继续吗？",
-    "PaddleOCR 补充识别", { type: "warning", confirmButtonText: "补充识别", cancelButtonText: "取消" });
-}
-async function analyze(lines = manualLines.value, supplement = false) {
+async function analyze(lines = manualLines.value) {
   const quote = draft.value;
   if (!quote?.id || !canCnc.value || recognizing.value || !lines.length) return;
   const token = generation;
   recognizing.value = true;
   try {
-    if (supplement) {
-      if (lines.length !== 1 || !canSupplement(lines[0])) return;
-      await confirmPaddle();
-    } else await ElMessageBox.confirm(
+    await ElMessageBox.confirm(
       `对选中的 ${lines.length} 项进行快速识别。二维主图将发送至配置的云识别服务，启用备用方案时也可能发送至 PaddleOCR 和备用 AI 服务。三维模型在本地解析，已填写的报价不会被覆盖。继续吗？`,
       "AI 快速识别", { type: "warning" },
     );
@@ -1040,7 +1029,6 @@ async function analyze(lines = manualLines.value, supplement = false) {
     const result = await request<CncProgress>(`/${quote.id}/recognition`, "post", {
       version_no: quote.version_no,
       cloud_allowed: true,
-      ...(supplement ? { paddle_recognition_id: lines[0].recognition?.id } : {}),
       line_ids: lines.map(line => line.id),
     });
     if (!active || token !== generation || draft.value?.id !== quote.id) return;
@@ -1444,8 +1432,7 @@ async function exportQuote() {
               :org-id="draft.org_id" :version-no="draft.version_no"
               :lines="workstationLines" :source-lines="draft.lines" :disabled="busy" :persist="saveWorkstation"
               :saved-rate="draft.manual_exchange_rate" :recognizing="recognizing"
-              :can-retry="canCnc" :recognition-message="progressMessage" @retry="analyze"
-              @supplement="line => analyze([line], true)" />
+              :can-retry="canCnc" :recognition-message="progressMessage" @retry="analyze" />
             <el-button
               v-if="canCnc"
               type="primary"
@@ -1609,8 +1596,7 @@ async function exportQuote() {
                 type="primary"
                 @click="history?.open(row as QuoteLine)"
                 >历史报价</el-button
-              ><el-button v-if="canCnc && canPriceLine(row as QuoteLine) && canSupplement(row as QuoteLine)" link type="primary"
-                :disabled="recognizing || busy" @click="analyze([row as QuoteLine], true)">PaddleOCR 补识别</el-button></template
+              ></template
             ></el-table-column
           >
           <el-table-column v-if="showDrawingReview" label="AI 图纸审核" width="156">
@@ -1626,10 +1612,6 @@ async function exportQuote() {
                   @click="run(() => retryDrawing(row as QuoteLine))">重新识别</el-button>
               </template>
               <span v-else :title="row.recognition?.stage">{{ drawingStatus(row as QuoteLine).label }}</span>
-              <div v-if="business && canSupplement(row as QuoteLine) && !drawingStatus(row as QuoteLine).stale">
-                <el-button link type="primary" :disabled="busy || importBusy || savingReview"
-                  @click="run(() => retryDrawing(row as QuoteLine, true))">PaddleOCR 补识别</el-button>
-              </div>
             </template>
           </el-table-column>
           <el-table-column :label="'附加项目（' + draft.currency + '，每项一次）'" min-width="260">

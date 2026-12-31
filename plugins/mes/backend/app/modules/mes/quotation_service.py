@@ -33,7 +33,7 @@ from .sales_order_repository import repository as orders
 from .cnc.repository import repository as cnc_repo, LIST, MANAGE, ANALYZE
 from .cnc.models import CncPart, CncDrawingFile, CncAnalysisJob
 from .cnc.service import SCENE as CNC_SCENE
-from .cnc.config import paddle_available, settings as cnc_settings
+from .cnc.config import settings as cnc_settings
 from .cnc.drafts import analysis_plan
 from .cnc.native_cad import input_kind
 from .cnc.schemas import AnalysisRequest
@@ -533,7 +533,7 @@ class QuotationService:
         return await exchange_rates.get(base, quote_currency)
 
     async def recognition_rows(self, session, quote, lines, user, *, mode=None, automatic=False,
-                               drawing_review=False, sales_only=False, retry_id=None, supplement=False):
+                               drawing_review=False, sales_only=False, retry_id=None):
         bindings, latest = await repo.recognition_sources(session, quote, lines)
         result = []
         for line in lines:
@@ -541,25 +541,18 @@ class QuotationService:
             task = latest.get(line.id)
             digest = drawing_hash(line, sources) if task and task.is_drawing_review else recognition_hash(line, sources)
             same = task and task.source_hash == digest
-            allowed = {"failed", "cancelled", "completed"} if supplement else {"failed", "cancelled"}
+            allowed = {"failed", "cancelled"}
             if retry_id is not None and (not sources or not same or task.id != retry_id or task.status_code not in allowed):
                 raise AppException("图纸或识别任务已变化，请刷新后重试", 409)
-            if supplement:
-                if mode != "cloud" or not paddle_available(cnc_settings()):
-                    raise AppException("请先启用云识别并配置 PaddleOCR 和配套 AI 服务", 409)
-                if not any(f.role_key == "drawing" or (not f.role_key and f.kind == "pdf") for f in sources):
-                    raise AppException("补充识别需要二维主图", 422)
             # 匹配其他图纸时不重发已失败的原件。提交后工程识别仍可独立排队。
             reuse = same and (task.status_code in {"queued", "running"} or
                               (drawing_review and retry_id is None and task.status_code in {"failed", "cancelled"}) or
                               (drawing_review and task.status_code == "completed" and task.is_drawing_review) or
                               (automatic and (not task.is_drawing_review or task.status_code == "completed")))
-            if mode and sources and (supplement or not reuse):
+            if mode and sources and not reuse:
                 digest = drawing_hash(line, sources) if drawing_review else recognition_hash(line, sources)
-                # 仅保留已校验的同源建议。后台任务可跨重启，补识别不覆盖原值。
-                initial = {"_paddle_base": task.quick_data.get("_paddle_base", task.quick_data)} if supplement else {}
                 task = MesQuotationRecognition(org_id=quote.org_id, line_id=line.id, source_hash=digest,
-                    quick_data=initial, stage="等待 PaddleOCR 补充识别" if supplement else "等待识别",
+                    quick_data={}, stage="等待识别",
                     auth_user_id=user.auth_user_id, created_by=user.user_id, updated_by=user.user_id,
                     is_automatic=automatic, is_drawing_review=drawing_review, is_cloud_allowed=mode == "cloud")
                 repo.add(session, task)
@@ -584,7 +577,7 @@ class QuotationService:
                 if mode == "off":
                     raise AppException("图纸识别已关闭，可直接提交工程报价", 409)
                 rows = await self.recognition_rows(session, quote, lines, user, mode=mode,
-                    drawing_review=True, sales_only=True, retry_id=retry.recognition_id, supplement=retry.supplement_paddle)
+                    drawing_review=True, sales_only=True, retry_id=retry.recognition_id)
                 await session.commit()
             else:
                 rows = await self.recognition_rows(session, quote, lines, user, sales_only=True)
@@ -656,11 +649,7 @@ class QuotationService:
                 if len(lines) != len(ids):
                     raise AppException("请只选择本询价中仍可报价的货品", 409)
                 mode = "cloud" if body.cloud_allowed else "local"
-            supplement_id = body.paddle_recognition_id if body else None
-            if supplement_id and (len(lines) != 1 or mode != "cloud"):
-                raise AppException("每次请选择一项货品并确认云端补充识别", 422)
-            rows = await self.recognition_rows(session, quote, lines, user, mode=mode,
-                                               retry_id=supplement_id, supplement=bool(supplement_id))
+            rows = await self.recognition_rows(session, quote, lines, user, mode=mode)
             if body:
                 await session.commit()
             return dict(lines=rows)
