@@ -119,6 +119,8 @@ icon = "desktop/icon.png"
 
 助手名由 ERP 品牌合并器提供，标题 `DSH_CLIENT_TITLE` 使用 `product_name`。
 
+打包时可通过 `ERP_BRANDING_PROFILE` 选择客户。在 `branding/profiles/<名称>.json` 的顶层、与 `branding` 同级添加可选的 `"desktop": {"product_name": "客户智能助手", "icon": "desktop.png"}`。图标放在 `branding/profiles/<名称>/desktop.png`，使用至少 256×256 的正方形 PNG。仅当配置的 `plugin_key` 与当前套件相同时使用覆盖值，未指定的字段沿用套件默认配置。应用 ID 和产物前缀保持不变。客户配置和资源由打包机本地维护，切换客户时请完整构建网页，避免复用其他客户的 dist。
+
 套件名称和图标同时用于原生主窗口、聊天侧栏及安装器；本地未签名构建的侧栏默认分支也必须读取这些配置。发布前核对 Harness 构建记录中的 `DSH_CLIENT_TITLE`、`DSH_CLIENT_ERP_BRAND` 和图标摘要 `DSH_CLIENT_BRAND_ICON`，避免仅修改安装器品牌而让页面仍显示旧名称。更新 Harness 源码后重新打包并安装，旧安装包不会自动变化。
 
 平台工具要求见第 1 节。在 **Harness 根目录**检查工具可用：

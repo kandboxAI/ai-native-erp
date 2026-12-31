@@ -11,10 +11,19 @@ function mergeBranding(...layers) {
 
 function validateProfile(profile, name, frontends) {
   if (!profile || typeof profile !== "object" || Array.isArray(profile) ||
-    Object.keys(profile).sort().join(",") !== "branding,plugin_key" ||
+    !["branding,plugin_key", "branding,desktop,plugin_key"].includes(Object.keys(profile).sort().join(",")) ||
     typeof profile.plugin_key !== "string" || !Object.hasOwn(frontends, profile.plugin_key))
     throw new Error(`客户展示方案无效：${name}`);
   validateBranding(profile.branding, name);
+  if (Object.hasOwn(profile, "desktop")) {
+    const desktop = profile.desktop;
+    if (!desktop || typeof desktop !== "object" || Array.isArray(desktop) ||
+      Object.keys(desktop).some(key => !["product_name", "icon"].includes(key)) ||
+      Object.values(desktop).some(value => typeof value !== "string" || !value || value !== value.trim()) ||
+      (desktop.product_name && (desktop.product_name.length > 80 || /[<>:"/\\|?*\x00-\x1f]/u.test(desktop.product_name))) ||
+      (desktop.icon && !/^[\w-][\w.-]*\.png$/i.test(desktop.icon)))
+      throw new Error(`客户桌面名称或图标配置无效：${name}`);
+  }
 }
 
 function isOutside(root, file) {
@@ -83,7 +92,14 @@ function resolveBranding(plugins, root, selectedProfile) {
     help_lines: ["账号由管理员统一分配。", "忘记密码请联系管理员。"], steps: [],
     ...branding.login,
   };
-  return { branding: Object.freeze(branding), profile: applicable ? selected : undefined };
+  return { branding: Object.freeze(branding), profile: applicable ? selected : undefined, applicable };
+}
+
+/** 桌面覆盖仅用于当前套件，不向网页发布桌面资源。 */
+export function getDesktopBranding(plugins, suite, root = repositoryRoot, selected = process.env.ERP_BRANDING_PROFILE) {
+  const { branding, profile, applicable } = resolveBranding(plugins, root, selected);
+  const desktop = applicable?.plugin_key === suite ? applicable.desktop : undefined;
+  return { assistant_name: branding.assistant_name, ...(desktop ? { profile, desktop } : {}) };
 }
 
 /** 公共默认值与客户差异按字段合并；客户方案只对其绑定的部署插件生效。 */

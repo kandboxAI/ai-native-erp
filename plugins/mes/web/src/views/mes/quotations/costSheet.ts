@@ -1,5 +1,5 @@
 import type { CostComponent, AdditionalMaterial, ManualField, ProcessCostKey, ProcessCostRow, QuoteLine } from "./api";
-import { componentLines, componentPrice, processRows, storedUnitPrice, materialLines, purchaseCents, purchasePrice, chargeCents, commonCosts, costForm, costIssue, stockForm, toolingShare, unitCost, type CostRow } from "./manualCost";
+import { editStock, componentLines, componentPrice, processRows, storedUnitPrice, materialLines, purchaseCents, purchasePrice, chargeCents, commonCosts, costForm, costIssue, stockForm, toolingShare, unitCost, type CostRow } from "./manualCost";
 
 export type CostDraft = CostRow & {
   line: QuoteLine;
@@ -184,7 +184,7 @@ export function readCell({ draft, tier }: SheetLine, field: Field) {
 }
 export function writeCell({ draft, tier }: SheetLine, field: Field, value?: number) {
   if (field === "net") draft.line.weight_kg = value ?? null;
-  else if (isStock(field)) draft.form[field] = value;
+  else if (isStock(field)) editStock(draft.form, field, value);
   else if (field !== "tooling") draft.breakdown[tier].costs[field] = value;
   else if (tier) draft.breakdown[tier].tooling_amount = value;
   else setTooling(draft, value);

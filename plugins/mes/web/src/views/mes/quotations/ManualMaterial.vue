@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { selectedStock } from "./stockPrice";
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
 import { request, type ManualCost } from "./api";
@@ -30,6 +31,7 @@ function search(query: string, done: (items: MaterialOption[]) => void) {
   );
 }
 function select(option: MaterialOption) {
+  option = selectedStock(option, props.form, props.library);
   material.value = option.name;
   const defaults = materialDefaults(option, props.currency, props.exchangeRate);
   Object.assign(props.form, defaults);

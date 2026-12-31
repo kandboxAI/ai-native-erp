@@ -470,7 +470,8 @@ class QuotationService:
             def option(item):
                 return dict(name=item.name, aliases=item.aliases, density=item.density,
                             price_per_kg=item.material_price if item.price_unit_code == "kg" else None,
-                            price_unit=item.price_unit_code, condition=item.condition)
+                            price_unit=item.price_unit_code, condition=item.condition,
+                            stock_form_code=item.stock_form_code, size_min=item.size_min, size_max=item.size_max)
             if body is None:
                 frozen, fields = False, None
                 if include_fields:

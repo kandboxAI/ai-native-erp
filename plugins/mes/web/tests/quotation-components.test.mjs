@@ -18,7 +18,7 @@ const directory = fileURLToPath(
 );
 const output = await build({
   stdin: {
-    contents: `export {default as Viewer} from "./ManualCostDialog.vue";export {tierAmount, commonCosts, unitCost} from "./manualCost";export {displayValue} from "./sheetValue";export * as costSheet from "./costSheet";export {default as PartRows} from ${JSON.stringify(path.join(directory, "MaterialRows.vue"))};export {default as CostGrid} from ${JSON.stringify(path.join(directory, "ProcessCostGrid.vue"))};export {default as DrawingWindow} from ${JSON.stringify(path.join(directory, "CostDrawingWindow.vue"))};export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
+    contents: `export {default as Viewer} from "./ManualCostDialog.vue";export {tierAmount, commonCosts, unitCost} from "./manualCost";export {displayValue} from "./sheetValue";export * as costSheet from "./costSheet";export * as stock from "./stockPrice";export {default as PartRows} from ${JSON.stringify(path.join(directory, "MaterialRows.vue"))};export {default as CostGrid} from ${JSON.stringify(path.join(directory, "ProcessCostGrid.vue"))};export {default as DrawingWindow} from ${JSON.stringify(path.join(directory, "CostDrawingWindow.vue"))};export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
     resolveDir: directory,
   },
   bundle: true,
@@ -2582,6 +2582,116 @@ test("自动识别只回填空白货品，已开填的行保留手工值，失�
     assert.equal(desk.current.material,"手填铝");
     assert.equal(desk.current.line.weight_kg,5);
   } finally { app.unmount(); f.app?.unmount(); }
+});
+
+const plate = (size_min, size_max, price_per_kg, stock_form_code = "plate") => ({
+  name: "AL6061", aliases: ["6061"], density: 2.7, price_unit: "kg", condition: "",
+  size_min, size_max, price_per_kg, stock_form_code
+});
+test("板厚、棒径、开区间、通用回退和冲突均按结构化规则计算", () => {
+  const { matchStock, stockPricing } = module.exports.stock;
+  const library = [plate(3,6.35,31.5), plate(8,145,27.3), plate("9.53","9.53",34.4),
+    plate(25,null,29,"round"),plate(null,null,50,"any"),plate(3,3,99,"profile")];
+  const row = { material:" 6061 ", form:{shape:"block",height_mm:3} };
+  const price = () => matchStock(row, library).item?.price_per_kg;
+  assert.equal(price(),31.5);
+  row.form.height_mm = 6.35;
+  assert.equal(price(),31.5);
+  row.form.height_mm = 7;
+  assert.equal(price(),50);
+  row.form.height_mm = 9.53;
+  assert.equal(price(),34.4);
+  const {selectedStock} = module.exports.stock;
+  assert.equal(selectedStock(library[0],row.form,library).price_per_kg,34.4);
+  const thin = {...library[0],name:"AL6061薄板"};
+  assert.equal(matchStock({material:thin.name,form:row.form},[...library,thin]).item.price_per_kg,34.4);
+  row.form.shape = "round";
+  row.form.diameter_mm = 25;
+  assert.equal(price(),29);
+  const tracker = stockPricing();
+  tracker.update(row,library,"USD",8);
+  assert.equal(row.form.price_per_kg,3.63);
+  library.push(plate(20,30,30,"round"));
+  assert.equal(matchStock(row,library).conflict,true);
+  assert.equal(selectedStock(library[3],row.form,library).price_per_kg,29);
+  assert.equal(selectedStock(library[0],row.form,library).price_per_kg,null);
+  tracker.update(row,library,"USD",8);
+  assert.equal(row.form.price_per_kg,undefined);
+  assert.equal(row.form.cny_price_per_kg,undefined);
+  assert.equal(matchStock(row,[{...plate(null,null,25,"round"),condition:"整条"}]).item,undefined);
+  assert.equal(matchStock(row,[{...plate(25,25,25,"round"),price_unit:"mm"}]).item,undefined);
+});
+
+test("人工核价随规格换价，保留人工及历史价格，清除失配旧价", async () => {
+  const f = await fixture();
+  const lines = reactive([{...f.page.draft.lines[0], id:"size", customer_material:"6061",
+    quoted_material:"6061", manual_cost:null, unit_price:null, cnc_records:[], recognition:null}]);
+  globalThis.__quotationFixture.manualSettings = {fields_snapshot:null,materials:[
+    plate(3,6.35,31.5),plate(8,145,27.3),plate(9.53,9.53,34.4),plate(25,200,29,"round")]
+    .map((rule,i)=>({...rule,name:["6061薄板","6061厚板","6061特殊板","6061圆棒"][i]}))};
+  const app=renderer.createApp(Desk,{lines,quoteId:"quote",currency:"CNY",disabled:false,persist:async()=>[]});
+  const desk=app.mount({children:[]}).$.setupState;
+  try {
+    desk.open(lines,"size");
+    await flush();
+    const row=desk.current;
+    const change=async (field,n) => {
+      module.exports.costSheet.writeCell({draft:row,tier:0},field,n);
+      await flush();
+    };
+    await change("height_mm",5);
+    assert.equal(row.form.price_per_kg,31.5);
+    assert.equal(row.material,"6061薄板");
+    assert.equal(row.form.density,2.7);
+    await change("height_mm",25);
+    assert.equal(row.form.price_per_kg,27.3);
+    assert.equal(row.material,"6061厚板");
+    await change("height_mm",9.53);
+    assert.equal(row.material,"6061特殊板");
+    assert.equal(row.form.price_per_kg,34.4);
+    assert.match(desk.priceHints.get(row.form),/自动/);
+    await change("height_mm",7);
+    assert.equal(row.form.price_per_kg,undefined);
+    row.form.shape="round";
+    await change("diameter_mm",30);
+    assert.equal(row.material,"6061圆棒");
+    assert.equal(row.form.price_per_kg,29);
+    await change("price_per_kg",88);
+    await change("diameter_mm",60);
+    assert.equal(row.form.price_per_kg,88);
+    assert.equal(row.form.cny_price_per_kg,undefined);
+    desk.matchPrice(row,true);
+    await flush();
+    assert.equal(row.form.price_per_kg,29);
+    row.form={shape:"block",height_mm:5,price_per_kg:11,cny_price_per_kg:11};
+    await flush();
+    await change("height_mm",20);
+    assert.equal(row.form.price_per_kg,11);
+    row.components=[{name:"棒",material:"6061",usage:1,parameters:{shape:"round"},
+      rows:[{quantity:row.breakdown[0].quantity,costs:{}}]}];
+    await flush();
+    const part=row.components[0].parameters;
+    part.diameter_mm=25;
+    await flush();
+    assert.equal(part.price_per_kg,29);
+    assert.equal(row.components[0].material,"6061圆棒");
+    part.diameter_mm=201;
+    await flush();
+    assert.equal(part.price_per_kg,undefined);
+    assert.match(desk.priceHints.get(part),/无匹配/);
+    desk.common={material:"6061",form:{price_per_kg:31.5,cny_price_per_kg:31.5}};
+    desk.overwrite=true;
+    desk.fill();
+    await flush();
+    assert.equal(row.form.price_per_kg,27.3);
+    assert.equal(row.material,"6061厚板");
+    desk.common={material:"6061",form:{price_per_kg:75}};
+    desk.fill();
+    await flush();
+    await change("height_mm",5);
+    assert.equal(row.form.price_per_kg,75);
+    assert.equal(row.material,"6061");
+  } finally {app.unmount();f.app?.unmount();}
 });
 
 test("快速识别完成后补齐核价参数，跨数量档按面积计费且保留手填值", async () => {

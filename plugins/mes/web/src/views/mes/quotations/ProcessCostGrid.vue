@@ -2,7 +2,7 @@
 import { computed, ref, shallowRef } from "vue";
 import type { ManualField, ManualCost, ProcessCostKey, ProcessCostRow, QuoteLine } from "./api";
 import { ElMessage } from "element-plus";
-import { purchaseTotalCents, displayedMaterial, tierAmount, commonCosts, type CommonCosts, pastedCosts, storedUnitPrice, toolingShare, unitCost } from "./manualCost";
+import { editStock, purchaseTotalCents, displayedMaterial, tierAmount, commonCosts, type CommonCosts, pastedCosts, storedUnitPrice, toolingShare, unitCost } from "./manualCost";
 
 import { hasDirectPrice, savedDetails, pricingError, costDetails, keepOriginal, toolingAmount, sheetHeaders, operations, parameters, extra, operationCost, type Column, type CostDraft } from "./costSheet";
 import ComponentRows from "./ComponentRows.vue";
@@ -14,6 +14,7 @@ import { useSheetNavigation } from "./useSheetNavigation";
 
 const props = defineProps<{
   library?: MaterialOption[];
+  priceHints?: WeakMap<Partial<ManualCost>, string>;
   fields?: ManualField[];
   drafts?: CostDraft[];
   currentDraft?: CostDraft;
@@ -345,7 +346,7 @@ function fillEmpty() {
             >
               <template #material><slot name="material" /></template>
             </ContinuousCostRows>
-            <ComponentRows :ref="panel => bindPanel(componentPanels, draft.line.id, panel)" v-if="(!readonly && draft.line.id === line.id) || draft.components?.length"
+            <ComponentRows :price-hints="priceHints" :ref="panel => bindPanel(componentPanels, draft.line.id, panel)" v-if="(!readonly && draft.line.id === line.id) || draft.components?.length"
               :draft="draft" :headers="visibleHeaders" :library="library" :currency="currency"
               :disabled="disabled" :readonly="readonly" @activate="emit('activate', draft)" />
             <MaterialRows :ref="panel => bindPanel(materialPanels, draft.line.id, panel)" v-if="(!readonly && draft.line.id === line.id) || draft.materials?.length"
@@ -372,7 +373,7 @@ function fillEmpty() {
                 <input v-else v-sheet-value:[key]="form[field(key)]" class="cell"
                   inputmode="decimal" :aria-label="field(key) === 'diameter_mm' ? '直径' : label" :disabled="disabled"
                   :placeholder="field(key) === 'diameter_mm' ? '直径' : ''" :title="String(form[field(key)] ?? '')"
-                  @input="editNumber($event, { digits: precision, max }, value => form[field(key)] = value)" />
+                  @input="editNumber($event, { digits: precision, max }, value => editStock(form, field(key), value))" />
               </template>
             </td>
             <td v-if="shown('net')">
@@ -418,7 +419,7 @@ function fillEmpty() {
             </td>
           </tr>
         </tbody>
-        <ComponentRows :ref="panel => bindPanel(componentPanels, line.id, panel)" v-if="!drafts && currentDraft && (!readonly || currentDraft.components?.length)"
+        <ComponentRows :price-hints="priceHints" :ref="panel => bindPanel(componentPanels, line.id, panel)" v-if="!drafts && currentDraft && (!readonly || currentDraft.components?.length)"
           :draft="currentDraft" :headers="visibleHeaders" :library="library" :currency="currency"
           :disabled="disabled" :readonly="readonly" />
         <MaterialRows :ref="panel => bindPanel(materialPanels, line.id, panel)" v-if="!drafts && (currentDraft || common?.materials?.length)"

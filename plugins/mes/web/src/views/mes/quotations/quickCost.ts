@@ -1,3 +1,4 @@
+import { matchStock } from "./stockPrice";
 import type { QuickData, QuoteLine } from "./api";
 import type { CostDraft } from "./costSheet";
 import { materialDefaults, type MaterialOption } from "./manualCost";
@@ -34,18 +35,19 @@ export function suggestCost(row: CostDraft, data: QuickData, library: MaterialOp
   if (mode === "auto" && (line.manual_cost || line.unit_price != null || line.adopted_cnc_quote_id || line.historical_route_line_id)) return;
   const candidate = data.material || line.customer_material || "";
   if (!row.material.trim() && candidate.length <= 128) row.material = candidate;
-  const key = row.material.trim().toLowerCase();
-  const matches = key ? library.filter(item =>
-    [item.name, ...item.aliases].some(alias => alias.trim().toLowerCase() === key)) : [];
-  if (matches.length === 1) {
-    const defaults = materialDefaults(matches[0], currency, rate);
+  const stock = form.shape === "round" || form.height_mm || !data.stock_mm?.[2]
+    ? form : { ...form, height_mm: data.stock_mm[2] };
+  const { item } = matchStock({ material: row.material, form: stock }, library);
+  if (item) {
+    const defaults = materialDefaults(item, currency, rate);
     if (defaults.density && defaults.density <= 100) form.density ??= defaults.density;
     if (form.price_per_kg == null && defaults.price_per_kg) {
+      if (item.size_min != null || item.size_max != null) row.material = item.name;
       form.price_per_kg = Number(defaults.price_per_kg.toFixed(2));
       form.cny_price_per_kg = defaults.cny_price_per_kg;
     }
   }
-  if (data.density && (!data.material || data.material.toLowerCase() === key)) form.density ??= data.density;
+  if (data.density && (!data.material || data.material.trim().toLowerCase() === row.material.trim().toLowerCase())) form.density ??= data.density;
   const weight = inferredWeight(data, form.density);
   if (weight && line.weight_kg == null) line.weight_kg = weight;
   if (data.area_mm2 && canPriceSurface(row)) form.surface_area_mm2 ??= data.area_mm2;

@@ -1114,6 +1114,8 @@ def test_manual_material_library(store, monkeypatch):
     raw = run(service.manual_materials(identifier, store.user, convert=False))
     assert raw[0]["price_per_kg"] == Decimal("20.50")
     assert raw[0].get("converted_price") is None
+    assert raw[0]["stock_form_code"] == "any"
+    assert raw[0]["size_min"] is None and raw[0]["size_max"] is None
     assert run(service.manual_materials(identifier, store.reviewer)) == [created]
     for material in (ManualMaterial(name="CLS-M4-2"), ManualMaterial(name="CLS-M3-2", price_per_kg=3),
                      ManualMaterial(name="AL5052", density="2.68")):

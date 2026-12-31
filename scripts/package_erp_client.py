@@ -27,10 +27,34 @@ def release_environment(root: Path, suite_key: str, api_url: str, signed: bool, 
     if (url.scheme != "https" and not (not signed and url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"})) or url.path not in {"", "/"} or url.query or url.fragment or url.username or url.password or not url.hostname:
         raise ValueError("后端地址须为 HTTPS 根地址；无签名测试包允许本机 HTTP，不附加 /api")
     desktop = dict(suite.desktop)
+    # 使用现有品牌合并器，避免在桌面配置中再维护一份助手名称。
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("请安装 Node.js")
+    code = """import {getDesktopBranding} from './product-branding.mjs';
+    console.log(JSON.stringify(getDesktopBranding(JSON.parse(process.argv[1]), process.argv[2])));"""
+    deployment = json.loads((root / "deployment.json").read_text(encoding="utf-8"))
+    if suite_key not in deployment["plugins"]:
+        raise ValueError("请先通过 scripts/erp.py use 选择需要打包的套件")
+    env = dict(os.environ if inherited is None else inherited)
+    result = subprocess.run([node, "--input-type=module", "-e", code, json.dumps(deployment["plugins"]), suite_key],
+                            cwd=root, env=env, capture_output=True, text=True, encoding="utf-8")
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "读取桌面品牌配置失败")
+    branding = json.loads(result.stdout)
+    desktop["assistant_name"] = branding["assistant_name"]
+    overrides = branding.get("desktop", {})
+    if "product_name" in overrides:
+        desktop["product_name"] = overrides["product_name"]
+    if "icon" in overrides:
+        directory = root / "branding" / "profiles" / branding["profile"]
+        if directory.resolve() != root.resolve() / "branding" / "profiles" / branding["profile"]:
+            raise ValueError("客户图标目录不能通过链接指向其他目录")
+        desktop["icon"] = overrides["icon"]
     if "icon" in desktop:
         icon = (directory / desktop["icon"]).resolve()
         if not icon.is_relative_to(directory.resolve()) or not icon.is_file():
-            raise ValueError("客户端图标不存在或越出所属插件")
+            raise ValueError("客户端图标不存在或越出所属目录")
         content = icon.read_bytes()
         if not content.startswith(b"\x89PNG\r\n\x1a\n") or len(content) < 24:
             raise ValueError("客户端图标不是有效 PNG")
@@ -38,18 +62,6 @@ def release_environment(root: Path, suite_key: str, api_url: str, signed: bool, 
         if width != height or width < 256:
             raise ValueError("客户端图标必须是至少 256×256 的正方形 PNG")
         desktop["icon"] = str(icon)
-    # 使用现有品牌合并器，避免在桌面配置中再维护一份助手名称。
-    node = shutil.which("node")
-    if not node:
-        raise ValueError("请安装 Node.js")
-    code = "import {getProductBranding} from './product-branding.mjs'; console.log(JSON.stringify(getProductBranding(JSON.parse(process.argv[1]))));"
-    deployment = json.loads((root / "deployment.json").read_text(encoding="utf-8"))
-    if suite_key not in deployment["plugins"]:
-        raise ValueError("请先通过 scripts/erp.py use 选择需要打包的套件")
-    result = subprocess.run([node, "--input-type=module", "-e", code, json.dumps(deployment["plugins"])], cwd=root, capture_output=True, text=True, encoding="utf-8", check=True)
-    branding = json.loads(result.stdout)
-    desktop["assistant_name"] = branding["assistant_name"]
-    env = dict(os.environ if inherited is None else inherited)
     env["ERP_DIST_DIR"] = str((root / "plugins/core/web/dist").resolve())
     env["ERP_API_URL"] = api_url
     env["DSH_ERP_BRANDING"] = json.dumps(desktop, ensure_ascii=False)
