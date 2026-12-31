@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onLoad } from "@dcloudio/uni-app";
 import { ref } from "vue";
-import { getLoginCaptcha, loginWithAccount, loginWithWechatMiniapp } from "@/api/auth";
+import { getLoginCaptcha, loginWithAccount, loginWithWechatMiniapp, type AccountLogin } from "@/api/auth";
 import { ApiError } from "@/api/client";
 import { appStore, bootstrapStore } from "@/store/app";
 import { takeTodoEntry } from "@/utils/todoEntry";
@@ -18,6 +18,30 @@ const needsWechatPhone = ref(false);
 const showPassword = ref(false);
 const branding = __PRODUCT_BRANDING__;
 const logoFailed = ref(false);
+
+function continueAfterLogin(login: AccountLogin) {
+  const { passwordIsDefault, ...session } = login;
+  appStore.loginAccount(session);
+  if (!passwordIsDefault) {
+    uni.showToast({ title: "登录成功", icon: "success" });
+    setTimeout(enterDefaultPage, 300);
+    return;
+  }
+  uni.showModal({
+    title: "请修改初始密码",
+    content: "当前仍在使用初始密码。建议立即修改。",
+    confirmText: "去修改",
+    cancelText: "稍后再说",
+    success: (result) => {
+      if (result.confirm) {
+        uni.setStorageSync("hq-open-password-form", "1");
+        uni.switchTab({ url: "/pages/profile/index" });
+        return;
+      }
+      enterDefaultPage();
+    },
+  });
+}
 
 function enterDefaultPage() {
   const todoTarget = takeTodoEntry();
@@ -61,15 +85,12 @@ async function handleLogin() {
 
   loggingIn.value = true;
   try {
-    const session = await loginWithAccount({
+    continueAfterLogin(await loginWithAccount({
       account: loginAccount,
       password: password.value,
       captchaId: captchaId.value,
       captchaCode: captchaCode.value.trim(),
-    });
-    appStore.loginAccount(session);
-    uni.showToast({ title: "登录成功", icon: "success" });
-    setTimeout(enterDefaultPage, 300);
+    }));
   } catch (error) {
     uni.showToast({
       title: (error as Error)?.message || "登录失败，请稍后重试",
@@ -96,9 +117,7 @@ function getWechatLoginCode(): Promise<string> {
 }
 
 function finishWechatLogin(session: Awaited<ReturnType<typeof loginWithWechatMiniapp>>) {
-  appStore.loginAccount(session);
-  uni.showToast({ title: "登录成功", icon: "success" });
-  setTimeout(enterDefaultPage, 300);
+  continueAfterLogin(session);
 }
 
 async function handleWechatLogin() {

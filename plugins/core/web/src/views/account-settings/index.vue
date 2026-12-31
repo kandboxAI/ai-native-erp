@@ -10,6 +10,7 @@ import SecurityLog from "./components/SecurityLog.vue";
 import { useGlobal, deviceDetection } from "@pureadmin/utils";
 import AccountManagement from "./components/AccountManagement.vue";
 import { useDataThemeChange } from "@/layout/hooks/useDataThemeChange";
+import { useAccountAvatar } from "@/layout/hooks/useAccountAvatar";
 import LaySidebarTopCollapse from "@/layout/components/lay-sidebar/components/SidebarTopCollapse.vue";
 
 import leftLine from "~icons/ri/arrow-left-s-line";
@@ -23,6 +24,7 @@ defineOptions({
 });
 
 const router = useRouter();
+const { avatarUrl, onAvatarError, onAvatarLoad } = useAccountAvatar();
 const isOpen = ref(deviceDetection() ? false : true);
 const { $storage } = useGlobal<GlobalPropertiesApi>();
 onBeforeMount(() => {
@@ -30,9 +32,9 @@ onBeforeMount(() => {
 });
 
 const userInfo = ref({
-  avatar_url: "",
   display_name: "",
-  email: ""
+  email: "",
+  mobile: ""
 });
 const panes = [
   {
@@ -96,7 +98,14 @@ onMounted(async () => {
           </div>
         </div>
         <div class="flex items-center ml-8 my-4">
-          <el-avatar :size="48" :src="userInfo.avatar_url" />
+          <el-avatar
+            :size="48"
+            :src="avatarUrl"
+            @error="onAvatarError"
+            @load.capture="onAvatarLoad"
+          >
+            {{ userInfo.display_name?.slice(0, 1) }}
+          </el-avatar>
           <div class="ml-4 flex flex-col max-w-32.5">
             <ReText class="font-bold self-baseline!">
               {{ userInfo.display_name }}
@@ -136,7 +145,11 @@ onMounted(async () => {
       <component
         :is="panes.find(item => item.key === witchPane).component"
         :class="[!deviceDetection() && 'ml-30']"
-        @avatar-changed="userInfo.avatar_url = $event"
+        v-bind="
+          witchPane === 'accountManagement'
+            ? { mobile: userInfo.mobile, email: userInfo.email }
+            : {}
+        "
       />
     </el-main>
   </el-container>

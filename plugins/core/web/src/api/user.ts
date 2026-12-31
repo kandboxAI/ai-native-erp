@@ -1,4 +1,5 @@
 import { http } from "@/utils/http";
+import { noteDefaultPasswordPrompt } from "@/utils/defaultPasswordPrompt";
 
 type ApiResponse<T> = {
   code: number;
@@ -36,6 +37,7 @@ type AuthenticatedUser = {
 };
 
 type LoginData = {
+  password_is_default?: boolean;
   session: {
     user_id?: string;
     access_token: string;
@@ -184,6 +186,7 @@ export const getLogin = async (data?: LoginParams): Promise<UserResult> => {
       }
     }
   );
+  noteDefaultPasswordPrompt(res.data.password_is_default === true);
   return normalizeUserResult(res.data.session, res.data.user);
 };
 
@@ -217,6 +220,7 @@ export const exchangeEmployeeQrLogin = async (
     `/api/auth/employee-qr-login/sessions/${sessionId}/exchange`,
     { data: { browser_secret: browserSecret } }
   );
+  noteDefaultPasswordPrompt(res.data.password_is_default === true);
   return normalizeUserResult(res.data.session, res.data.user);
 };
 
@@ -280,6 +284,11 @@ export const getMine = async (): Promise<UserInfoResult> => {
     }
   };
 };
+
+export const changePassword = (currentPassword: string, newPassword: string) =>
+  http.request<ApiResponse<null>>("post", "/api/auth/change-password", {
+    data: { current_password: currentPassword, new_password: newPassword }
+  });
 
 /** 账户设置-个人安全日志 */
 export const getMineLogs = (data?: object) => {

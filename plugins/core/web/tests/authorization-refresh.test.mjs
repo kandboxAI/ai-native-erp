@@ -3,12 +3,18 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { computed, reactive, ref } from "vue";
 
 const compiled = ts.transpileModule(
   readFileSync(
     new URL("../src/store/modules/user.ts", import.meta.url),
     "utf8"
   ),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } }
+).outputText;
+
+const compiledAvatar = ts.transpileModule(
+  readFileSync(new URL("../src/layout/hooks/useAccountAvatar.ts", import.meta.url), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS } }
 ).outputText;
 
@@ -53,7 +59,7 @@ function setup(fetchUser) {
       throw new Error(id);
     }
   });
-  const user = { ...config.state(), ...config.actions };
+  const user = reactive({ ...config.state(), ...config.actions });
   return {
     user,
     cache,
@@ -68,6 +74,40 @@ function setup(fetchUser) {
 const response = permissions => ({
   code: 0,
   data: { user_id: "user-1", permissions, role_nos: ["viewer"] }
+});
+
+test("头像签名过期时共用一次刷新，新签名加载失败时使用默认头像", async () => {
+  let requests = 0;
+  const fetchUser = async () => ({
+    code: 0,
+    data: { user_id: "user-1", avatar_url: `fresh-${++requests}` }
+  });
+  const app = setup(fetchUser);
+  app.user.updateAvatarUrl("expired");
+  const exports = {};
+  runInNewContext(compiledAvatar, {
+    exports,
+    require: id => ({
+      vue: { computed, ref },
+      "@/api/user": { getCurrentUser: fetchUser },
+      "@/store/modules/user": { useUserStoreHook: () => app.user },
+      "@/utils/auth": { getToken: app.session }
+    })[id]
+  });
+  const avatar = exports.useAccountAvatar();
+  const image = url => ({ target: { getAttribute: () => url } });
+  await Promise.all([avatar.onAvatarError(image("expired")), avatar.onAvatarError(image("expired"))]);
+  assert.equal(requests, 1);
+  assert.equal(avatar.avatarUrl.value, "fresh-1");
+  assert.equal(app.cache.get("user-info").avatar, "fresh-1");
+
+  avatar.onAvatarLoad(image("fresh-1"));
+  await avatar.onAvatarError(image("fresh-1"));
+  assert.equal(avatar.avatarUrl.value, "fresh-2");
+  await avatar.onAvatarError(image("fresh-2"));
+  assert.equal(avatar.avatarUrl.value, "");
+  assert.equal(requests, 2);
+  assert.equal(app.tokenWrites(), 0);
 });
 
 test("fresh backend permissions replace login cache without touching tokens or deadline", async () => {

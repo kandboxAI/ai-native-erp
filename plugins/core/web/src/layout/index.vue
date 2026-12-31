@@ -35,6 +35,7 @@ import LaySetting from "./components/lay-setting/index.vue";
 import NavVertical from "./components/lay-sidebar/NavVertical.vue";
 import NavHorizontal from "./components/lay-sidebar/NavHorizontal.vue";
 import BackTopIcon from "@/assets/svg/back_top.svg?component";
+import DefaultPasswordDialog from "./components/DefaultPasswordDialog.vue";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -223,6 +224,7 @@ const LayHeader = defineComponent({
     </div>
     <!-- 系统设置 -->
     <LaySetting />
+    <DefaultPasswordDialog />
   </div>
 </template>
 

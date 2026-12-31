@@ -46,6 +46,7 @@ async def get_current_user(request: Request, credentials=Depends(bearer_scheme))
     # 本请求之后的数据库访问都在该租户的 schema 中（会话每个事务开始时 set local search_path）
     set_tenant_schema(user.tenant_schema)
     request.state.current_user = user  # 供操作日志中间件读取
+    request.state.access_token_purpose = claims.get("purpose")
     await online_user_registry.touch(
         user.auth_user_id,
         str(user.email) if user.email else None,

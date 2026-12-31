@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -11,7 +12,9 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from redis.asyncio import Redis
 
-from app.auth import api, service, token
+from app.auth import api, password, service, token
+from app.auth.models import AuthPasswordHistory, AuthUser
+from app.auth.password import hash_password, verify_password
 from app.auth.schemas import AuthenticatedUser
 from app.core.exceptions import register_exception_handlers
 
@@ -86,7 +89,7 @@ def auth_environment(monkeypatch):
     user_id = uuid4()
     tenant_id = uuid4()
     tenant_user_id = uuid4()
-    for module in (token, service, api):
+    for module in (token, service, api, password):
         monkeypatch.setattr(module, "get_settings", lambda: settings)
     for module in (token, service):
         monkeypatch.setattr(module, "datetime", Clock)
@@ -128,6 +131,100 @@ def login_payload(**options):
             "captcha_id": "captcha", "captcha_code": "1234", **options}
 
 
+@pytest.mark.parametrize("current_password,new_password", [
+    ("OldPass123", "NewPass123"),
+    ("legacy", "legacy"),
+])
+def test_change_password_checks_current_password_and_updates_signed_in_account(
+    auth_environment, monkeypatch, current_password, new_password,
+):
+    env = auth_environment
+    user = AuthUser(id=env.user_id, password_hash=hash_password(current_password), is_password_change_required=True)
+    written = []
+
+    class Session:
+        async def get(self, model, item_id):
+            assert model is AuthUser and item_id == env.user_id
+            return user
+
+        def add(self, item):
+            written.append(item)
+
+        async def flush(self):
+            pass
+
+        async def commit(self):
+            written.append("commit")
+
+    @asynccontextmanager
+    async def session_context():
+        yield Session()
+
+    env.app.dependency_overrides[api.get_current_user] = lambda: AuthenticatedUser(
+        auth_user_id=env.user_id, tenant_id=env.tenant_id, tenant_no="test",
+        tenant_schema="t_test", user_id=env.tenant_user_id,
+    )
+    monkeypatch.setattr(service, "get_session_context", session_context)
+    path = "/api/auth/change-password"
+    payload = {"current_password": "WrongPass123", "new_password": "WrongPass123"}
+    assert post(env, path, payload).status_code == 400
+    assert not written
+
+    invalid = post(env, path, {**payload, "current_password": ["hidden-password"]})
+    assert invalid.status_code == 422
+    assert "hidden-password" not in invalid.text
+
+    assert post(env, path, {"current_password": current_password, "new_password": new_password}).json()["code"] == 0
+    assert verify_password(new_password, user.password_hash)
+    assert not user.is_password_change_required
+    assert isinstance(written[1], AuthPasswordHistory)
+    assert written[2] == "commit"
+
+
+def test_login_marks_the_shared_initial_password(auth_environment):
+    initial_password = "TestInitial@123456"
+    auth_environment.settings.init_admin_password = initial_password
+    response = post(auth_environment, "/api/auth/login", login_payload(password=initial_password))
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["password_is_default"] is True
+    assert initial_password not in response.text
+
+
+def test_change_password_rejects_keeping_the_initial_password(auth_environment, monkeypatch):
+    env = auth_environment
+    initial_password = "TestInitial@123456"
+    env.settings.init_admin_password = initial_password
+    user = AuthUser(id=env.user_id, password_hash=hash_password(initial_password))
+
+    class Session:
+        async def get(self, model, item_id):
+            assert model is AuthUser and item_id == env.user_id
+            return user
+
+        def add(self, item):
+            raise AssertionError("初始密码不能写回")
+
+        async def commit(self):
+            raise AssertionError("初始密码不能提交")
+
+    @asynccontextmanager
+    async def session_context():
+        yield Session()
+
+    env.app.dependency_overrides[api.get_current_user] = lambda: AuthenticatedUser(
+        auth_user_id=env.user_id, tenant_id=env.tenant_id, tenant_no="test",
+        tenant_schema="t_test", user_id=env.tenant_user_id,
+    )
+    monkeypatch.setattr(service, "get_session_context", session_context)
+    response = post(env, "/api/auth/change-password", {
+        "current_password": initial_password, "new_password": initial_password,
+    })
+    assert response.status_code == 400
+    assert response.json()["message"] == "新密码不能继续使用初始密码"
+    assert verify_password(initial_password, user.password_hash)
+
+
 @pytest.mark.parametrize("remember,days,seconds", [
     (True, 1, 86400), (True, 7, 7 * 86400), (True, 30, 30 * 86400),
     (False, 7, 12 * 3600),
@@ -136,6 +233,7 @@ def test_login_api_sets_requested_fixed_deadline(auth_environment, remember, day
     env = auth_environment
     response = post(env, "/api/auth/login", login_payload(remember_me=remember, remember_days=days))
     assert response.status_code == 200
+    assert response.json()["data"]["password_is_default"] is False
     session = response.json()["data"]["session"]
     assert session["remember_me"] is remember
     assert session["session_expires_at"] == env.start + seconds

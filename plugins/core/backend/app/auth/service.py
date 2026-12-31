@@ -1,3 +1,4 @@
+import re
 import secrets
 from base64 import b64encode
 from datetime import UTC, datetime, timedelta
@@ -9,7 +10,7 @@ from fastapi import HTTPException, status
 from app.auth.data_scope import ORG_ACCESS_ALL, normalize_org_access_mode
 from app.auth.login_email import resolve_login_identity
 from app.auth.models import AuthUser
-from app.auth.password import verify_password
+from app.auth.password import is_default_account_password, stored_password_is_default, verify_password
 from app.auth.plugin_repository import repository as plugin_repository
 from app.auth.repository import repository
 from app.auth.schemas import (
@@ -33,6 +34,7 @@ from app.core.runtime import online_user_registry
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
 from app.framework.db.tenant import use_tenant_schema
+from app.integrations.user_auth import set_password
 
 
 FAMILY_ACCOUNT_USED_FOR_EMPLOYEE_LOGIN_MESSAGE = "该账号为家长账号，请切换到家长端登录或使用教职工账号登录"
@@ -262,6 +264,28 @@ async def enforce_employee_portal_user(auth_user: AuthenticatedUser) -> None:
     _enforce_login_portal(auth_user, "employee")
 
 
+async def change_password(auth_user_id: UUID, current_password: str, new_password: str) -> None:
+    # 沿用原密码时，兼容不符合现行格式的历史密码。
+    if new_password != current_password and not re.fullmatch(
+        r"(?![a-z]+$|[A-Z]+$|[0-9]+$|[^a-zA-Z0-9]+$)[!-~]{8,18}", new_password
+    ):
+        raise AppException("新密码须为 8 到 18 位，包含大小写字母、数字、符号中的至少两种")
+    async with get_session_context() as session:
+        user = await repository.get_auth_user(session, auth_user_id)
+        if user is None or not user.is_active or not user.password_hash:
+            raise AppException("当前账号没有可修改的登录密码")
+        try:
+            matches = bool(current_password) and verify_password(current_password, user.password_hash)
+        except ValueError:
+            matches = False
+        if not matches:
+            raise AppException("当前密码错误")
+        if is_default_account_password(new_password):
+            raise AppException("新密码不能继续使用初始密码")
+        await set_password(session, auth_user_id, new_password, updated_by=auth_user_id)
+        await session.commit()
+
+
 async def _verify_credentials(login_name: str, password: str) -> AuthUser:
     email, mobile = resolve_login_identity(login_name)
     async with get_session_context() as session:
@@ -306,7 +330,8 @@ async def login_with_password(login_name: str, password: str, portal: LoginPorta
     auth_user = await authenticate_with_password(login_name, password, portal, tenant_id)
     session = await _build_auth_session(auth_user.auth_user_id, auth_user.email, auth_user.tenant_id,
                                        remember_me=remember_me, remember_days=remember_days)
-    return LoginResponse(session=session, user=auth_user)
+    return LoginResponse(session=session, user=auth_user,
+                         password_is_default=is_default_account_password(password))
 
 
 async def login_with_auth_user_id(auth_user_id: UUID, tenant_id: UUID | None = None) -> LoginResponse:
@@ -321,7 +346,8 @@ async def login_with_auth_user_id(auth_user_id: UUID, tenant_id: UUID | None = N
                                             remember_days=get_settings().jwt_refresh_expire_days)
     claims = verify_access_token(auth_session.access_token)
     auth_user = await build_authenticated_user(claims)
-    return LoginResponse(session=auth_session, user=auth_user)
+    return LoginResponse(session=auth_session, user=auth_user,
+                         password_is_default=stored_password_is_default(user.password_hash))
 
 
 async def refresh_access_token(refresh_token: str) -> AuthSession:

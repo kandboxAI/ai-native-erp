@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { onShow } from "@dcloudio/uni-app";
-import { ref, watch } from "vue";
 import AppTabBar from "@/components/AppTabBar.vue";
 import CustomNavbar from "@/components/CustomNavbar.vue";
 import MenuStatus from "@/components/MenuStatus.vue";
@@ -14,18 +13,13 @@ import {
 } from "@/store/inbox";
 import HomeCarousel from "@/components/HomeCarousel.vue";
 import { appStore, bootstrapStore } from "@/store/app";
+import { avatarStore } from "@/store/avatar";
 import { menuStore } from "@/store/menus";
 import { homeStore } from "@/store/home";
 
 bootstrapStore();
 const profile = appStore.currentProfile;
-const avatarFailed = ref(false);
-watch(
-  () => profile.value.avatarUrl,
-  () => {
-    avatarFailed.value = false;
-  },
-);
+const avatarUrl = avatarStore.displayUrl;
 const services = menuStore.services;
 const favoriteServices = menuStore.favoriteServices;
 onShow(() => {
@@ -44,10 +38,11 @@ onShow(() => {
         <view class="account-row">
           <view class="account-avatar">
             <image
-              v-if="profile.avatarUrl && !avatarFailed"
-              :src="profile.avatarUrl"
+              v-if="avatarUrl"
+              :src="avatarUrl"
               mode="aspectFill"
-              @error="avatarFailed = true"
+              @error="avatarStore.onError"
+              @load="avatarStore.onLoad"
             />
             <text v-else>{{ profile.avatarText }}</text>
           </view>

@@ -1,7 +1,7 @@
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from app.auth.data_scope import DATA_SCOPE_ORGANIZATION, ORG_ACCESS_PRIMARY_ONLY
 
@@ -58,6 +58,11 @@ class LoginRequest(BaseModel):
     )
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: SecretStr
+    new_password: SecretStr
+
+
 class WechatMiniappLoginRequest(BaseModel):
     code: str = Field(..., min_length=1, max_length=512, description="wx.login 返回的一次性登录凭证")
     phone_code: str | None = Field(
@@ -92,3 +97,4 @@ class AuthSession(BaseModel):
 class LoginResponse(BaseModel):
     session: AuthSession
     user: AuthenticatedUser
+    password_is_default: bool = False

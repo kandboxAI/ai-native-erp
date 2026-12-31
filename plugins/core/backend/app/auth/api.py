@@ -4,6 +4,7 @@ from starlette.requests import Request
 from app.auth.dependencies import get_current_user
 from app.auth.schemas import (
     AuthenticatedUser,
+    ChangePasswordRequest,
     LoginRequest,
     RefreshTokenRequest,
     WechatMiniappLoginRequest,
@@ -16,6 +17,7 @@ from app.core.runtime import online_user_registry
 from app.modules.login_log.repository import append_login_attempt
 
 from .service import (
+    change_password,
     create_login_captcha,
     login_with_password,
     refresh_access_token,
@@ -211,6 +213,27 @@ async def refresh_token(payload: RefreshTokenRequest, request: Request) -> dict:
     )
     result = await refresh_access_token(payload.refresh_token)
     return success_response(result.model_dump(mode="json"))
+
+
+@router.post("/change-password")
+async def change_current_password(
+    payload: ChangePasswordRequest, request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict:
+    if getattr(request.state, "access_token_purpose", None):
+        raise AppException("请使用登录会话修改密码", status_code=403)
+    await enforce_fixed_window_rate_limit(
+        namespace="auth_change_password_account",
+        key_parts=[str(current_user.auth_user_id)],
+        limit=get_settings().auth_login_account_rate_limit_per_15_minutes,
+        window_seconds=15 * 60,
+    )
+    await change_password(
+        current_user.auth_user_id,
+        payload.current_password.get_secret_value(),
+        payload.new_password.get_secret_value(),
+    )
+    return success_response(message="密码修改成功")
 
 
 @router.get("/me")

@@ -9,12 +9,15 @@ const compiled = ts.transpileModule(
   { compilerOptions: { module: ts.ModuleKind.CommonJS } }
 ).outputText;
 
-function loadApi(session) {
+function loadApi(session, passwordIsDefault = false) {
+  const prompts = [];
   const exports = {};
   const requests = [];
   runInNewContext(compiled, {
     exports,
     require(id) {
+      if (id === "@/utils/defaultPasswordPrompt")
+        return { noteDefaultPasswordPrompt: needed => prompts.push(needed) };
       if (id !== "@/utils/http") throw new Error(id);
       return {
         http: {
@@ -25,6 +28,7 @@ function loadApi(session) {
               data: url.endsWith("/login")
                 ? {
                     session,
+                    password_is_default: passwordIsDefault,
                     user: { user_id: "user-1", roles: [], permissions: [] }
                   }
                 : session
@@ -34,7 +38,7 @@ function loadApi(session) {
       };
     }
   });
-  return { api: exports, requests };
+  return { api: exports, requests, prompts };
 }
 
 test("login sends the checkbox and selected days and uses the backend's policy", async () => {
@@ -76,4 +80,12 @@ test("refresh preserves the backend's deadline and remember policy", async () =>
   assert.equal(result.data.rememberMe, false);
   assert.equal(result.data.sessionExpires, deadline * 1000);
   assert.equal(result.data.userId, "user-1");
+});
+
+test("login forwards only the initial password flag to the reminder", async () => {
+  for (const needed of [true, false]) {
+    const { api, prompts } = loadApi({ expires_in: 7200 }, needed);
+    await api.getLogin({ username: "user", password: "sample" });
+    assert.deepEqual(prompts, [needed]);
+  }
 });

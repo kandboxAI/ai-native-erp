@@ -54,6 +54,11 @@ export const useUserStore = defineStore("pure-user", {
     SET_AVATAR(avatar: string) {
       this.avatar = avatar;
     },
+    updateAvatarUrl(avatar: string) {
+      this.SET_AVATAR(avatar);
+      const cached = storageLocal().getItem<DataInfo<number>>(userKey);
+      storageLocal().setItem(userKey, { ...cached, avatar });
+    },
     /** 存储用户名 */
     SET_USERNAME(username: string) {
       this.username = username;

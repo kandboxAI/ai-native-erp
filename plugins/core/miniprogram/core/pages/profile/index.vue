@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onShow } from "@dcloudio/uni-app";
-import { ref, watch } from "vue";
+import { reactive, ref } from "vue";
+import { changePassword } from "@/api/auth";
 import AppTabBar from "@/components/AppTabBar.vue";
 import CustomNavbar from "@/components/CustomNavbar.vue";
 import ApplicationIcon from "@/components/ApplicationIcon.vue";
@@ -11,15 +12,18 @@ import { homeStore } from "@/store/home";
 bootstrapStore();
 
 const profile = appStore.currentProfile;
-const avatarFailed = ref(false);
-watch(
-  () => profile.value.avatarUrl,
-  () => {
-    avatarFailed.value = false;
-  },
-);
+const avatarUrl = avatarStore.displayUrl;
+const editingPassword = ref(false);
+const savingPassword = ref(false);
+const passwordError = ref("");
+const passwordForm = reactive({ current: "", next: "", confirm: "" });
+const visiblePassword = reactive({ current: false, next: false, confirm: false });
 
 onShow(() => {
+  if (uni.getStorageSync("hq-open-password-form")) {
+    uni.removeStorageSync("hq-open-password-form");
+    editingPassword.value = true;
+  }
   void homeStore.refresh();
 });
 
@@ -54,6 +58,37 @@ async function changeAvatar(path: string) {
   }
 }
 
+function closePasswordForm() {
+  editingPassword.value = false;
+  passwordError.value = "";
+  Object.assign(passwordForm, { current: "", next: "", confirm: "" });
+  Object.assign(visiblePassword, { current: false, next: false, confirm: false });
+}
+
+async function savePassword() {
+  if (savingPassword.value) return;
+  if (!passwordForm.current || !passwordForm.next || !passwordForm.confirm) {
+    passwordError.value = "请填写当前密码、新密码和确认密码";
+    return;
+  }
+  if (passwordForm.next !== passwordForm.confirm) {
+    passwordError.value = "两次输入的新密码不一致";
+    return;
+  }
+  passwordError.value = "";
+  savingPassword.value = true;
+  try {
+    await changePassword(passwordForm.current, passwordForm.next);
+    closePasswordForm();
+    uni.showToast({ title: "密码修改成功", icon: "success" });
+  } catch (error) {
+    passwordError.value =
+      error instanceof Error ? error.message : "密码修改失败，请稍后重试";
+  } finally {
+    savingPassword.value = false;
+  }
+}
+
 function logout() {
   if (avatarStore.state.saving) return;
   uni.showModal({
@@ -83,10 +118,11 @@ function logout() {
         @tap="chooseAvatar"
       >
         <image
-          v-if="profile.avatarUrl && !avatarFailed"
-          :src="profile.avatarUrl"
+          v-if="avatarUrl"
+          :src="avatarUrl"
           mode="aspectFill"
-          @error="avatarFailed = true"
+          @error="avatarStore.onError"
+          @load="avatarStore.onLoad"
         />
         <text v-else>{{ profile.avatarText }}</text>
         <text class="avatar-edit-label">更换</text>
@@ -119,6 +155,97 @@ function logout() {
           <text class="info-value">
             {{ appStore.state.account?.permissions.length || 0 }} 项
           </text>
+        </view>
+      </view>
+      <view class="info-divider" />
+      <view class="info-row password-row">
+        <text class="info-value">登录密码</text>
+        <button
+          v-if="!editingPassword"
+          class="btn-secondary btn-sm"
+          @tap="editingPassword = true"
+        >
+          修改密码
+        </button>
+      </view>
+      <view v-if="editingPassword" class="password-form">
+        <label class="field-label" for="current-password">当前密码</label>
+        <view class="input password-field">
+          <input
+            id="current-password"
+            v-model="passwordForm.current"
+            class="password-entry"
+            :password="!visiblePassword.current"
+            :disabled="savingPassword"
+            confirm-type="next"
+          />
+          <button
+            class="password-visibility"
+            :aria-label="(visiblePassword.current ? '隐藏' : '显示') + '当前密码'"
+            :disabled="savingPassword"
+            @tap="visiblePassword.current = !visiblePassword.current"
+          >
+            {{ visiblePassword.current ? "隐藏" : "显示" }}
+          </button>
+        </view>
+        <label class="field-label" for="new-password">新密码</label>
+        <view class="input password-field">
+          <input
+            id="new-password"
+            v-model="passwordForm.next"
+            class="password-entry"
+            :password="!visiblePassword.next"
+            :disabled="savingPassword"
+            confirm-type="next"
+          />
+          <button
+            class="password-visibility"
+            :aria-label="(visiblePassword.next ? '隐藏' : '显示') + '新密码'"
+            :disabled="savingPassword"
+            @tap="visiblePassword.next = !visiblePassword.next"
+          >
+            {{ visiblePassword.next ? "隐藏" : "显示" }}
+          </button>
+        </view>
+        <label class="field-label" for="confirm-password">确认新密码</label>
+        <view class="input password-field">
+          <input
+            id="confirm-password"
+            v-model="passwordForm.confirm"
+            class="password-entry"
+            :password="!visiblePassword.confirm"
+            :disabled="savingPassword"
+            confirm-type="done"
+            @confirm="savePassword"
+          />
+          <button
+            class="password-visibility"
+            :aria-label="(visiblePassword.confirm ? '隐藏' : '显示') + '确认新密码'"
+            :disabled="savingPassword"
+            @tap="visiblePassword.confirm = !visiblePassword.confirm"
+          >
+            {{ visiblePassword.confirm ? "隐藏" : "显示" }}
+          </button>
+        </view>
+        <text v-if="passwordError" class="password-error" role="alert">
+          {{ passwordError }}
+        </text>
+        <view class="password-actions">
+          <button
+            class="btn-secondary btn-sm"
+            :disabled="savingPassword"
+            @tap="closePasswordForm"
+          >
+            取消
+          </button>
+          <button
+            class="btn-primary btn-sm"
+            :disabled="savingPassword"
+            :loading="savingPassword"
+            @tap="savePassword"
+          >
+            保存
+          </button>
         </view>
       </view>
     </view>
@@ -254,6 +381,61 @@ function logout() {
   height: 1rpx;
   margin: 24rpx 0;
   background: var(--hq-line);
+}
+
+.password-row {
+  justify-content: space-between;
+}
+
+.password-form {
+  margin-top: 20rpx;
+}
+
+.password-field {
+  box-sizing: border-box;
+  margin-bottom: 20rpx;
+  gap: 16rpx;
+}
+
+.password-entry {
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  font-size: 28rpx;
+}
+
+.password-visibility {
+  flex: none;
+  min-width: 64rpx;
+  margin: 0;
+  padding: 0;
+  color: var(--hq-primary);
+  background: transparent;
+  border: 0;
+  font-size: 24rpx;
+  line-height: 64rpx;
+}
+
+.password-visibility::after {
+  border: 0;
+}
+
+.password-error {
+  display: block;
+  color: var(--hq-danger);
+  font-size: 24rpx;
+}
+
+.password-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 16rpx;
+  margin-top: 20rpx;
+}
+
+.password-row button,
+.password-actions button {
+  margin: 0;
 }
 
 .logout-button {

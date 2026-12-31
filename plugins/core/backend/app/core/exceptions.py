@@ -63,6 +63,12 @@ async def app_exception_handler(_: Request, exc: AppException) -> JSONResponse:
 
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    if request.url.path.rstrip("/") == "/api/auth/change-password":
+        # 请求校验错误可能包含原始密码。
+        return JSONResponse(
+            status_code=422,
+            content={"code": 422, "message": "请输入当前密码和新密码", "data": {}},
+        )
     errors = _json_safe_validation_errors(exc.errors())
     from app.core.validation import format_validation_errors
     message = format_validation_errors(errors)

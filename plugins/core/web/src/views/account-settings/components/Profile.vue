@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAccountAvatar } from "@/layout/hooks/useAccountAvatar";
 import { onMounted, ref } from "vue";
 import { getMine, saveMyAvatar, type UserInfo } from "@/api/user";
 import { discardFile, uploadFile } from "@/api/systemFile";
@@ -7,7 +8,7 @@ import { getHttpErrorMessage } from "@/utils/http";
 import { useUserStoreHook } from "@/store/modules/user";
 import { ElMessage } from "element-plus";
 
-const emit = defineEmits<{ "avatar-changed": [url: string] }>();
+const { avatarUrl, onAvatarError, onAvatarLoad } = useAccountAvatar();
 const profile = ref<UserInfo | null>(null);
 const error = ref("");
 const avatarInput = ref<HTMLInputElement>();
@@ -31,10 +32,7 @@ async function changeAvatar(event: Event) {
     const result = await saveMyAvatar(fileId);
     if (result.code !== 0) throw new Error(result.message || "头像保存失败");
     fileId = undefined;
-    const url = result.data.avatar_url;
-    profile.value.avatar_url = url;
-    userStore.SET_AVATAR(url);
-    emit("avatar-changed", url);
+    userStore.updateAvatarUrl(result.data.avatar_url);
     ElMessage.success("头像已更新");
   } catch (error) {
     if (fileId) await discardFile(fileId).catch(() => undefined);
@@ -76,7 +74,12 @@ onMounted(async () => {
     <section v-if="profile" class="avatar-settings">
       <h2>更换头像</h2>
       <div class="avatar-settings-content">
-        <el-avatar :size="64" :src="profile.avatar_url">
+        <el-avatar
+          :size="64"
+          :src="avatarUrl"
+          @error="onAvatarError"
+          @load.capture="onAvatarLoad"
+        >
           {{ profile.display_name?.slice(0, 1) || "用" }}
         </el-avatar>
         <div>
