@@ -7,6 +7,9 @@ export type MaterialOption = {
   price_per_kg: number | null;
   price_unit: "kg" | "mm";
   condition: string;
+  stock_form_code?: "plate" | "round" | "profile" | "any";
+  size_min?: number | null;
+  size_max?: number | null;
   converted_price?: number;
   currency?: string;
   rate?: string;
@@ -30,6 +33,11 @@ export function convertedPrice(cny: number, rate?: number | null) {
   if (cents > BigInt(0) && cents <= BigInt(10000000000))
     return Number(cents) / 100;
 }
+export function editStock(form: Partial<ManualCost>, key: Exclude<keyof ManualCost, "shape">, value?: number) {
+  form[key] = value;
+  if (key === "price_per_kg") delete form.cny_price_per_kg;
+}
+
 export function materialSource(row: CostRow, library: MaterialOption[]) {
   if (row.form.cny_price_per_kg) return row.form.cny_price_per_kg;
   const key = row.material.trim().toLowerCase();
@@ -419,8 +427,10 @@ export function fillRow(row: CostRow, common: CostRow, overwrite: boolean) {
   for (const key of ["density", "price_per_kg"] as const) {
     if (common.form[key] != null && (overwrite || row.form[key] == null)) {
       row.form[key] = common.form[key];
-      if (key === "price_per_kg" && common.form.cny_price_per_kg)
-        row.form.cny_price_per_kg = common.form.cny_price_per_kg;
+      if (key === "price_per_kg") {
+        if (common.form.cny_price_per_kg) row.form.cny_price_per_kg = common.form.cny_price_per_kg;
+        else delete row.form.cny_price_per_kg;
+      }
     }
   }
   if (replace && common.form.cny_price_per_kg)

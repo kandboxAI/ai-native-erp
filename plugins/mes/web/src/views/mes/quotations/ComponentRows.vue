@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import { selectedStock } from "./stockPrice";
 import { computed, nextTick, ref } from "vue";
 import type { CostComponent, ProcessCostKey, ProcessCostRow } from "./api";
 import { parameters, operationCost, type CostDraft, type Header, type SheetKey } from "./costSheet";
-import { commonCosts, componentPrice, materialDefaults, structuredCloneComponents, tierAmount, type MaterialOption } from "./manualCost";
+import { editStock, commonCosts, componentPrice, materialDefaults, structuredCloneComponents, tierAmount, type MaterialOption } from "./manualCost";
 import { editNumber, vSheetValue, displayValue } from "./sheetValue";
 
 const props = defineProps<{
   draft: CostDraft;
+  priceHints?: WeakMap<CostComponent["parameters"], string>;
   headers: readonly Header[];
   library?: MaterialOption[];
   currency: string;
@@ -17,6 +19,11 @@ const emit = defineEmits<{ activate: [] }>();
 const panel = ref<HTMLElement>();
 const collapsed = ref(false);
 const parts = computed(() => props.draft.components ?? []);
+function selectMaterial(part: CostComponent, option: MaterialOption) {
+  const chosen = selectedStock(option, part.parameters, props.library ?? []);
+  part.material = chosen.name;
+  Object.assign(part.parameters, materialDefaults(chosen, props.currency));
+}
 const shown = (key: string) => props.headers.some(h => h[0] === key);
 const lines = computed(() => parts.value.map(part => ({
   part, common: commonCosts(part.parameters),
@@ -58,7 +65,7 @@ function numeric(c: CostComponent, row: ProcessCostRow, key: SheetKey, tier: num
     const id = key === "width_mm" && c.parameters.shape === "round" ? "diameter_mm" : param[0];
     const value = c.parameters[id];
     return { value, digits: param[2], max: param[3], kind: id,
-      set: (v?: number) => c.parameters[id] = v };
+      set: (v?: number) => editStock(c.parameters, id, v) };
   }
   if (["description","drawing","quantity","name","weight","material","processing","price","amount","engineering_note"].includes(key)) return;
   const id = key as ProcessCostKey;
@@ -100,6 +107,7 @@ defineExpose({ add });
         <tr><td :colspan="headers.length">
           <div class="bar">
             <b>组件 {{ i + 1 }}</b>
+            <span v-if="!readonly && priceHints?.get(part.parameters)">{{ priceHints.get(part.parameters) }}</span>
             <input v-if="!shown('description') && !readonly" v-model="part.name" class="component-name" placeholder="组件名称" maxlength="128" :disabled="disabled" />
             <span v-else-if="!shown('description')">{{ part.name }}</span>
             <label v-if="tiers.length > 1">历史分档 · 单件用量
@@ -137,8 +145,8 @@ defineExpose({ add });
             <template v-else-if="key === 'name' && !tier">
               <span v-if="readonly">{{ part.material }}</span>
               <el-autocomplete v-else v-model="part.material" value-key="name" :fetch-suggestions="search" :debounce="100" size="small"
-                placeholder="组件材料" :maxlength="128" :disabled="disabled"
-                @select="m => Object.assign(part.parameters, materialDefaults(m as MaterialOption, currency))" />
+                placeholder="组件材料" @input="part.parameters.price_per_kg = part.parameters.cny_price_per_kg = part.parameters.density = undefined" :maxlength="128" :disabled="disabled"
+                @select="m => selectMaterial(part, m as MaterialOption)" />
             </template>
             <template v-else-if="key === 'engineering_note' && !tier">
               <span v-if="readonly">{{ part.note }}</span>

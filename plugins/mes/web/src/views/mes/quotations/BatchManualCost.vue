@@ -27,6 +27,7 @@ import {
   type MaterialOption,
 } from "./manualCost";
 
+import { stockPricing } from "./stockPrice";
 import { snapshot, useCostJournal } from "./useCostJournal";
 import { canPriceSurface, fillStock, inferredWeight, quickData, suggestCost, suggestStock } from "./quickCost";
 import { type CostHistory, reuseCosts, type CostDraft as Row, pricingKey, pricingError, keepOriginal, toolingAmount, setTooling } from "./costSheet";
@@ -210,6 +211,48 @@ function makeRow(line: QuoteLine): Row {
 }
 const hiddenColumns = ref<string[]>([]);
 const widths = ref<Record<string, number>>({});
+const pricing = stockPricing();
+const priceHints = ref(new WeakMap<Row["form"], string>());
+function matchPrice(row: CostRow, force = false) {
+  const hint = pricing.update(row, library.value, props.currency, rate.value, force);
+  priceHints.value.set(row.form, hint);
+}
+// 同一轮粘贴结束后再选价。打开、撤销和复用历史会替换整个表单，不能自动重定价。
+watch(() => rows.value.flatMap(row => [row, ...(row.components ?? [])]).map(target => {
+  const form = "parameters" in target ? target.parameters : target.form;
+  return {
+    target, form, material: target.material, shape: form.shape,
+    size: form.shape === "round" ? form.diameter_mm : form.height_mm,
+    price: form.price_per_kg, source: form.cny_price_per_kg
+  };
+}), (inputs, previous) => {
+  if (!visible.value || saving.value || loadingLibrary.value || !library.value.length) return;
+  const prior = new Map(previous.map(item => [item.form, item]));
+  for (const input of inputs) {
+    const old = prior.get(input.form);
+    if (!old) continue;
+    const dimensions = old.shape !== input.shape || old.size !== input.size;
+    const material = old.material !== input.material;
+    const edited = old.price !== input.price || old.source !== input.source;
+    if (!dimensions && !material && !edited) continue;
+    if (edited && input.source != null && !pricing.automatic.has(input.form)) {
+      // 从下拉列表明确选中的价格允许后续按尺寸联动。
+      pricing.automatic.add(input.form);
+      priceHints.value.set(input.form, "材料库 · " + input.source + " 元/kg");
+    }
+    if (edited && input.source == null && input.price != null) {
+      pricing.automatic.delete(input.form);
+      priceHints.value.set(input.form, "手填价 · 不随尺寸变化");
+      continue;
+    }
+    if (dimensions || (material && input.price == null && input.size)) {
+      matchPrice(input);
+      input.target.material = input.material;
+    }
+    else if (edited && input.price == null && !pricing.automatic.has(input.form))
+      priceHints.value.delete(input.form);
+  }
+});
 const journal = useCostJournal(props, rows, visible, rate, originalRate, () => {
   ++rateRequest;
   fetchingRate.value = false;
@@ -506,7 +549,15 @@ const result = computed(() => {
   if (amount != null) return { unit_price: amount.toFixed(2) };
 });
 function fill() {
-  for (const row of targets.value) fillRow(row, common.value, overwrite.value);
+  for (const row of targets.value) {
+    const replacePrice = overwrite.value || row.form.price_per_kg == null;
+    fillRow(row, common.value, overwrite.value);
+    if (replacePrice && common.value.form.cny_price_per_kg && row.material === common.value.material &&
+        (row.form.shape === "round" ? row.form.diameter_mm : row.form.height_mm)) {
+      pricing.automatic.add(row.form);
+      matchPrice(row);
+    }
+  }
   ElMessage.success(
     "已在工作台填充 " + targets.value.length + " 项，请核对后保存",
   );
@@ -789,6 +840,7 @@ async function save(mode: "next" | "all" | "direct") {
         <el-form-item v-for="f in fields" :key="f.key" :label="f.label"
           ><el-input-number
             v-model="common.form[f.key]"
+            @change="f.key === 'price_per_kg' && (common.form.cny_price_per_kg = undefined)"
             :precision="f.precision"
             :min="0"
             :max="f.max"
@@ -942,6 +994,10 @@ async function save(mode: "next" | "all" | "direct") {
             <el-radio-button value="round">圆棒</el-radio-button>
           </el-radio-group>
           <span v-if="current.form.shape === 'round'">圆棒直径填在“宽”列</span>
+          <span v-if="priceHints.get(current.form)" role="status">{{ priceHints.get(current.form) }}</span>
+          <el-button v-if="current.material && !loadingLibrary" link type="primary"
+            :disabled="saving" title="按当前规格重新匹配，匹配成功会替换当前材料单价"
+            @click="matchPrice(current, true)">重新匹配材料价</el-button>
           <template v-if="canPriceSurface(current)">
             <label>计费面积 (mm²)
               <input v-sheet-value:area="current.form.surface_area_mm2" class="area-input extra-fee" inputmode="decimal"
@@ -982,6 +1038,7 @@ async function save(mode: "next" | "all" | "direct") {
           v-model:hidden="hiddenColumns"
           v-model:widths="widths"
           :current-draft="current"
+          :price-hints="priceHints"
           :line="current.line"
           :form="current.form"
           :common="commonAmount"
