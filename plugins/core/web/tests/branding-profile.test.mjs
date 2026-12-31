@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { getWebBranding, productBrandingHtml } from "../../../../product-branding.mjs";
+import { getDesktopBranding, getWebBranding, productBrandingHtml } from "../../../../product-branding.mjs";
 
 test("only the active deployment profile publishes its referenced images", (t) => {
   const root = mkdtempSync(join(tmpdir(), "erp-branding-profile-"));
@@ -23,17 +23,26 @@ test("only the active deployment profile publishes its referenced images", (t) =
   });
   json(join(profiles, "customer.json"), {
     plugin_key: "mes",
+    desktop: { product_name: "客户智能助手", icon: "desktop.png" },
     branding: {
       title: "客户 MES", logo: "/branding/customer/mark.png", favicon: "/branding/customer/mark.png",
       sidebar_logo_style: "wordmark",
       login: { logo: "/branding/customer/logo.webp", background: "/branding/customer/workshop.jpg" },
     },
   });
-  for (const name of ["mark.png", "logo.webp", "workshop.jpg", "unused.png"]) {
+  for (const name of ["mark.png", "logo.webp", "workshop.jpg", "unused.png", "desktop.png"]) {
     writeFileSync(join(images, name), name);
   }
 
   const customer = getWebBranding(["mes"], "customer", root);
+  const desktop = getDesktopBranding(["mes"], "mes", root, "customer");
+  assert.equal(desktop.profile, "customer");
+  assert.deepEqual(desktop.desktop, { product_name: "客户智能助手", icon: "desktop.png" });
+  assert.equal(getDesktopBranding(["mes"], "other", root, "customer").desktop, undefined);
+  assert.equal(getDesktopBranding([], "mes", root, "customer").desktop, undefined);
+  json(join(profiles, "other.json"), { plugin_key: "mes", branding: { title: "其他客户" } });
+  assert.equal(getDesktopBranding(["mes"], "mes", root, "other").desktop, undefined);
+  assert.equal(customer.branding.desktop, undefined);
   assert.equal(customer.branding.title, "客户 MES");
   assert.equal(customer.branding.sidebar_logo_style, "wordmark");
   assert.deepEqual([...customer.assets.keys()], [
@@ -49,6 +58,10 @@ test("only the active deployment profile publishes its referenced images", (t) =
   assert.equal(core.branding.title, "通用系统");
   assert.equal(core.branding.sidebar_logo_style, "standard");
   assert.equal(core.assets.size, 0);
+  for (const invalid of [{ icon: "../other.png" }, { app_id: "override" }, { product_name: "a/b" }]) {
+    json(join(profiles, "invalid.json"), { plugin_key: "mes", branding: { title: "客户" }, desktop: invalid });
+    assert.throws(() => getDesktopBranding(["mes"], "mes", root, "invalid"), /客户桌面/);
+  }
 });
 
 test("standalone files use the active profile icon in development and builds", async () => {
