@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     ocr_resource_max_mb: int = Field(default=20, ge=1, le=512)
     ocr_document_max_mb: int = Field(default=128, ge=1, le=512)
     max_concurrent_jobs: int = Field(default=1, ge=1, le=16)
+    recognition_concurrency: int = Field(default=5, ge=1, le=16)
     quotation_auto_recognition: Literal["off", "local", "cloud"] = "local"
     quick_provider: Literal["qwen", "paddle"] = "qwen"
     quick_paddle_fallback: bool = True
@@ -36,7 +37,9 @@ class Settings(BaseSettings):
     vision_concurrency: int = Field(default=5, ge=1, le=5)
     vision_cache_seconds: int = Field(default=900, ge=0, le=3600)
     analysis_timeout_seconds: int = Field(default=240, ge=10, le=3600)
-    cad_engine: Literal["auto", "legacy"] = "auto"
+    cad_engine: Literal["open", "auto", "legacy"] = "open"
+    parasolid_python: str = ""
+    parasolid_unit: Literal["m", "cm", "mm", "in", "ft"] = "m"
     hoops_reader_path: str = ""
     hoops_exchange_path: str = ""
     exchanger_path: str = ""
@@ -102,14 +105,18 @@ def plan_targets(config: Settings) -> tuple[Planner, ...]:
     return (primary, backup) if backup.configured else (primary,)
 
 
+def paddle_available(config: Settings) -> bool:
+    return bool(config.paddleocr_access_token.get_secret_value().strip() and
+                config.ai_api_key.get_secret_value().strip())
+
+
 def quick_providers(config: Settings) -> tuple[str, ...]:
     """仅为已授权云识别选择服务。两条链路使用各自的密钥。"""
     providers = []
     if (config.quick_provider == "qwen" and config.qwen_api_key.get_secret_value().strip()
             and config.qwen_model.strip() and config.qwen_base_url.startswith("https://")):
         providers.append("qwen")
-    if ((config.quick_provider == "paddle" or config.quick_paddle_fallback)
-            and config.paddleocr_access_token.get_secret_value() and config.ai_api_key.get_secret_value()):
+    if (config.quick_provider == "paddle" or (providers and config.quick_paddle_fallback)) and paddle_available(config):
         providers.append("paddle")
     return tuple(providers)
 

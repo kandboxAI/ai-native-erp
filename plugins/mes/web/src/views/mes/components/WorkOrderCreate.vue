@@ -187,6 +187,7 @@ watch(visible, (value) => {
         operations: (data.operations || []).map((row, index) => ({
           ...operation(index + 1),
           ...row,
+          purchase_lines: (row.purchase_lines || []).map(line => ({ ...line })),
           assigned_user_id: row.assigned_user_id || "",
           work_center_name: row.work_center_name || "",
           workstation_name: row.workstation_name || "",
@@ -204,6 +205,10 @@ watch(visible, (value) => {
       }
       if (props.purpose === "copy" || props.purpose === "repair") {
         form.work_order_no = "";
+        form.operations.forEach(row => {
+          row.purchase_source_key = null;
+          row.purchase_lines = (row.purchase_lines || []).map(m => ({ ...m, source_key: null }));
+        });
         form.process_template_id = null;
         form.process_template_version_snapshot = null;
       }
@@ -223,7 +228,7 @@ watch(visible, (value) => {
     unit.value = props.initialOrder?.unit_name || "";
     productOption.value = undefined;
     productKeyword.value = "";
-    if (form.new_product) void loadUnits();
+    if (form.new_product || operationStep.value) void loadUnits();
     formRef.value?.clearValidate();
   }
 });
@@ -591,7 +596,10 @@ async function submit(publish = false) {
         type="info" :closable="false" show-icon
         title="全工序委外请从工艺档案选择一道委外执行的加工工序，回厂后必须检验。若我方需先采购材料，请在其前面添加下料工序。工单下单后，在采购管理 → 委外加工中选择供应商和供料方式。"
       />
-      <WorkOrderOperations v-if="operationStep" :editor="operationsEditor" />
+      <template v-if="operationStep">
+        <span v-if="unitError" role="alert">{{ unitError }} <el-button link @click="loadUnits">重试</el-button></span>
+        <WorkOrderOperations :editor="operationsEditor" :materials="purpose === 'edit' ? initialOrder?.cutting_materials || [] : []" :units="units" />
+      </template>
       <el-checkbox v-if="operationStep && purpose === 'edit' && !configurationLocked" v-model="refreshEquipmentRequirements">
         保存时同步当前工艺档案的设备要求
       </el-checkbox>

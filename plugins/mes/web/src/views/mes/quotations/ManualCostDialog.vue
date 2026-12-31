@@ -93,7 +93,6 @@ defineExpose({ open });
         :drafts="continuous ? filtered : [current]" :fields="fields" :form="current.form"
         :currency="currency" :unit="current.line.unit_name" :tooling="current.tooling"
         v-model:hidden="hidden" v-model:widths="widths" @activate="select" @preview="preview" />
-      <div v-if="current.line.engineering_note" class="summary">工程内部说明　{{ current.line.engineering_note }}</div>
     </template>
     <el-empty v-else description="没有匹配的货品" />
     <CostDrawingWindow ref="drawing" :quote-id="quoteId" :line="current?.line" />

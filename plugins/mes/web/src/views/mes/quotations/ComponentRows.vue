@@ -83,18 +83,16 @@ function navigate(e: KeyboardEvent) {
     if (input) { input.focus(); return; }
   }
 }
+defineExpose({ add });
 </script>
 
 <template>
   <tbody ref="panel" class="parts components" @click="emit('activate')" @focusin="emit('activate')" @keydown="navigate" @copy.stop>
-    <tr><td :colspan="headers.length">
+    <tr v-if="parts.length"><td :colspan="headers.length">
       <div class="bar">
-        <el-button v-if="!readonly" type="primary" link :disabled="disabled || parts.length >= 100" @click="add()">＋ 新增组件</el-button>
-        <template v-if="parts.length">
-          <el-button link @click="collapsed = !collapsed">{{ collapsed ? "展开" : "收起" }} {{ parts.length }} 个组件</el-button>
-          <span>数量填每件成品的用量 · 各档共用组件费用，开模费按各档成品数量分摊 · 仅内部可见</span>
-          <span v-if="!draft.material && draft.line.customer_material">成品沿用客户材料</span>
-        </template>
+        <el-button link @click="collapsed = !collapsed">{{ collapsed ? "展开" : "收起" }} {{ parts.length }} 个组件</el-button>
+        <span>数量填每件成品的用量 · 各档共用组件费用，开模费按各档成品数量分摊 · 仅内部可见</span>
+        <span v-if="!draft.material && draft.line.customer_material">成品沿用客户材料</span>
       </div>
     </td></tr>
     <template v-if="!collapsed">

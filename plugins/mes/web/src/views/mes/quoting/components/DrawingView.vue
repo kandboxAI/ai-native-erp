@@ -23,6 +23,7 @@ type DrawingPage = {
 const props = defineProps<{
   imageUrl: string;
   directImage?: boolean;
+  continuous?: boolean;
   page: DrawingPage;
   selected?: DrawingMark | null;
   loadImage?: (url: string) => Promise<Blob>;
@@ -94,6 +95,7 @@ function changeZoom(step: number, x = 0, y = 0) {
   moveTo(x + (offset.value.x - x) * ratio, y + (offset.value.y - y) * ratio);
 }
 function wheel(event: WheelEvent) {
+  if (props.continuous && !event.ctrlKey && !event.metaKey) return;
   if (!event.deltaY || !viewport.value || loading.value || error.value) return;
   event.preventDefault();
   const rect = viewport.value.getBoundingClientRect();
@@ -242,7 +244,7 @@ function imageFailed() {
       class="drawing-scroll"
       v-loading="loading"
       :class="{ dragging }"
-      aria-label="滚轮缩放，左键拖动平移，双击适应窗口"
+      :aria-label="continuous ? '滚轮翻看，Ctrl 加滚轮缩放，左键拖动平移，双击适应窗口' : '滚轮缩放，左键拖动平移，双击适应窗口'"
       @wheel="wheel"
       @pointerdown="startDrag"
       @pointermove="pan"

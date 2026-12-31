@@ -3,10 +3,15 @@ import draggable from "vuedraggable/src/vuedraggable";
 import RemoteSelect from "./RemoteSelect.vue";
 import ArchiveOperationPicker from "./ArchiveOperationPicker.vue";
 import CuttingMaterial from "./CuttingMaterial.vue";
+import CuttingReferences from "./CuttingReferences.vue";
+import type { MesCuttingMaterial } from "@plugins/mes/web/src/api/mes";
+import type { OperationDraft } from "../work-orders/operationDefinitions";
 import type { useWorkOrderOperations } from "../work-orders/useWorkOrderOperations";
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   editor: ReturnType<typeof useWorkOrderOperations>;
-}>();
+  materials?: MesCuttingMaterial[];
+  units?: { item_code: string; item_name: string }[];
+}>(), { materials: () => [], units: () => [] });
 const {
   form,
   configurationLocked,
@@ -34,9 +39,63 @@ const {
   removeOperation,
   addOperation,
 } = props.editor;
+
+function addMaterial(row: OperationDraft, ref?: MesCuttingMaterial) {
+  row.purchase_lines.push({
+    source_key: ref?.source_key ?? null,
+    material: ref?.material || null,
+    specification: ref?.specification || null,
+    usage: Number(ref?.usage || 1),
+    unit_code: ref ? ref.unit_code : props.units.find(u => u.item_code === unit.value)?.item_code || null,
+    is_quality_required: row.purchase_kind_key === "semi",
+  });
+}
+
+function expandLegacy(row: OperationDraft) {
+  const key = row.purchase_source_key || "main";
+  for (const ref of props.materials) {
+    addMaterial(row, ref);
+    if (ref.source_key === key) {
+      const line = row.purchase_lines[row.purchase_lines.length - 1];
+      line.material = row.purchase_material || line.material;
+      line.specification = row.purchase_specification || line.specification;
+      line.usage = row.purchase_usage || line.usage;
+      line.unit_code = row.purchase_unit_code || line.unit_code;
+    }
+  }
+  row.purchase_source_key = row.purchase_material = row.purchase_specification = row.purchase_unit_code = null;
+  row.purchase_usage = null;
+}
+
+function changePurchase(row: OperationDraft) {
+  row.is_quality_required = row.purchase_kind_key === "semi";
+  if (!row.purchase_kind_key) {
+    row.purchase_lines = [];
+    row.purchase_source_key = row.purchase_material = row.purchase_specification = row.purchase_unit_code = null;
+    row.purchase_usage = null;
+    return;
+  }
+  if (row.purchase_lines.length) {
+    row.purchase_lines.forEach(m => { m.is_quality_required = row.is_quality_required; });
+  } else if (!row.purchase_material && !row.purchase_source_key) {
+    props.materials.forEach(m => addMaterial(row, m));
+    if (!props.materials.length && props.units.length) {
+      addMaterial(row);
+      row.purchase_lines[0].material = form.material_name_snapshot || null;
+    }
+  }
+}
+
+function sourceName(key?: string | null) {
+  const m = props.materials.find(m => m.source_key === key);
+  if (!m) return "手工材料";
+  if (key === "main") return "主材料";
+  return [key?.startsWith("component:") ? "组件" : "附加材料", m.name, m.drawing_no].filter(Boolean).join(" · ");
+}
 </script>
 <template>
   <section class="work-order-operations" aria-label="工序配置表单">
+    <CuttingReferences :materials="materials" :quantity="form.planned_quantity" />
     <div class="section-heading">
       <div>
         <h3>
@@ -272,12 +331,10 @@ const {
                   <el-form-item label="按图采购下料">
                     <el-select
                       v-model="row.purchase_kind_key"
+                      :disabled="!row.purchase_kind_key && form.operations.some(op => !!op.purchase_kind_key)"
                       clearable
                       placeholder="普通工序（无需采购）"
-                      @change="
-                        row.is_quality_required =
-                          row.purchase_kind_key === 'semi'
-                      "
+                      @change="changePurchase(row)"
                     >
                       <el-option
                         label="外采原料（半成品，需质检）"
@@ -286,10 +343,62 @@ const {
                       <el-option label="毛坯料（免检）" value="blank" />
                     </el-select>
                   </el-form-item>
+                  <div v-if="row.purchase_kind_key && row.purchase_lines?.length" class="cutting-list">
+                    <div class="section-heading">
+                      <strong>下料清单（{{ row.purchase_lines.length }} 项）</strong>
+                      <el-button link type="primary" :disabled="configurationLocked || row.purchase_lines.length >= 300" @click="addMaterial(row)">＋ 添加材料</el-button>
+                    </div>
+                    <el-table :data="row.purchase_lines" border size="small" max-height="360">
+                      <el-table-column label="来源" min-width="128">
+                        <template #default="{ row: m }">{{ sourceName(m.source_key) }}</template>
+                      </el-table-column>
+                      <el-table-column label="下料材料" min-width="150">
+                        <template #default="{ row: m }">
+                          <CuttingMaterial v-model="m.material" :product-id="form.product_item_id" :disabled="configurationLocked" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="下料规格" min-width="160">
+                        <template #default="{ row: m }">
+                          <el-input v-model="m.specification" maxlength="128" placeholder="尺寸及加工余量" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="单件用量" width="102">
+                        <template #default="{ row: m }">
+                          <el-input-number v-model="m.usage" :min="0.001" :precision="3" :controls="false" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="单位" width="104">
+                        <template #default="{ row: m }">
+                          <el-select v-model="m.unit_code" filterable placeholder="请选择">
+                            <el-option v-for="u in units" :key="u.item_code" :label="u.item_name" :value="u.item_code" />
+                          </el-select>
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="下料总量" width="95">
+                        <template #default="{ row: m }">
+                          {{ m.usage ? Number(((row.planned_quantity || form.planned_quantity) * m.usage).toFixed(6)) : "—" }}
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="来料质检" width="81" align="center">
+                        <template #default="{ row: m }"><el-checkbox v-model="m.is_quality_required" /></template>
+                      </el-table-column>
+                      <el-table-column label="操作" width="65">
+                        <template #default="{ row: m, $index: i }">
+                          <el-button v-if="!m.source_key && row.purchase_lines.length > 1" link type="danger" @click="row.purchase_lines.splice(i, 1)">移除</el-button>
+                        </template>
+                      </el-table-column>
+                    </el-table>
+                    <small>开始下料后，全部材料一起进入待采购。可分开或合并采购，全部合格入库后完成下料。</small>
+                  </div>
+                  <template v-else-if="row.purchase_kind_key">
+                  <div v-if="materials.length > 1 && !configurationLocked" class="cutting-list">
+                    当前为旧版单项下料。
+                    <el-button link type="primary" @click="expandLegacy(row)">补齐全部报价材料</el-button>
+                  </div>
                   <el-form-item v-if="row.purchase_kind_key" label="下料材料">
                     <CuttingMaterial
                       v-model="row.purchase_material"
-                      :default-material="form.material_name_snapshot"
+                      :default-material="row.purchase_source_key && row.purchase_source_key !== 'main' ? null : form.material_name_snapshot"
                       :product-id="form.product_item_id"
                       :disabled="configurationLocked"
                     />
@@ -301,6 +410,20 @@ const {
                       placeholder="尺寸及加工余量"
                     />
                   </el-form-item>
+                  <el-form-item v-if="row.purchase_kind_key" label="单件用量">
+                    <el-input-number v-model="row.purchase_usage" :min="0.001" :precision="3" :controls="false" placeholder="1" />
+                  </el-form-item>
+                  <el-form-item v-if="row.purchase_kind_key && units.length" label="下料单位">
+                    <el-select v-model="row.purchase_unit_code" filterable :clearable="!row.purchase_source_key"
+                      :placeholder="row.purchase_source_key ? '请选择单位' : unit || '沿用工单单位'">
+                      <el-option v-for="u in units" :key="u.item_code" :label="u.item_name" :value="u.item_code" />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item v-if="row.purchase_kind_key" label="下料总量">
+                    {{ Number(((row.planned_quantity || form.planned_quantity) * (row.purchase_usage || 1)).toFixed(6)) }}
+                    {{ units.find(u => u.item_code === row.purchase_unit_code)?.item_name || (row.purchase_source_key ? '待选单位' : unit) }}
+                  </el-form-item>
+                  </template>
                   <el-form-item label="计划数量（可选）"
                     ><el-input-number
                       v-model="row.planned_quantity"
@@ -464,6 +587,12 @@ const {
   padding: 0;
   margin: 0;
   border: 0;
+}
+
+.cutting-list {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-bottom: 20px;
 }
 
 .operation-grid {

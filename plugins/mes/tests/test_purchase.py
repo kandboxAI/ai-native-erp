@@ -42,8 +42,8 @@ def store(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     metadata = MetaData()
     from app.modules.pur.models import SupplierCycle, StatementProfile, Statement, StatementLine
-    from app.modules.mes.models import MesProductionReport, MesProductionReportChange, MesOutsourceCancellation
-    for model in (SupplierCycle, StatementProfile, Statement, StatementLine, MesProductionReport, MesProductionReportChange,
+    from app.modules.mes.models import MesCuttingLine, MesProductionReport, MesProductionReportChange, MesOutsourceCancellation
+    for model in (MesCuttingLine, SupplierCycle, StatementProfile, Statement, StatementLine, MesProductionReport, MesProductionReportChange,
                   MesWorkOrder, MesOutsourceOrder, MesOutsourceCancellation, MesProcess, MesWorkOrderEvent, MesQualityInspection, MesWorkOrderOperation, MesOperationExecution, MesExecutionEvent,
                   MesOperationMaterialRequirement, MesInventoryPosting, PurchaseLine, PurchaseOrder, Receipt, MdItem):
         table = model.__table__.to_metadata(metadata)
@@ -181,7 +181,7 @@ def test_purchase_cycle(store, kind):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("mode", ["web", "mobile", "partial", "manual", "shortage", "approval", "pending"])
+@pytest.mark.parametrize("mode", ["web", "mobile", "partial", "manual", "shortage", "approval", "pending", "bundle"])
 def test_start_issues_purchase_lots_once(store, monkeypatch, mode):
     from app.modules.mes import api
     from app.modules.mes.service import service, repository
@@ -198,15 +198,35 @@ def test_start_issues_purchase_lots_once(store, monkeypatch, mode):
         with Session(store.engine) as db:
             op = db.get(MesWorkOrderOperation, task.id)
             op.purchase_kind_key, op.is_quality_required = "blank", False
+            if mode == "bundle":
+                from app.modules.mes.models import MesCuttingLine
+                op.purchase_source_key = "bundle"
+                for i in (1, 2):
+                    db.add(MesCuttingLine(org_id=user.org_id, operation_id=task.id, sequence_no=i,
+                        material=f"料{i}", usage=i, unit_code="piece", is_quality_required=False))
             db.add(following)
             next_id, version = following.id, following.version_no
             db.commit()
-        await pur.start(task.id, user)
-        await pur.purchase(store.body, user)
-        line = (await pur.listing(user, ""))[0]["lines"][0]
-        for number, qty in [("A", 6), ("B", 4)]:
-            await pur.receive(task.id, Arrival(line_id=line["id"], warehouse_id=store.warehouse,
-                              delivery_no=number, quantity=qty), user)
+        if mode == "bundle":
+            item = pur.stock.get_active_item.return_value
+            async def get_item(session, identifier):
+                return NS(**{**vars(item), "id": identifier})
+            pur.stock.get_active_item.side_effect = get_item
+            demands = await pur.listing(user, "")
+            await pur.start(demands[0]["id"], user)
+            for d in demands:
+                await pur.purchase(OrderInput(supplier_id=uuid4(), expected_on="2027-01-01",
+                    lines=[dict(source_id=d["id"], quantity=d["quantity"], unit_price=1, item_id=uuid4())]), user)
+            for d in await pur.listing(user, ""):
+                await pur.receive(d["id"], Arrival(line_id=d["lines"][0]["id"], warehouse_id=store.warehouse,
+                                  delivery_no="1", quantity=d["quantity"]), user)
+        else:
+            await pur.start(task.id, user)
+            await pur.purchase(store.body, user)
+            line = (await pur.listing(user, ""))[0]["lines"][0]
+            for number, qty in [("A", 6), ("B", 4)]:
+                await pur.receive(task.id, Arrival(line_id=line["id"], warehouse_id=store.warehouse,
+                                  delivery_no=number, quantity=qty), user)
         async with store.sessions() as db:
             op = db.session.get(MesWorkOrderOperation, task.id)
             batches = await issue_options(db, store.order, [op], [])
@@ -265,7 +285,10 @@ def test_start_issues_purchase_lots_once(store, monkeypatch, mode):
         with Session(store.engine) as db:
             postings = db.scalars(select(MesInventoryPosting)).all()
             assert db.get(MesWorkOrderOperation, next_id).status_code == ("pending" if failed else "in_progress")
-            assert db.scalar(select(MesOperationMaterialRequirement)).consumed_quantity == (0 if failed else 10)
+            if mode == "bundle":
+                assert sorted(r.consumed_quantity for r in db.scalars(select(MesOperationMaterialRequirement))) == [10, 20]
+            else:
+                assert db.scalar(select(MesOperationMaterialRequirement)).consumed_quantity == (0 if failed else 10)
             if failed:
                 assert len(postings) == (1 if mode == "pending" else 0)
                 return
@@ -277,6 +300,77 @@ def test_start_issues_purchase_lots_once(store, monkeypatch, mode):
             ops = await repository.work_order_operations(db, store.order.id)
             await require_material_issue(db, store.order, ops[1], ops, user)
             assert len(states) == len(postings)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("same_item", [True, False])
+def test_cutting_all_materials_in_one_operation(store, same_item):
+    from app.modules.mes.models import MesCuttingLine
+
+    async def run():
+        task, user = store.task, store.user
+        with Session(store.engine, expire_on_commit=False) as s:
+            op = s.get(MesWorkOrderOperation, task.id)
+            op.purchase_source_key = "bundle"
+            lines = [MesCuttingLine(org_id=user.org_id, operation_id=task.id, sequence_no=i,
+                material=f"材料{i}", usage=q, unit_code="piece", is_quality_required=i == 2)
+                for i, q in enumerate([1, 9], 1)]
+            s.add_all(lines)
+            s.commit()
+        a, b = lines
+        await pur.start(a.id, user)
+        demands = await pur.listing(user, "")
+        assert [(r["quantity"], r["status"]) for r in demands] == [(10, "in_progress"), (90, "in_progress")]
+        with pytest.raises(AppException):
+            await pur.start(b.id, user)
+        item = pur.stock.get_active_item.return_value
+        other = item if same_item else NS(**{**vars(item), "id": uuid4(), "item_no": "R2"})
+        async def get_item(session, identifier):
+            return item if identifier == item.id else other
+        pur.stock.get_active_item.side_effect = get_item
+        await pur.purchase(OrderInput(supplier_id=uuid4(), expected_on="2027-01-01",
+            lines=[dict(source_id=a.id, quantity=10, unit_price=1, item_id=item.id),
+                   dict(source_id=b.id, quantity=90, unit_price=2, item_id=other.id)]), user)
+        for demand in await pur.listing(user, ""):
+            await pur.receive(demand["id"], Arrival(line_id=demand["lines"][0]["id"],
+                warehouse_id=store.warehouse, delivery_no="1", quantity=demand["quantity"]), user)
+        partial = await pur.listing(user, "")
+        assert partial[0]["completed_count"] == 1 and partial[1]["status"] == "in_progress"
+        assert partial[0]["status"] == "completed"
+        with Session(store.engine) as s:
+            assert s.get(MesWorkOrderOperation, task.id).status_code == "in_progress"
+        await pur.receive(b.id, Inspection(receipt_id=partial[1]["lines"][0]["receipts"][0]["id"],
+            accepted_quantity=90, disposition_key="accept"), user, inspection=True)
+        async with store.sessions() as db:
+            op = db.session.get(MesWorkOrderOperation, task.id)
+            assert (op.status_code, op.good_quantity) == ("completed", 10)
+            reqs = db.session.scalars(select(MesOperationMaterialRequirement)).all()
+            assert sorted(r.required_quantity for r in reqs) == ([100] if same_item else [10, 90])
+            batches = await issue_options(db, store.order, [op], [])
+            assert len(batches) == 2 and all(row["operation_id"] == task.id for row in batches)
+    asyncio.run(run())
+
+
+def test_purchase_per_product_usage(store):
+    async def run():
+        with Session(store.engine) as s:
+            op = s.get(MesWorkOrderOperation, store.task.id)
+            op.purchase_usage, op.purchase_unit_code = D(9), "pack"
+            op.purchase_kind_key, op.is_quality_required = "blank", False
+            s.commit()
+        pur.stock.get_active_item.return_value.unit_code = "pack"
+        await pur.start(store.task.id, store.user)
+        with pytest.raises(AppException):
+            await pur.purchase(store.body, store.user)
+        store.body.lines[0].quantity = D(90)
+        await pur.purchase(store.body, store.user)
+        line = (await pur.listing(store.user, ""))[0]["lines"][0]
+        await pur.receive(store.task.id, Arrival(line_id=line["id"], warehouse_id=store.warehouse,
+            delivery_no="1", quantity=90), store.user)
+        with Session(store.engine) as s:
+            requirement = s.scalar(select(MesOperationMaterialRequirement))
+            assert (requirement.required_quantity, requirement.unit_code) == (90, "pack")
+            assert s.get(MesWorkOrderOperation, store.task.id).good_quantity == 10
     asyncio.run(run())
 
 

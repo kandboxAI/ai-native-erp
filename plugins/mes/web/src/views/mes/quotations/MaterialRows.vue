@@ -20,7 +20,10 @@ function search(query: string, done: (options: MaterialOption[]) => void) {
   done((props.library ?? []).filter(m =>
     [m.name, ...m.aliases, m.condition].some(v => v.toLowerCase().includes(key))));
 }
+const collapsed = ref(false);
 async function add() {
+  if (props.disabled || props.readonly || props.items.length >= 100) return;
+  collapsed.value = false;
   props.items.push({
     name: "", unit_name: "个", usage: 1,
     tier_prices: props.rows.slice(1).map(({ quantity }) => ({ quantity })),
@@ -32,26 +35,25 @@ async function add() {
 function subtotal(cents?: number) {
   return cents == null ? "—" : (cents / 100).toFixed(2);
 }
+defineExpose({ add });
 </script>
 
 <template>
   <tbody ref="panel" class="parts" @focusin="$emit('activate')" @click="$emit('activate')" @copy.stop>
-    <tr>
+    <tr v-if="items.length">
       <td :colspan="cols">
         <div class="part-panel">
           <div class="part-heading">
-            <el-button v-if="!readonly" type="primary" link :disabled="disabled || items.length >= 100"
-              @click="add">＋ 添加附加材料</el-button>
-            <strong v-else>附加材料</strong>
-            <template v-if="items.length">
-              <span>{{ items.length }} 项 · 单件合计（{{ currency }}）</span>
+            <el-button link @click="collapsed = !collapsed">{{ collapsed ? "展开" : "收起" }} {{ items.length }} 项附加材料</el-button>
+            <template v-if="!collapsed">
+              <span>单件合计（{{ currency }}）</span>
               <strong v-for="row in rows" :key="row.quantity">
                 {{ row.quantity }} {{ unit }}档　{{ subtotal(purchaseTotalCents(items, row.quantity)) }}
               </strong>
               <span v-if="!readonly">分档价留空沿用默认价，填 0 免收</span>
             </template>
           </div>
-          <div v-for="(item, i) in items" :key="i" class="part">
+          <div v-for="(item, i) in (collapsed ? [] : items)" :key="i" class="part">
             <b>{{ i + 1 }}</b>
             <label>材料名称 / 型号
               <span v-if="readonly">{{ item.name }}</span>

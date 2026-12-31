@@ -1377,6 +1377,32 @@ def test_manual_cost_to_unconfigured_production(sales, weight):
         assert session.scalar(select(MesWorkOrderOperation)) is None
 
 
+def test_quote_materials_reach_draft_without_prices_or_auto_purchase(sales):
+    quote = submit(sales)
+    params = dict(shape="round", diameter_mm=20, length_mm=50, density=2.8, price_per_kg=20)
+    rows = [dict(quantity=10, costs=dict(casting="2.80"))]
+    cost = dict(mode="process", parameters=params, rows=rows,
+        components=[dict(name="轴", material="钢", drawing_no="C1", usage=2, parameters=params, rows=rows)],
+        additional_materials=[dict(name="螺母", unit_name="个", usage=9, unit_price="0.1")])
+    request = EngineeringBody(version_no=quote["version_no"], lines=[dict(
+        id=quote["lines"][0]["id"], quoted_material="AL6082", weight_kg="0.2", manual_cost=cost)])
+    reviewed = run(quote_service.engineering(quote["id"], request, sales.user, submit=True))
+    first = run(quote_service.approve(quote["id"], approval(reviewed), sales.reviewer))
+    final = final_approval(submit_final_review(first, sales.user), sales.final)
+    command = body(final)
+    command.lines[0].unit_price = Decimal(final["lines"][0]["unit_price"])
+    order = approve_order(run(service.create(command, sales.actor)), sales)
+    run(service.release(order["id"], release_body(order, sales), sales.actor))
+    with Session(sales.engine) as session:
+        main, component, extra = session.scalar(select(MesWorkOrder)).cutting_materials_snapshot
+        assert main["material"] == "AL6082"
+        assert main["specification"] == component["specification"] == "Φ20 × 50 mm"
+        assert (component["drawing_no"], component["material"], Decimal(component["usage"])) == ("C1", "钢", 2)
+        assert (extra["material"], extra["unit_name"], Decimal(extra["usage"])) == ("螺母", "个", 9)
+        assert "price" not in str([main, component, extra])
+        assert session.scalar(select(MesWorkOrderOperation)) is None
+
+
 def test_matching_units_do_not_require_legacy_checkbox_and_material_reaches_production(sales):
     order = run(service.create(body(approved(sales)), sales.actor))
     order = approve_order(order, sales)

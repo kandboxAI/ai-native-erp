@@ -18,7 +18,7 @@ const directory = fileURLToPath(
 );
 const output = await build({
   stdin: {
-    contents: `export {default as Viewer} from "./ManualCostDialog.vue";export {tierAmount} from "./manualCost";export * as costSheet from "./costSheet";export {default as PartRows} from ${JSON.stringify(path.join(directory, "MaterialRows.vue"))};export {default as CostGrid} from ${JSON.stringify(path.join(directory, "ProcessCostGrid.vue"))};export {default as DrawingWindow} from ${JSON.stringify(path.join(directory, "CostDrawingWindow.vue"))};export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
+    contents: `export {default as Viewer} from "./ManualCostDialog.vue";export {tierAmount, commonCosts, unitCost} from "./manualCost";export {displayValue} from "./sheetValue";export * as costSheet from "./costSheet";export {default as PartRows} from ${JSON.stringify(path.join(directory, "MaterialRows.vue"))};export {default as CostGrid} from ${JSON.stringify(path.join(directory, "ProcessCostGrid.vue"))};export {default as DrawingWindow} from ${JSON.stringify(path.join(directory, "CostDrawingWindow.vue"))};export {default as Desk} from ${JSON.stringify(path.join(directory, "BatchManualCost.vue"))};export {default as Page} from ${JSON.stringify(path.join(directory, "QuotationPage.vue"))};export {default as Panel} from ${JSON.stringify(path.join(directory, "CncAdoptionPanel.vue"))};export {default as Workbench} from ${JSON.stringify(path.join(directory, "../quoting/index.vue"))};`,
     resolveDir: directory,
   },
   bundle: true,
@@ -34,7 +34,7 @@ const output = await build({
           "element-plus": `const record=t=>globalThis.__quotationFixture.messages.push(t);export const ElMessage=Object.assign(t=>globalThis.__quotationFixture.toasts.push(t),{error:record,success:record,warning:record});export const ElMessageBox={confirm:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';},prompt:async()=>{if(globalThis.__quotationFixture.cancel)throw 'cancel';return {value:globalThis.__quotationFixture.promptValue ?? ''};}};`,
           "@pureadmin/utils": `export const isFunction=value=>typeof value==='function';`,
           "vue-router": `export const useRoute=()=>globalThis.__quotationFixture.route;export const onBeforeRouteUpdate=guard=>{globalThis.__quotationFixture.routeGuard=guard};export const useRouter=()=>({push:async()=>{},replace:async target=>{const f=globalThis.__quotationFixture;f.replacements.push(target);f.onReplace?.(target);}});`,
-          "@/utils/http": `export const http={request:(...args)=>globalThis.__quotationFixture.request(...args)};`,
+          "@/utils/http": `export const http={request:(...args)=>globalThis.__quotationFixture.request(...args)};export const getHttpErrorMessage=(e,fallback)=>e.message||fallback;`,
           "@/utils/auth": `export const getToken=()=>({userId:'test-user'});export const hasPerms=key=>globalThis.__quotationFixture.principal.permissions.includes(key);`,
           "@/store/modules/user": `export const useUserStoreHook=()=>globalThis.__quotationFixture.principal;`,
           "@/utils/todoRefresh": `export const notifyTodosChanged=()=>{};`,
@@ -71,7 +71,7 @@ const output = await build({
         }));
         builder.onLoad({ filter: /\.vue$/ }, (args) => {
           if (
-            !/\/(QuotationPage|ManualCostDialog|BatchManualCost|ProcessCostGrid|MaterialRows|CostDrawingWindow|CncAdoptionPanel|quoting\/index)\.vue$/.test(
+            !/\/(QuotationPage|ManualCostDialog|BatchManualCost|ProcessCostGrid|MaterialRows|CostDrawingWindow|CostDrawingPreview|CncAdoptionPanel|quoting\/index)\.vue$/.test(
               args.path.replaceAll("\\", "/"),
             )
           )
@@ -98,6 +98,66 @@ new Function("require", "module", "exports", output.outputFiles[0].text)(
   module.exports,
 );
 const { Desk, Page, Panel, Workbench, DrawingWindow, CostGrid } = module.exports;
+
+test("单项和连续报价按当前档汇总主料、组件、附加材料及分摊，切换档位不改草稿", () => {
+  const { displayValue, commonCosts } = module.exports;
+  for (const kind of ["length_mm", "width_mm", "height_mm", "diameter_mm", "area"])
+    assert.equal(displayValue(145.632, kind), "146");
+  for (const continuous of [false, true]) {
+    const rows = reactive([10, 20].map(quantity => ({ quantity, costs: { cnc3: 400 } })));
+    const line = { id: "A", drawing_no: "A", engineering_note: "保留备注" };
+    const form = { shape: "block", length_mm: 100, width_mm: 100, height_mm: 100, density: 1, price_per_kg: 30 };
+    const materials = [{ usage: 2, unit_price: 5, tier_prices: [{ quantity: 20, unit_price: 3 }] }];
+    const components = [{ parameters: { ...form, price_per_kg: 5 }, usage: 2, rows: [{ quantity: 10, costs: { cnc3: 20 } }] }];
+    const draft = { line, form, materials, components, breakdown: rows, tooling: 600 };
+    const snapshot = JSON.stringify(draft);
+    const app = renderer.createApp(CostGrid, {
+      rows, line, form, tooling: 600, common: commonCosts(form, materials, components),
+      currentDraft: draft, drafts: continuous ? [draft] : undefined, currency: "CNY", unit: "件",
+    });
+    const grid = app.mount({ children: [] }).$.setupState;
+    try {
+      assert.deepEqual(grid.summary, { quantity: 10, material: "50.00", processing: "500.00", price: "550.00", total: "5500.00" });
+      grid.selection = { id: "A", tier: 1 };
+      assert.deepEqual(grid.summary, { quantity: 20, material: "46.00", processing: "470.00", price: "516.00", total: "10320.00" });
+      assert.equal(JSON.stringify(draft), snapshot);
+      rows[1].costs.cnc3 = 400.01;
+      assert.equal(grid.summary.total, "10320.20");
+    } finally { app.unmount(); }
+  }
+});
+
+test("历史直接报价仅展示已存价格，不倒推缺失的成本", () => {
+  const rows = [{ quantity: 10, costs: {} }];
+  const line = { id: "B", unit_price: 99.98 };
+  const app = renderer.createApp(CostGrid, {
+    rows, line, form: {}, readonly: true, drafts: [{ line, breakdown: rows }],
+    currency: "EUR", unit: "件",
+  });
+  const grid = app.mount({ children: [] }).$.setupState;
+  try {
+    assert.deepEqual(grid.summary, { quantity: 10, material: "—", processing: "—", price: "99.98", total: "999.80" });
+  } finally { app.unmount(); }
+});
+
+test("工序费用保留有效小数，表面处理各档自动计费、手填零和清空恢复", () => {
+  const { commonCosts, unitCost, displayValue, costSheet } = module.exports;
+  const fee = value => displayValue(value, "fee");
+  assert.deepEqual([240, "2.50", 0.01, 0, null].map(fee), ["240", "2.5", "0.01", "0", ""]);
+  const form = { surface_area_mm2: 144680.879003, surface_rate_per_m2: 2 };
+  const common = commonCosts(form);
+  const draft = { form, breakdown: [100, 250, 1000].map(quantity => ({ quantity, costs: { cnc3: 10 } })) };
+  const line = { draft, tier: 1 };
+  const prices = () => draft.breakdown.map(row => unitCost(row, undefined, common));
+  assert.equal(fee(common.surface), "0.29");
+  assert.deepEqual(prices(), [10.29, 10.29, 10.29]);
+  costSheet.writeCell(line, "surface", 2.5);
+  assert.deepEqual(prices(), [10.29, 12.5, 10.29]);
+  costSheet.writeCell(line, "surface", 0);
+  assert.deepEqual(prices(), [10.29, 10, 10.29]);
+  costSheet.writeCell(line, "surface", undefined);
+  assert.deepEqual(prices(), [10.29, 10.29, 10.29]);
+});
 module.exports.Viewer.render = module.exports.PartRows.render = CostGrid.render = DrawingWindow.render = Desk.render = Page.render = Panel.render = Workbench.render = () => null;
 const renderer = createRenderer({
   createElement: (tag) => ({ tag, children: [] }),
@@ -540,6 +600,20 @@ async function fixture(configure = () => {}) {
       data = { id: f.server.id };
     } else if (method === "get" && url.endsWith("/export-contact")) {
       data = { contact_name: "测试", contact_phone: "" };
+    } else if (method === "post" && url.endsWith("/quote/drawing-review/retry")) {
+      data = { lines: [{ id: options.data.line_id, recognition: { id: "retry", status_code: "queued" } }] };
+    } else if (method === "post" && url.endsWith("/quote/submit")) {
+      assert.equal(options.data.version_no, f.server.version_no);
+      f.server.status_code = "pending";
+      data = f.server;
+    } else if (method === "put" && url.endsWith("/quote") && f.server.status_code === "draft") {
+      if (f.saveWait) await f.saveWait;
+      f.server.version_no++;
+      f.server.lines[0].files = options.data.lines[0].files;
+      const item = options.data.lines[0];
+      f.server.lines[0].customer_material = item.customer_material;
+      if (item.confirm_recognition_id) f.server.lines[0].recognition.reviewed_at = "2026-12-30T09:00:00Z";
+      data = f.server;
     } else if (method === "get" && url.endsWith("/quote")) data = f.server;
     else throw Error(`unexpected request ${method} ${url}`);
     return { code: 0, data: clone(data) };
@@ -703,6 +777,184 @@ test("real panel selects every matching page and keeps stable selected ids", asy
     p.selectAll();
     await flush();
     assert.equal(p.selectedIds.length, 119);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("匹配主图后自动排队，提交只等草稿版本写入，不等识别", async () => {
+  let release;
+  const f = await fixture(state => {
+    state.saveWait = new Promise(resolve => { release = resolve; });
+    state.server.status_code = "draft";
+    state.server.customer_id = "customer";
+    state.server.lines.length = 1;
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    p.draft.lines[0].files = [{ attachment_id: "file", kind: "pdf", name: "P1.pdf", role_key: "drawing" }];
+    f.server.lines[0].recognition = { id: "task", status_code: "running" };
+    await flush();
+    await new Promise(resolve => setTimeout(resolve, 750));
+    assert.equal(f.calls.at(-1).data.review_drawings, true);
+    const submitting = p.run(() => p.action("submit"));
+    release();
+    await submitting;
+    assert.equal(f.calls.filter(c => c.method === "put").length, 1);
+    assert.equal(f.calls.find(c => c.url.endsWith("/submit")).data.version_no, 2);
+  } finally {
+    release();
+    f.cleanup();
+  }
+});
+
+test("上传后立即提交、识别失败或发现差异均可返回核对或继续提交", async () => {
+  for (const status of ["new", "failed", "completed"]) {
+    const f = await fixture(state => {
+      state.server.status_code = "draft";
+      state.server.customer_id = "customer";
+      state.server.lines.length = 1;
+      if (status !== "new") Object.assign(state.server.lines[0], {
+        files: [{ attachment_id: "file", kind: "pdf", name: "P1.pdf", role_key: "drawing" }],
+        recognition: { id: "task", status_code: status, quick_data: { material: "6061" } },
+      });
+    });
+    try {
+      const p = f.page;
+      p.mode = "sales";
+      if (status === "new") p.draft.lines[0].files = [{ attachment_id: "file", kind: "pdf", name: "P1.pdf", role_key: "drawing" }];
+      globalThis.__quotationFixture.cancel = true;
+      await p.run(() => p.action("submit"));
+      assert.ok(!f.calls.some(c => c.url.endsWith("/submit")));
+      globalThis.__quotationFixture.cancel = false;
+      await p.run(() => p.action("submit"));
+      assert.equal(f.calls.find(c => c.url.endsWith("/submit")).data.lines[0].customer_material, "6082");
+      assert.equal(p.showDrawingReview, false);
+      assert.ok(!f.calls.some(c => c.method === "put"));
+    } finally {
+      f.cleanup();
+    }
+  }
+});
+
+test("图纸审核进度按整单主文件统计，跨页、筛选、重试和换图时保持准确", async () => {
+  const f = await fixture(state => {
+    state.server.status_code = "draft";
+    const statuses = ["completed", "running", "queued", "failed", "cancelled"];
+    statuses.forEach((status, i) => {
+      const line = state.server.lines[i * 21];
+      line.files = [{ attachment_id: line.id, kind: "pdf", role_key: "drawing" }];
+      line.recognition = { id: line.id, status_code: status, quick_data: { material: "6061" } };
+    });
+    state.server.lines[1].files = [{ attachment_id: "extra", kind: "other", role_key: "extra" }];
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    p.lineKeyword = "不存在的图号";
+    assert.equal(p.visibleLines.length, 0);
+    assert.deepEqual(p.reviewProgress, { total: 5, completed: 1, running: 1, queued: 1,
+      failed: 2, check: 1, waiting: 0, percent: 20 });
+    await p.retryDrawing(p.draft.lines[63]);
+    assert.equal(p.reviewProgress.queued, 2);
+    assert.equal(p.reviewProgress.failed, 1);
+    for (const line of p.draft.lines.filter(l => l.recognition)) {
+      line.recognition = { id: line.id, status_code: "completed", quick_data: { material: "6082" } };
+    }
+    assert.equal(p.reviewProgress.percent, 100);
+    assert.equal(p.reviewProgress.check, 0);
+    p.draft.lines[0].files[0].attachment_id = "replacement";
+    assert.equal(p.reviewProgress.waiting, 1);
+    assert.equal(p.reviewProgress.percent, 80);
+    p.draft.status_code = "pending";
+    assert.equal(p.reviewProgress, undefined);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("已完成但无有效参数的货品不提供手动补识别", async () => {
+  const f = await fixture(state => {
+    state.server.status_code = "draft";
+    state.server.customer_id = "customer";
+    Object.assign(state.server.lines[0], {
+      files: [{ attachment_id: "drawing", kind: "pdf", role_key: "drawing" }],
+      recognition: { id: "empty", status_code: "completed", quick_data: {} },
+    });
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    const first = p.draft.lines[0];
+    assert.equal(p.drawingStatus(first).label, "无可用参数");
+    assert.equal(p.canRetryDrawing(first), false);
+    await p.run(() => p.retryDrawing(first));
+    assert.ok(!f.calls.some(c => c.url.endsWith("/drawing-review/retry")));
+    assert.equal(first.recognition.status_code, "completed");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("草稿单行重试保留未保存输入，其他货品不重新识别", async () => {
+  const f = await fixture(state => {
+    state.server.status_code = "draft";
+    state.server.customer_id = "customer";
+    state.server.lines.length = 2;
+    for (const line of state.server.lines) Object.assign(line, {
+      files: [{ attachment_id: line.id, kind: "pdf", name: "P1.pdf", role_key: "drawing" }],
+      recognition: { id: line.id + "-failed", status_code: "failed" },
+    });
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    const [first, second] = p.draft.lines;
+    first.customer_material = "6061";
+    assert.equal(p.canRetryDrawing(first), true);
+    await p.run(() => p.retryDrawing(first));
+    assert.deepEqual(f.calls.at(-1).data, { version_no: 1, line_id: first.id, recognition_id: first.id + "-failed" });
+    assert.equal(first.customer_material, "6061");
+    assert.equal(first.recognition.status_code, "queued");
+    assert.equal(p.canRetryDrawing(first), false);
+    assert.equal(second.recognition.status_code, "failed");
+    assert.equal(p.canRetryDrawing(second), true);
+    second.files[0].attachment_id = "replacement";
+    assert.equal(p.canRetryDrawing(second), false);
+    assert.ok(!f.calls.some(c => c.method === "put"));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("业务员仅凭询价管理权限审核草稿，确认前不自动覆盖客户要求", async () => {
+  const f = await fixture(state => {
+    state.principal.permissions = ["mes:quotation:list", "mes:quotation:manage"];
+    state.server.customer_id = "customer";
+    state.server.status_code = "draft";
+    state.server.lines.length = 1;
+    Object.assign(state.server.lines[0], {
+      files: [{ attachment_id: "file", kind: "pdf", name: "P1.pdf", role_key: "drawing" }],
+      recognition: { id: "task", status_code: "completed", quick_data: { material: "6061" } },
+    });
+  });
+  try {
+    const p = f.page;
+    p.mode = "sales";
+    assert.equal(p.price, false);
+    assert.equal(p.showDrawingReview, true);
+    assert.equal(p.canRetryDrawing(p.draft.lines[0]), false);
+    p.onlyDrawingIssues = true;
+    assert.equal(p.visibleLines.length, 1);
+    p.reviewRow = p.visibleLines[0];
+    assert.equal(p.reviewRow.customer_material, "6082");
+    assert.equal(p.drawingStatus(p.reviewRow).label, "1 项差异");
+    await p.confirmDrawing({ customer_material: "6061" });
+    assert.equal(f.calls.at(-1).data.lines[0].confirm_recognition_id, "task");
+    assert.equal(p.draft.lines[0].customer_material, "6061");
+    assert.equal(p.visibleLines.length, 0);
+    assert.equal(p.drawingStatus(p.draft.lines[0]).confirmed, true);
   } finally {
     f.cleanup();
   }
@@ -1796,6 +2048,45 @@ test("铸造件可不填毛坯和净重，按档保存，只更新当前货品�
   }
 });
 
+test("核价副屏按货品连续展示主图、补充图和多页 PDF，滚回时复用页码", async () => {
+  const paths = [];
+  globalThis.__quotationFixture = {
+    principal: { userId: "U" },
+    request: async (_, path) => {
+      paths.push(path);
+      return { code: 0, data: { pages: [{ number: 1 }, { number: 2 }] } };
+    },
+  };
+  const line = reactive({ id: "L", files: [
+    { kind: "pdf", name: "B.pdf", attachment_id: "b" },
+    { kind: "model", name: "A.stp" },
+    { kind: "pdf", name: "A.pdf", role_key: "drawing", attachment_id: "a" },
+    { kind: "other", name: "C.PNG", attachment_id: "c" },
+  ] });
+  const app = renderer.createApp(DrawingWindow, { line, quoteId: "Q" });
+  const state = app.mount({ children: [] }).$.setupState;
+  let preview;
+  try {
+    assert.deepEqual(state.drawings.map(f => f.name), ["A.pdf", "B.pdf", "C.PNG"]);
+    const component = state.CostDrawingPreview;
+    component.render = () => null;
+    preview = renderer.createApp(component, { file: state.drawings[0], index: 0, lineId: "L", quoteId: "Q" });
+    const view = preview.mount({ children: [] }).$.setupState;
+    assert.equal(paths.length, 0);
+    view.visibility(0, true);
+    await flush();
+    assert.deepEqual(view.pages.map(p => p.number), [1, 2]);
+    view.visibility(0, false);
+    view.visibility(1, true);
+    view.visibility(0, true);
+    assert.deepEqual(paths, ["/api/mes/quotations/Q/lines/L/files/a/preview"]);
+  } finally {
+    preview?.unmount();
+    app.unmount();
+    delete globalThis.__quotationFixture;
+  }
+});
+
 test("核价图纸窗口按需打开、复用，跟随货品并在离开工作台时关闭", async () => {
   const props = reactive({ quoteId: "Q", line: { drawing_no: "A" } });
   const messages = [];
@@ -2285,7 +2576,9 @@ test("自动识别只回填空白货品，已开填的行保留手工值，失�
     assert.equal(desk.rows[1].material,"铜");
     assert.equal(desk.dirty[1], false);
     assert.equal(desk.rows[1].form.surface_area_mm2,9000);
+    assert.equal(desk.canAdoptQuick, true);
     desk.acceptSuggestions(desk.current);
+    assert.equal(desk.canAdoptQuick, false);
     assert.equal(desk.current.material,"手填铝");
     assert.equal(desk.current.line.weight_kg,5);
   } finally { app.unmount(); f.app?.unmount(); }
@@ -2319,7 +2612,16 @@ test("快速识别完成后补齐核价参数，跨数量档按面积计费且�
     assert.equal(row.form.length_mm,45);
     assert.equal(row.line.weight_kg,0.27);
     assert.equal(row.form.surface_area_mm2,144684.734304);
-    assert.match(desk.quickInfo,/喷涂/);
+    const facts = Object.fromEntries(desk.quickInfo.map(({label, value}) => [label, value]));
+    assert.equal(facts["表面处理"], "喷涂");
+    assert.equal(facts["表面积"], "144685 mm²");
+    assert.equal(facts["净尺寸"], "40.0 × 20.0 × 10.0 mm");
+    assert.equal(facts["推荐毛坯"], "45 × 25 × 15 mm");
+    row.form.surface_area_mm2 = undefined;
+    assert.equal(desk.canAdoptQuick, true);
+    desk.acceptSuggestions(row);
+    assert.equal(row.form.surface_area_mm2, 144684.734304);
+    assert.equal(desk.canAdoptQuick, false);
     row.form.surface_rate_per_m2 = 100;
     assert.equal(desk.commonAmount.surface,14.47);
     assert.equal(desk.result.unit_price,"25.38");
@@ -2362,6 +2664,28 @@ test("铸件识别后不自动算毛坯费，补选密度联动净重，手填�
     await flush();
     assert.equal(row.line.weight_kg,1.1);
     assert.equal(desk.result.unit_price,"214.47");
+    row.line.unit_price = 214.47;
+    row.material = "AL6061-T6板";
+    row.form.price_per_kg = 3.94;
+    await flush();
+    assert.equal(row.form.length_mm, undefined);
+    assert.equal(desk.canAdoptQuick, true);
+    desk.acceptSuggestions(row);
+    assert.deepEqual([row.form.length_mm,row.form.width_mm,row.form.height_mm], [150,155,155]);
+    assert.equal(desk.canAdoptQuick, false);
+    row.form.length_mm = 160;
+    row.form.width_mm = undefined;
+    assert.equal(desk.canAdoptQuick, true);
+    desk.acceptSuggestions(row);
+    assert.deepEqual([row.form.length_mm,row.form.width_mm,row.form.height_mm], [160,155,155]);
+    assert.equal(row.line.weight_kg, 1.1);
+    assert.equal(row.breakdown[0].costs.casting, 200);
+    assert.equal(row.material, "AL6061-T6板");
+    assert.equal(row.line.unit_price, 214.47);
+    assert.equal(lines[0].unit_price, null);
+    row.form.shape = "round";
+    row.form.length_mm = undefined;
+    assert.equal(desk.canAdoptQuick, false);
   } finally { app.unmount(); f.cleanup(); }
 });
 

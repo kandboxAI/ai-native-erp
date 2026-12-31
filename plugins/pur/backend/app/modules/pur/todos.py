@@ -17,6 +17,7 @@ async def load(user, limit, *, keyword=""):
                     continue
                 rows = await provider.rows(session, user, permission, open_only=True, keyword=keyword)
                 grouped = group(await repository.details(session, provider.key, [r.id for r in rows], user, permission))
+                pending_groups = set()
                 for row in rows:
                     lines = list(grouped[row.id].values())
                     summary = row.summary()
@@ -32,6 +33,11 @@ async def load(user, limit, *, keyword=""):
                             label = "待重新采购" if closed else "待收货"
                     elif permission == MANAGE:
                         label = "待采购" if summary["status"] == "in_progress" else "待下料"
+                    if label == "待下料" and summary.get("cutting_operation_id"):
+                        group_id = summary["cutting_operation_id"]
+                        if group_id in pending_groups:
+                            continue
+                        pending_groups.add(group_id)
                     if label:
                         items.append(TodoItem(id=f"pur:{row.id}:{permission}", title=f"{row.number} · {summary['product']}",
                             description=label, arrived_at=summary["updated_at"],

@@ -2,6 +2,8 @@
 from .archive_binding import prepare_operations
 from http import HTTPStatus
 
+from .purchase_repository import cutting_lines
+from .cutting_materials import save_cutting_lines, line_values
 from app.core.exceptions import AppException
 from app.framework.db.models import utc_now
 from app.framework.db.session import get_session_context
@@ -55,6 +57,7 @@ class OrderService:
         async with get_session_context() as session:
             order = await self._get(session, order_id, user, permission="mes:work_order:list", lock=False)
             operations = await repository.work_order_operations(session, order.id)
+            materials = await cutting_lines(session, operations)
             names = await user_display_names(session, {row.assigned_user_id for row in operations if row.assigned_user_id})
             from .inventory_service import inventory_service
             suggestion = None
@@ -67,6 +70,7 @@ class OrderService:
                 "due_at": order.due_at.isoformat() if order.due_at else None, "note": order.note, "version_no": order.version_no,
                 "status_code": order.status_code, "publish": False,
                 "processing_type_code": order.processing_type_code,
+                "cutting_materials": getattr(order, "cutting_materials_snapshot", None) or [],
                 **{field: getattr(order, field, None) for field in ("product_note", "material_name_snapshot", "heat_treatment_snapshot", "surface_treatment_snapshot", "process_requirement_snapshot", "outsourced_due_at")},
                 "source_work_order_id": str(order.source_work_order_id) if order.source_work_order_id else None,
                 "process_template_id": str(order.process_template_id) if order.process_template_id else None,
@@ -80,6 +84,9 @@ class OrderService:
                     "assigned_user_name": names.get(row.assigned_user_id),
                     "purchase_kind_key": row.purchase_kind_key, "purchase_material": row.purchase_material,
                     "purchase_specification": row.purchase_specification,
+                    "purchase_usage": float(row.purchase_usage) if row.purchase_usage is not None else None, "purchase_unit_code": row.purchase_unit_code,
+                    "purchase_source_key": row.purchase_source_key,
+                    "purchase_lines": [dict(m, usage=float(m["usage"])) for m in line_values(materials.get(row.id, []))],
                     "is_quality_required": row.is_quality_required, "operation_description": row.operation_description} for row in operations]}
 
     async def update_descriptions(self, order_id, body, user):
@@ -149,11 +156,13 @@ class OrderService:
                 if body.product_item_id != order.product_item_id or body.planned_quantity != order.planned_quantity or body.work_order_no != order.work_order_no:
                     raise _conflict("已有执行记录，只能调整交期、优先级和说明")
                 current = await repository.work_order_operations(session, order.id)
+                materials = await cutting_lines(session, current)
                 def signature(row, existing):
                     return (row.operation_no, row.operation_name_snapshot if existing else row.operation_name,
                         row.planned_quantity or order.planned_quantity, (row.work_center_name_snapshot if existing else row.work_center_name) or None,
                         (row.workstation_name_snapshot if existing else row.workstation_name) or None, row.assigned_user_id,
-                        row.purchase_kind_key, row.purchase_material, row.purchase_specification, row.is_quality_required, row.operation_description or None,
+                        row.purchase_kind_key, row.purchase_material, row.purchase_specification, row.purchase_usage, row.purchase_unit_code, row.purchase_source_key, row.is_quality_required, row.operation_description or None,
+                        line_values(materials.get(row.id, []) if existing else row.purchase_lines),
                         getattr(row, "process_id", None), getattr(row, "equipment_id", None), getattr(row, "requirement_id", None),
                         getattr(row, "standard_minutes_per_unit", None))
                 if [signature(row, True) for row in current] != [signature(row, False) for row in body.operations]:
@@ -169,6 +178,8 @@ class OrderService:
                 item = await get_active_item(session, body.product_item_id)
                 if item is None:
                     raise AppException("产品不存在或未启用")
+                from .cutting_materials import prepare_cutting
+                await prepare_cutting(body, item.unit_code, order.cutting_materials_snapshot)
                 if order.source_work_order_id and (body.product_item_id != order.product_item_id or body.planned_quantity > order.planned_quantity):
                     raise AppException("返修产品不能更换，返修数量只能减少")
                 for operation in body.operations:
@@ -181,12 +192,14 @@ class OrderService:
                     for operation, binding in zip(body.operations, bindings, strict=True):
                         if binding.get("is_equipment_required_snapshot") is False and (operation.equipment_id or operation.workstation_name):
                             raise _conflict(f"工序 {operation.operation_no}（{operation.operation_name}）不占本厂设备，请先清除指定的设备和工作站")
+                materials = await cutting_lines(session, old)
                 def configuration(row, existing):
                     return (row.operation_no, row.operation_name_snapshot if existing else row.operation_name,
                         row.planned_quantity if existing else row.planned_quantity or body.planned_quantity,
                         (row.work_center_name_snapshot if existing else row.work_center_name) or None,
                         (row.workstation_name_snapshot if existing else row.workstation_name) or None,
-                        row.assigned_user_id, row.purchase_kind_key, row.purchase_material, row.purchase_specification, row.is_quality_required, row.operation_description or None,
+                        row.assigned_user_id, row.purchase_kind_key, row.purchase_material, row.purchase_specification, row.purchase_usage, row.purchase_unit_code, row.purchase_source_key, row.is_quality_required, row.operation_description or None,
+                        line_values(materials.get(row.id, []) if existing else row.purchase_lines),
                         getattr(row, "process_id", None), getattr(row, "equipment_id", None), getattr(row, "requirement_id", None),
                         getattr(row, "standard_minutes_per_unit", None))
                 changed = body.product_item_id != order.product_item_id or body.planned_quantity != order.planned_quantity or [configuration(row, True) for row in old] != [configuration(row, False) for row in body.operations]
@@ -224,11 +237,16 @@ class OrderService:
                         operation_description=row.operation_description, assigned_user_id=row.assigned_user_id, is_quality_required=row.is_quality_required,
                         purchase_kind_key=row.purchase_kind_key, purchase_material=row.purchase_material,
                         purchase_specification=row.purchase_specification,
+                        purchase_usage=row.purchase_usage, purchase_unit_code=row.purchase_unit_code,
+                        purchase_source_key=row.purchase_source_key,
                         assigned_production_person_id=assigned_person,
                         priority_code=body.priority_code,
                         status_code="draft" if order.status_code == "draft" else "dispatched" if assigned_person or row.assigned_user_id else "pending",
                         created_by=user.user_id, updated_by=user.user_id)
                     repository.add(session, task)
+                    if row.purchase_lines:
+                        await session.flush()
+                        save_cutting_lines(session, task, row, user)
             order.due_at, order.priority_code, order.note = body.due_at, body.priority_code, body.note
             # Update dispatch priority for all current tasks, retaining historic configurations.
             await session.flush()
@@ -292,8 +310,10 @@ class OrderService:
             if any(getattr(op, "purchase_kind_key", None) for op in operations):
                 from .inventory_repository import inventory_repository
                 requirements = await inventory_repository.requirements(session, order.id)
-                issued = {r.operation_id for r in requirements if r.consumed_quantity >= r.required_quantity}
-                if any(op.purchase_kind_key and op.id not in issued for op in operations):
+                purchase_ids = {op.id for op in operations if op.purchase_kind_key}
+                if (not purchase_ids.issubset({r.operation_id for r in requirements}) or
+                        any(r.operation_id in purchase_ids and r.consumed_quantity < r.required_quantity
+                            for r in requirements)):
                     raise _conflict("请先足额领用本工单的采购材料")
             await ensure_order_complete(session,order)
             order.status_code, order.closed_at, order.closed_by = "completed", utc_now(), user.user_id

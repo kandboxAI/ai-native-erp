@@ -39,12 +39,35 @@ const planDrawings = (lines, files, target, mode = "add", custom = limits, assig
 const line = (drawing_no = "") => ({ ...api.newLine(), drawing_no });
 const file = (name, size = 20) => ({ name, size });
 
+const { reviewStatus, requirementsOf, compareDrawing } = load("../src/views/mes/quotations/drawingReview.ts", {});
+test("drawing review checks translated requirements, partial dimensions and changed originals", () => {
+  const original = { ...line("D1"), customer_material: "AL 6061-T6", customer_dimensions: "120x80x12.00 mm",
+    heat_treatment: "调质", surface_treatment: "阳极氧化", files: [{ role_key: "drawing", attachment_id: "f1" }] };
+  const data = { material: "Al6061-T6", bounds: [120, 80, 12], treatment: "Anodizing", heat_treatment: "Quenching and tempering" };
+  const current = { ...original, recognition: { status_code: "completed", quick_data: data } };
+  assert.equal(reviewStatus(current, original).label, "未发现差异");
+  const mismatch = { ...current, customer_material: "AL6061-T4", surface_treatment: "硬质阳极氧化" };
+  assert.equal(reviewStatus(mismatch, original).mismatches.join(), "customer_material,surface_treatment");
+  const confirmed = { ...current, recognition: { ...current.recognition, reviewed_at: "2026-12-30" } };
+  assert.equal(reviewStatus(confirmed, original).confirmed, true);
+  assert.equal(reviewStatus({ ...confirmed, heat_treatment: "淬火" }, original).confirmed, false);
+  assert.equal(reviewStatus({ ...confirmed, files: [] }, original).data, undefined);
+  const fields = compareDrawing(requirementsOf(original), { bounds: [120, 80, null] });
+  assert.equal(fields[1].state, "尺寸不全");
+  assert.equal(fields[2].state, "未识别");
+  assert.equal(compareDrawing(requirementsOf({ ...original, customer_dimensions: "Φ30" }),
+    { diameter_mm: 30, bounds: [30, 30, 80] })[1].state, "一致");
+  assert.equal(compareDrawing(requirementsOf(original), { bounds: [12, 80, 120] })[1].state, "有差异");
+  assert.equal(compareDrawing(requirementsOf(original), { treatment: "Anodizing 25 µm" })[2].state, "有差异");
+});
+
 test("Excel creation reuses the initial A revision row and preserves an existing drawing revision", () => {
   const items = [
     {
       row_no: 2,
       drawing_no: "NEW",
       description: "新货品",
+      customer_dimensions: "10×20×30",
       heat_treatment: "调质",
       quantity: 2,
       customer_material: "钢",
@@ -61,7 +84,7 @@ test("Excel creation reuses the initial A revision row and preserves an existing
       note: "",
     },
   ];
-  const existing = { ...line("EXISTING"), drawing_revision: "B", heat_treatment: "退火", weight_kg: 0.125 };
+  const existing = { ...line("EXISTING"), drawing_revision: "B", heat_treatment: "退火", weight_kg: 0.125, customer_dimensions: "Φ12" };
   const result = mergeExcel([line(), existing], items);
   assert.equal(result.lines.length, 2);
   assert.equal(result.lines[0].drawing_revision, "A");
@@ -69,6 +92,7 @@ test("Excel creation reuses the initial A revision row and preserves an existing
   assert.equal(existing.drawing_revision, "B");
   assert.deepEqual(api.requirements({ lines: result.lines }).lines.map(row => row.heat_treatment), ["调质", "退火"]);
   assert.equal(result.lines[1].weight_kg, 0.125);
+  assert.equal(api.requirements({ lines: result.lines }).lines.map(row => row.customer_dimensions).join(), "10×20×30,Φ12");
   assert.ok(!("weight_kg" in api.requirements({ lines: result.lines }).lines[1]));
 });
 

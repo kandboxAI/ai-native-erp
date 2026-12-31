@@ -114,7 +114,7 @@ def test_step_retry_is_limited_to_one_declared_solid(tmp_path, monkeypatch, mode
         assert count == 1
         source.write_text(data, encoding="ascii")
     original = source.read_bytes()
-    cfg = SimpleNamespace(hoops_exchange_path="" if mode == "no_sdk" else sys.executable,
+    cfg = SimpleNamespace(cad_engine="auto", hoops_exchange_path="" if mode == "no_sdk" else sys.executable,
                           analysis_timeout_seconds=60)
     calls = []
 

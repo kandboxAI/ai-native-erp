@@ -1,5 +1,6 @@
 import base64
 import json
+import random
 import re
 import time
 from decimal import Decimal, ROUND_HALF_UP
@@ -8,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from . import vision
-from .cancellation import check_cancelled
+from .cancellation import check_cancelled, stop_event
 from .config import planner, plan_targets, settings
 from .observability import cloud_request, error_metadata, event
 from .schemas import AIExtraction, AIProcessPlan, DrawingFacts, QuickExtraction, Specs
@@ -576,15 +577,16 @@ def extract_requirements(
         if workers > 1 and progress:
             progress(f"千问并行识别图纸 0/{len(pages)} 页")
 
-        def request_batch(start, batch, retry):
+        def request_once(start, batch, retry):
             numbers = list(range(start + 1, start + len(batch) + 1))
             if workers == 1 and progress and numbers:
                 progress(f"{'千问' if qwen else 'AI'}识别图纸 {numbers[0]}-{numbers[-1]}/{len(pages)} 页" + ("（单页重试）" if retry else ""))
             batch_started = time.monotonic()
+            phase = "local"
             try:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise ValueError("AI 总处理时间已超过配置")
+                    raise httpx.ReadTimeout("AI 总处理时间已超过配置")
                 payload = {
                     "model": config.ai_model,
                     "messages": [{"role": "user", "content": build_content(
@@ -609,11 +611,12 @@ def extract_requirements(
                     hit = vision.cached(cache_key)
                     if hit is not None:
                         event("ai.vision_cache_hit", pages=numbers)
-                        return batch_started, DrawingFacts.model_validate_json(hit), None, None
+                        return batch_started, DrawingFacts.model_validate_json(hit), None, None, None
                 del encoded
                 check_cancelled()
                 if request_bytes > config.ai_request_max_mb * 1024**2:
                     raise ValueError("图纸批次超过视觉接口请求大小限制，请拆分文件")
+                phase = "api_error"
                 response = cloud_request(
                     client,
                     "POST",
@@ -626,13 +629,14 @@ def extract_requirements(
                     timeout=httpx.Timeout(min(config.ai_request_timeout, remaining), connect=15),
                 )
                 response.raise_for_status()
+                phase = "invalid_response"
                 response_data = response.json()
-                if not isinstance(response_data, dict) or not response_data.get("choices"):
+                if not isinstance(response_data, dict) or not isinstance(response_data.get("choices"), list) or not response_data["choices"]:
                     raise ValueError("模型未返回识别内容")
                 choice = response_data["choices"][0]
                 if not isinstance(choice, dict) or not isinstance(choice.get("message"), dict):
                     raise ValueError("模型返回内容格式异常")
-                usage = response_data.get("usage") or {}
+                usage = response_data.get("usage") if isinstance(response_data.get("usage"), dict) else {}
                 event(
                     "ai.output_received",
                     pages=numbers,
@@ -647,14 +651,43 @@ def extract_requirements(
                 if choice.get("finish_reason") != "stop":
                     raise ValueError("模型未完整输出 JSON，本批结果不进入制造要求")
                 schema = DrawingFacts if facts_only else QuickExtraction if quick else AIExtraction
-                extraction = schema.model_validate_json(choice["message"]["content"])
-                return batch_started, extraction, cache_key, None
-            except (ValueError, KeyError, httpx.HTTPError) as exc:
-                return batch_started, None, None, exc
+                content = choice["message"].get("content")
+                if not isinstance(content, str):
+                    raise ValueError("模型返回内容格式异常")
+                extraction = schema.model_validate_json(content)
+                if qwen and "facts" not in extraction.model_fields_set:
+                    raise ValueError("模型返回缺少 facts 数组")
+                return batch_started, extraction, cache_key, None, None
+            except (ValueError, KeyError, httpx.HTTPError, TimeoutError) as exc:
+                reason = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else phase
+                return batch_started, None, None, exc, reason
+
+        def request_batch(start, batch, retry):
+            response = request_once(start, batch, retry)
+            if not (quick and qwen):
+                return response
+            for attempt in range(2):
+                error = response[3]
+                if not isinstance(error, httpx.HTTPStatusError) or error.response.status_code != 429:
+                    break
+                after = error.response.headers.get("Retry-After", "").strip()
+                delay = max(2 ** (attempt + 1), float(after) if after.isdecimal() else 0) + random.random()
+                if time.monotonic() + delay >= deadline:
+                    break
+                event("quick.rate_limited", level="WARNING", provider="qwen",
+                      retry=attempt + 1, delay_seconds=round(delay, 2))
+                signal = stop_event.get()
+                if signal is None:
+                    time.sleep(delay)
+                else:
+                    signal.wait(delay)
+                check_cancelled()
+                response = request_once(start, batch, retry)
+            return response
 
         for (start, batch, retry), response in vision.schedule(batches, request_batch, workers):
             check_cancelled()
-            batch_started, extraction, cache_key, failure = response
+            batch_started, extraction, cache_key, failure, reason = response
             numbers = list(range(start + 1, start + len(batch) + 1))
             batch_label = f"第 {numbers[0]} 至 {numbers[-1]} 页" if numbers else "模型几何"
             try:
@@ -759,9 +792,10 @@ def extract_requirements(
                     warning_count=len(extraction.warnings),
                     elapsed_ms=round((time.monotonic() - batch_started) * 1000),
                 )
-            except (ValueError, KeyError, httpx.HTTPError) as error:
+            except (ValueError, KeyError, httpx.HTTPError, TimeoutError) as error:
                 event(
                     "ai.batch_failed",
+                    reason=reason or "local",
                     level="ERROR",
                     pages=numbers,
                     elapsed_ms=round((time.monotonic() - batch_started) * 1000),
@@ -775,23 +809,25 @@ def extract_requirements(
                     else error_metadata(error)["error_message"][:300]
                 )
                 # 千问单页失败直接交给备用链路，配置或鉴权错误不再逐页重复请求。
-                permanent = isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403, 404)
+                permanent = isinstance(error, httpx.HTTPStatusError) and (
+                    error.response.status_code in (401, 403, 404) or (quick and error.response.status_code == 429))
                 if batch and not retry and time.monotonic() < deadline and not (qwen and (permanent or len(batch) == 1)):
                     batches.extend((start + offset, [page], True) for offset, page in enumerate(batch))
                     continue
                 result["failed_pages"].extend(numbers)
+                if reason in {"api_error", "timeout", "invalid_response"}:
+                    result.setdefault("fallback_reasons", []).append(reason)
                 failed_batches += 1
                 result["warnings"].append(f"{batch_label} AI 分析未完成：{detail}")
         if facts_only:
             result["facts"].sort(key=lambda item: item["page"])
             result["failed_pages"].sort()
         if facts_only and not result["facts"]:
-            failed_batches += 1
             result["warnings"].append("千问未提取到图纸要求，请核对原图")
         if pages and not quick:
             result["drawing_checks"] = vision.drawing_checks(pages, result)
             event("ai.drawing_checked", pages=len(pages), review_pages=len(result["drawing_checks"]))
-        if not failed_batches and not quick:
+        if not failed_batches and not quick and (not facts_only or result["facts"] or analysis.get("geometry")):
             if progress:
                 progress(f"正在评估整件工艺（{target.model}）")
             try:

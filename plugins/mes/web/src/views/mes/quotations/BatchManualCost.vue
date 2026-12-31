@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { editNumber, vSheetValue } from "./sheetValue";
 import ProcessCostGrid from "./ProcessCostGrid.vue";
 import CostDrawingWindow from "./CostDrawingWindow.vue";
 import ManualMaterial from "./ManualMaterial.vue";
@@ -229,18 +230,38 @@ const quick = computed(() => current.value && quickData(current.value.line));
 const suggestedWeight = computed(() => quick.value && inferredWeight(quick.value, current.value.form.density));
 const quickInfo = computed(() => {
   const data = quick.value;
-  if (!data) return "";
-  return [
-    data.material && "材料 " + data.material,
-    data.bounds && "净尺寸 " + data.bounds.map(v => v ?? "—").join(" × ") + " mm",
-    data.diameter_mm && "成品外径 Ø" + data.diameter_mm + " mm",
-    data.treatment && "表面 " + data.treatment,
-    data.heat_treatment && "热处理 " + data.heat_treatment,
-    data.hardness && "硬度 " + data.hardness,
-    data.area_mm2 && "表面积 " + data.area_mm2 + " mm²",
-    suggestedWeight.value && (data.weight_kg ? "图纸净重 " : "体积估重 ") + suggestedWeight.value + " kg",
-    ...(data.warnings ?? []),
-  ].filter(Boolean).join("　");
+  if (!data) return [];
+  const facts: { label: string; value: string }[] = [];
+  function add(label: string, value?: string) {
+    if (value) facts.push({ label, value });
+  }
+  add("材料", data.material);
+  if (data.bounds?.length)
+    add("净尺寸", data.bounds.map(v => v == null ? "—" : Number(v).toFixed(1)).join(" × ") + " mm");
+  if (data.diameter_mm) add("成品外径", "Ø" + Number(data.diameter_mm).toFixed(1) + " mm");
+  add("表面处理", data.treatment);
+  add("热处理", data.heat_treatment);
+  add("硬度", data.hardness);
+  if (data.area_mm2) add("表面积", Number(data.area_mm2).toFixed(0) + " mm²");
+  if (suggestedWeight.value)
+    add(data.weight_kg ? "图纸净重" : "体积估重", Number(suggestedWeight.value).toFixed(3) + " kg");
+  if (data.stock_mm?.length === 3 && current.value.form.shape !== "round")
+    add("推荐毛坯", data.stock_mm.map(n => Number(n).toFixed(0)).join(" × ") + " mm");
+  for (const warning of data.warnings ?? []) add("提示", warning);
+  return facts;
+});
+// 按主动采用规则试算，允许在已核价的编辑行补回清空的毛坯尺寸。
+const canAdoptQuick = computed(() => {
+  const row = current.value;
+  const data = quick.value;
+  if (!row || !data || saving.value || loadingLibrary.value || pendingDraft.value || fetchingRate.value) return false;
+  const candidate = { ...row, form: { ...row.form }, line: { ...row.line } };
+  suggestCost(candidate, data, library.value, props.currency, rate.value, "manual");
+  return candidate.material !== row.material || candidate.line.weight_kg !== row.line.weight_kg ||
+    Object.keys(candidate.form).some(key => {
+      const field = key as keyof typeof row.form;
+      return candidate.form[field] !== row.form[field];
+    });
 });
 // 轮询只更新识别记录，不能用服务器上的整行替换编辑中的报价草稿。
 watch([
@@ -273,9 +294,12 @@ watch([
 }, { flush: "post" });
 function acceptSuggestions(row: Row) {
   const data = quickData(row.line);
-  if (!data || !row.line.recognition) return;
-  suggestionsOnly.value.delete(row.line.recognition.id);
-  suggestCost(row, data, library.value, props.currency, rate.value);
+  if (!data || row !== current.value || !canAdoptQuick.value) return;
+  if (row.line.recognition) suggestionsOnly.value.delete(row.line.recognition.id);
+  const emptyWeight = row.line.weight_kg == null;
+  suggestCost(row, data, library.value, props.currency, rate.value, "manual");
+  if (emptyWeight && !data.weight_kg && row.line.weight_kg != null)
+    autoWeights.set(row, row.line.weight_kg);
 }
 // 只跟随当前会话按体积算出的净重，图纸标注、历史值及手工修订均保留。
 watch(() => rows.value.map(r => [r.form.density, r.form.price_per_kg] as const), (inputs, before) => {
@@ -890,16 +914,19 @@ async function save(mode: "next" | "all" | "direct") {
         </div>
         <div v-if="quick" class="quick-facts">
           <strong>快速识别 · 待复核</strong>
-          <span>{{ quickInfo }}</span>
-          <el-button v-if="current.line.recognition && suggestionsOnly.has(current.line.recognition.id)
-            && !current.line.manual_cost && !current.line.historical_route_line_id
-            && !current.line.adopted_cnc_quote_id && current.line.unit_price == null" link type="primary"
-            @click="acceptSuggestions(current)">补入识别空项</el-button>
+          <span :title="canAdoptQuick ? '只补空项，含推荐毛坯尺寸。补齐后会重新计算材料费和单价' : '当前没有可补齐的空项或正在加载数据'">
+            <el-button size="small" type="primary" :disabled="!canAdoptQuick"
+              @click="acceptSuggestions(current)">快捷采用</el-button>
+          </span>
+          <span v-for="(fact, i) in quickInfo" :key="i" class="fact">
+            <span class="fact-label">{{ fact.label }}</span>
+            <span class="fact-value">{{ fact.value }}</span>
+          </span>
           <el-button v-if="quick.area_mm2 && canPriceSurface(current) && current.form.surface_area_mm2 == null"
             link type="primary" @click="current.form.surface_area_mm2 = quick.area_mm2">带入表面积</el-button>
-          <el-button v-if="quick.stock_mm && current.form.shape !== 'round' &&
+          <el-button v-if="quick.stock_mm?.length === 3 && current.form.shape !== 'round' &&
             (!current.form.length_mm || !current.form.width_mm || !current.form.height_mm)"
-            link type="primary" @click="fillStock(current, quick.stock_mm)">补齐毛坯 {{ quick.stock_mm.join(' × ') }} mm</el-button>
+            link type="primary" @click="fillStock(current, quick.stock_mm)">补齐毛坯</el-button>
           <el-button v-if="suggestedWeight && current.line.weight_kg == null" link type="primary"
             @click="current.line.weight_kg = suggestedWeight">带入净重</el-button>
         </div>
@@ -917,8 +944,10 @@ async function save(mode: "next" | "all" | "direct") {
           <span v-if="current.form.shape === 'round'">圆棒直径填在“宽”列</span>
           <template v-if="canPriceSurface(current)">
             <label>计费面积 (mm²)
-              <el-input-number v-model="current.form.surface_area_mm2" :controls="false" :precision="6"
-                :min="0.000001" :max="1e12" placeholder="单件面积" aria-label="单件计费面积 (mm²)" />
+              <input v-sheet-value:area="current.form.surface_area_mm2" class="area-input extra-fee" inputmode="decimal"
+                :disabled="saving" :title="String(current.form.surface_area_mm2 ?? '')"
+                placeholder="单件面积" aria-label="单件计费面积 (mm²)"
+                @input="editNumber($event, { digits: 6, max: 1e12 }, value => current.form.surface_area_mm2 = value || undefined)" />
             </label>
             <label>表面处理 ({{ currency }}/m²)
               <el-input-number v-model="current.form.surface_rate_per_m2" :controls="false"
@@ -993,9 +1022,6 @@ async function save(mode: "next" | "all" | "direct") {
                 :controls="false"
             /></label>
           </template>
-          <el-form-item label="工程内部说明" class="note">
-            <el-input v-model="current.line.engineering_note" type="textarea" maxlength="1000" :rows="continuous ? 1 : 2" />
-          </el-form-item>
           <el-button
             v-if="current.line.manual_cost && !current.line.tooling_in_unit_price"
             link
@@ -1056,7 +1082,43 @@ async function save(mode: "next" | "all" | "direct") {
   font-size: 13px;
   background: var(--el-color-primary-light-9);
 }
-.quick-facts span { max-height: 52px; overflow: auto; overflow-wrap: anywhere; }
+.fact, .area-input {
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  background: var(--el-bg-color);
+  padding: 3px 8px;
+}
+.area-input {
+  width: 135px;
+  height: 32px;
+  box-sizing: border-box;
+  text-align: center;
+  color: var(--el-text-color-regular);
+}
+.area-input:focus { outline: 1px solid var(--el-color-primary); }
+.fact {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+.fact-label, .fact-value { padding: 4px 8px; line-height: 18px; }
+.fact-label {
+  display: flex;
+  align-items: center;
+  flex: none;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-light);
+  border-right: 1px solid var(--el-border-color);
+}
+.fact-value {
+  max-height: 54px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--el-text-color-primary);
+  font-weight: 500;
+}
 .quick-facts strong, .surface-result { color: var(--el-color-primary); font-size: 13px; }
 .draft-status { font-size: 12px; color: var(--el-text-color-secondary); }
 .recovery { padding: 20px; background: var(--el-color-primary-light-9); }
@@ -1238,9 +1300,6 @@ async function save(mode: "next" | "all" | "direct") {
 .continuous .bar {
   padding: 0;
 }
-.continuous .note :deep(textarea) {
-  min-height: 34px !important;
-}
 .editor:not(.continuous) .bar {
   padding: 16px 0 10px;
 }
@@ -1281,13 +1340,7 @@ async function save(mode: "next" | "all" | "direct") {
   gap: 16px;
   flex-wrap: wrap;
 }
-.extras .el-form-item {
-  margin: 0;
-}
-.extras .note {
-  flex: 1;
-  min-width: 260px;
-}
+.extras:empty { display: none; }
 .amount {
   flex-direction: column;
   align-items: flex-start;

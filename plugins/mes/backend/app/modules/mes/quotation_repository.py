@@ -25,6 +25,7 @@ def same_route_requirements(source, target):
         *(func.lower(func.trim(getattr(source, key))) == func.lower(func.trim(getattr(target, key)))
           for key in ("drawing_no", "customer_material", "unit_name")),
         func.trim(source.drawing_revision) == func.trim(target.drawing_revision),
+        func.trim(source.customer_dimensions) == func.trim(target.customer_dimensions),
         func.trim(source.heat_treatment) == func.trim(target.heat_treatment),
         func.trim(source.surface_treatment) == func.trim(target.surface_treatment),
     )
@@ -42,6 +43,7 @@ class QuotationRepository:
         price = case((item.quantity == Line.quantity, item.unit_price), else_=tier.unit_price)
         comparable = and_(previous.currency == Quote.currency,
             item.drawing_revision == Line.drawing_revision,
+            item.customer_dimensions == Line.customer_dimensions,
             func.lower(func.trim(item.customer_material)) == func.lower(func.trim(Line.customer_material)),
             item.heat_treatment == Line.heat_treatment,
             item.surface_treatment == Line.surface_treatment,

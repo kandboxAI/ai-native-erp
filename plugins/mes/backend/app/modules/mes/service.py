@@ -403,6 +403,7 @@ class MesService:
             from .inventory_service import inventory_service
             return MesWorkOrderDetail(
                 **self._work_order_item(work_order, len(operations), sum(item.status_code == "completed" for item in operations), operations=operations).model_dump(),
+                cutting_materials=getattr(work_order, "cutting_materials_snapshot", None) or [],
                 operations=task_items,
                 released_at=work_order.released_at,
                 product_note=work_order.product_note,
@@ -536,6 +537,8 @@ class MesService:
             allocated = await production_repository.allocated_quantity(session, body.rework_report_id)
             if allocated + body.planned_quantity > report_pair[0].rework_quantity:
                 raise _conflict("安排数量超过尚未安排的返工数量，请刷新后重试")
+        from .cutting_materials import prepare_cutting
+        await prepare_cutting(body, item.unit_code, None)
         await self._validate_template(session, body, user, org_id, permission=permission)
         for operation in body.operations:
             if operation.assigned_user_id and not await repository.is_active_assignee(session, operation.assigned_user_id, org_id):
@@ -590,6 +593,8 @@ class MesService:
                 status_code=("dispatched" if operation.assigned_user_id else "pending") if body.publish else "draft",
                 priority_code=body.priority_code,
                 purchase_kind_key=operation.purchase_kind_key,
+                purchase_usage=operation.purchase_usage, purchase_unit_code=operation.purchase_unit_code,
+                purchase_source_key=operation.purchase_source_key,
                 purchase_material=operation.purchase_material,
                 purchase_specification=operation.purchase_specification,
                 is_quality_required=operation.is_quality_required,
@@ -598,6 +603,9 @@ class MesService:
             )
             repository.add(session, task)
             await session.flush()
+            if operation.purchase_lines:
+                from .cutting_materials import save_cutting_lines
+                save_cutting_lines(session, task, operation, user)
             self._event(session, task, user, "created", to_status=task.status_code, note="生产工单创建并生成工序任务")
             if first_task is None:
                 first_task = task
@@ -639,7 +647,7 @@ class MesService:
         project.version_no += 1
         await session.flush()
 
-    async def create_production_in_session(self, session, body: ProductionOrderCreate, user: AuthenticatedUser, *, source_order_id=None, source_line_ids=None):
+    async def create_production_in_session(self, session, body: ProductionOrderCreate, user: AuthenticatedUser, *, source_order_id=None, source_line_ids=None, material_snapshots=None):
         """订单等 MES 来源在自己的事务中创建整张生产工单；此入口不提交。"""
         if "mes:work_order:create" not in user.permissions:
             raise AppException("缺少生产工单创建权限", 403)
@@ -664,6 +672,8 @@ class MesService:
             order, _ = await self._create_order(session, product.model_copy(update={"org_id": org_id}), user, production_order_id=project.id)
             if source_line_ids is not None:
                 order.source_sales_order_line_id = source_line_ids[index]
+            if material_snapshots is not None:
+                order.cutting_materials_snapshot = material_snapshots[index]
             ids.append(str(order.id))
         return {"id": str(project.id), "work_order_ids": ids}
 

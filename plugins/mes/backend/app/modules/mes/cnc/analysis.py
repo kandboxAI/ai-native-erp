@@ -11,7 +11,8 @@ from ..pdf_preview import PreviewRenderer
 from .pdf_groups import title as drawing_title
 from .step_topology import (
     MAX_FACES, StepShellError, check_step_shell, recover_step_solid, shape_bounds,
-    solid_properties, subshapes, validate_normalized_step,
+    precise_properties, reread_properties, subshapes, validate_normalized_step, retry_declared_solid,
+    disjoint_bodies, sew_iges, trimmed_extents, _closed_shells,
 )
 
 
@@ -172,37 +173,73 @@ def parse_solid(source: Path, output: Path, file_id: str, *, original_bounds=Non
     shape = reader.OneShape()
     if shape.IsNull():
         raise ValueError("模型没有可转换的几何")
+    face_count = sum(1 for _ in subshapes(shape, TopAbs_FACE))
+    if face_count > MAX_FACES:
+        raise ValueError("模型超过 10000 面限制")
     solids = list(subshapes(shape, TopAbs_SOLID))
+    topology_warning = None
+    checked_bounds = None
+    reread = False
+    if not solids and is_iges and face_count:
+        solids = [sew_iges(shape, face_count)]
+        topology_warning = "IGES 曲面已缝合为闭合实体并通过校验，请按图纸复核。"
     if not solids and not is_iges and original_bounds is None:
-        check_step_shell(reader, shape)
-    if len(solids) != 1:
-        raise ValueError(f"只分析单实体零件，当前实体数量：{len(solids)}")
-    if original_bounds is not None:
-        # 重读仅接受唯一的完整实体，避免独立曲面参与面积计算。
-        shape = TopoDS.Solid(solids[0])
-    verified, topology_warning = True, None
-    if not BRepCheck_Analyzer(shape).IsValid():
-        if is_iges:
-            raise ValueError("IGES 模型拓扑无效，请检查模型")
-        shape, verified, topology_warning = recover_step_solid(TopoDS.Solid(solids[0]))
+        try:
+            check_step_shell(reader, shape)
+        except StepShellError as error:
+            solid, checked_bounds = retry_declared_solid(source, shape, error)
+            solids = [solid]
+            reread = True
+            topology_warning = "STEP 已按高精度重读并通过闭合、尺寸及面积校验，请复核。"
+    if not solids or len(solids) > 128 or (original_bounds is not None and len(solids) != 1):
+        raise ValueError(f"模型未取得可用的闭合实体或超过解析限制，实体数量：{len(solids)}")
+    verified = True
+    bodies, metrics = [], []
+    for raw in solids:
+        body = TopoDS.Solid(raw)
+        if not reread and (not BRepCheck_Analyzer(body, True, True).IsValid() or not _closed_shells(body)):
+            body, bounds_after_repair, warning = recover_step_solid(body)
+            if len(solids) == 1:
+                checked_bounds = bounds_after_repair
+            verified = verified and bounds_after_repair is not None
+            topology_warning = warning.replace("STEP", "IGES") if is_iges else warning
+        bodies.append(body)
+    if len(bodies) == 1:
+        shape = bodies[0]
+    else:
+        from OCP.BRep import BRep_Builder
+        from OCP.TopoDS import TopoDS_Compound
 
-    extents = shape_bounds(shape)
+        builder = BRep_Builder()
+        shape = TopoDS_Compound()
+        builder.MakeCompound(shape)
+        for body in bodies:
+            builder.Add(shape, body)
+        verified = verified and disjoint_bodies(bodies)
+        topology_warning = (f"检测到 {len(bodies)} 个分离实体，体积和面积按实体求和，尺寸为整体包围盒。请复核装配及用料。"
+                            if verified else "多实体接触、重叠或无法确认完整性，仅供预览，请拆分零件后核价。")
+
+    if face_count > sum(1 for body in solids for _ in subshapes(body, TopAbs_FACE)):
+        topology_warning = (topology_warning or "") + "模型含独立曲面，仅统计实体，请核实有无遗漏。"
+    extents = checked_bounds or shape_bounds(shape)
     if original_bounds is not None:
         validate_normalized_step(shape, original_bounds, extents)
-    low_x, low_y, low_z, high_x, high_y, high_z = extents
-    bounds = [round(high_x - low_x, 6), round(high_y - low_y, 6), round(high_z - low_z, 6)]
     if verified:
-        volume, area = solid_properties(shape)
-        volume = abs(volume)
-        if not math.isfinite(volume) or volume <= 0:
-            raise ValueError("模型实体体积无效")
-    mesher = BRepMesh_IncrementalMesh(shape, 0.25, False, 0.5, False)
-    if not verified and not mesher.IsDone():
-        raise ValueError("STEP 拓扑校验未通过，且无法生成完整的三维预览")
+        for body in bodies:
+            v, a = reread_properties(body) if reread else precise_properties(body)
+            if not all(math.isfinite(n) and n > 0 for n in (v, a)):
+                raise ValueError("模型实体体积或表面积无效")
+            metrics.append((v, a))
+        volume, area = map(math.fsum, zip(*metrics))
+    mesher = BRepMesh_IncrementalMesh(shape, 0.25, False, 0.5, True)
+    if not mesher.IsDone():
+        raise ValueError("无法生成完整的三维预览")
     positions, face_ids, features = [], [], []
     surface_counts = Counter()
     faces = TopExp_Explorer(shape, TopAbs_FACE)
     face_id = 0
+    unmeshed_count = 0
+    unmeshed_area = 0.0
     while faces.More():
         face_id += 1
         if face_id > MAX_FACES:
@@ -271,8 +308,14 @@ def parse_solid(source: Path, output: Path, file_id: str, *, original_bounds=Non
                 )
         location = TopLoc_Location()
         triangulation = BRep_Tool.Triangulation_s(face, location)
-        if not verified and (triangulation is None or not triangulation.NbTriangles()):
-            raise ValueError("STEP 部分实体面未能生成网格，无法提供完整的三维预览")
+        if triangulation is None or not triangulation.NbTriangles():
+            # 核价使用已验证的 B-Rep 积分。仅容忍预览网格遗漏极小的狭长面。
+            if not verified:
+                raise ValueError("部分实体面未能生成网格，无法提供完整的三维预览")
+            unmeshed_count += 1
+            unmeshed_area += abs(precise_properties(face)[1])
+            if not math.isfinite(unmeshed_area) or unmeshed_area > min(0.01, area * 1e-6):
+                raise ValueError("模型预览网格缺失面积超过限制，请检查原文件")
         if triangulation is not None:
             transform = location.Transformation()
             for index in range(1, triangulation.NbTriangles() + 1):
@@ -286,8 +329,15 @@ def parse_solid(source: Path, output: Path, file_id: str, *, original_bounds=Non
                 if len(face_ids) > 500000:
                     raise ValueError("模型网格超过 MVP 限制")
         faces.Next()
+    if unmeshed_count:
+        topology_warning = (topology_warning or "") + (
+            f"预览网格未显示 {unmeshed_count} 个微小面（合计 {unmeshed_area:.6f} mm²），实体积分包含这些面。"
+        )
     if not positions:
         raise ValueError("模型没有可显示的三角面")
+    if verified:
+        extents = trimmed_extents(shape, extents, positions)
+    bounds = [round(extents[i+3] - extents[i], 6) for i in range(3)]
     mesh_name = f"{file_id}-mesh.json"
     (output / mesh_name).write_text(
         json.dumps({"positions": positions, "face_ids": face_ids}, allow_nan=False), encoding="utf-8"
@@ -297,6 +347,8 @@ def parse_solid(source: Path, output: Path, file_id: str, *, original_bounds=Non
         "units": "mm",
         "format": "iges" if is_iges else "step",
         "solid_count": len(solids),
+        **({"bodies": [dict(volume_mm3=round(v, 6), area_mm2=round(a, 6)) for v, a in metrics]}
+           if len(metrics) > 1 else {}),
         **(
             {"bounds": bounds, "volume_mm3": round(volume, 6), "area_mm2": round(area, 6)}
             if verified else {"preview_only": True, "preview_bounds": bounds}
@@ -349,7 +401,11 @@ def run(manifest_path: Path) -> None:
                                        original_bounds=item.get("original_bounds"))
                 if item.get("geometry_source"):
                     geometry["source"] = item["geometry_source"]
-                    if item.get("converter") in {"opensw", "hoops_exchange"}:
+                    if item.get("conversion_warning"):
+                        result["warnings"].append(item["conversion_warning"])
+                    if item.get("converter") == "parasolid_kit":
+                        result["warnings"].append(f"Parasolid 源坐标单位按 {item['parasolid_unit']} 转换，请核对图纸尺寸。")
+                    if item.get("converter") in {"opensw", "hoops_exchange", "parasolid_kit"}:
                         geometry["converter"] = item["converter"]
                         if item["geometry_source"] == "normalized_step":
                             result["warnings"].append("STEP 已由 HOOPS Exchange 重新读取，原件保留。请按图纸复核尺寸和几何数据。")

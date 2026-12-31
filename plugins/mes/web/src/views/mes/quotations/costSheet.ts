@@ -68,6 +68,11 @@ export function setTooling(row: CostDraft, value?: number) {
 export function pricingKey(row: CostDraft) {
   return JSON.stringify([row.material, row.form, row.breakdown, toolingAmount(row), row.materials, row.components]);
 }
+export function hasDirectPrice(draft: CostDraft, material?: number) {
+  return !draft.line.manual_cost && draft.line.unit_price != null &&
+    draft.breakdown.every(row => Object.values(row.costs).every(n => n == null)) &&
+    !draft.components?.length && !draft.materials?.length && material == null;
+}
 export function keepOriginal(row: CostDraft) {
   return row.originalPricing != null && !row.repriceLegacy && pricingKey(row) === row.originalPricing;
 }

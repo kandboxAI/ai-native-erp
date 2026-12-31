@@ -17,6 +17,7 @@ from app.modules.file.service import service as files
 from .quotation_schemas import QuotationBody, EngineeringBody, QuotationCommand, QuotationCncBody, QuotationAdoptBody, QuotationApprovalBody, QuotationFinalApprovalBody, QuotationAdoptionPreview, QuotationBatchAdopt
 from .quotation_schemas import ManualCost, ProcessCost, ManualMaterial, QuotationExportContact, QuotationFinalReviewSubmission, QuotationRecognitionBody
 from .drawing_formats import drawing_limits_mb
+from .quotation_schemas import DrawingReviewRetry
 from .quotation_service import calculate_manual_cost, service
 from .quotation_repository import repository
 from .quotation_exports import workbook
@@ -84,6 +85,17 @@ async def create_and_submit(body: QuotationBody, user=Depends(require_permission
 @router.get("/{identifier}")
 async def detail(identifier: UUID, user=Depends(require_permissions([LIST]))):
     return success_response(await service.detail(identifier, user))
+
+
+@router.get("/{identifier}/drawing-review")
+async def drawing_review(identifier: UUID, user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
+    return success_response(await service.drawing_reviews(identifier, user))
+
+
+@router.post("/{identifier}/drawing-review/retry")
+async def retry_drawing_review(identifier: UUID, body: DrawingReviewRetry,
+                               user=Depends(require_permissions([LIST, "mes:quotation:manage"]))):
+    return success_response(await service.drawing_reviews(identifier, user, retry=body))
 
 
 @router.get("/{identifier}/recognition")

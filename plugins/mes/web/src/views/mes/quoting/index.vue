@@ -311,6 +311,7 @@ const geometryReader = computed(() => {
   if (!model || model.source === "mesh") return "";
   if (model.source === "hoops_direct") return "HOOPS Exchange 直读";
   if (model.converter === "hoops_exchange") return "HOOPS 转换 · Open CASCADE";
+  if (model.converter === "parasolid_kit") return "parasolid-kit · Open CASCADE";
   if (model.converter === "opensw") return "OpenSW · Open CASCADE";
   return "Open CASCADE";
 });
@@ -351,6 +352,8 @@ const limitLabel = computed(() => health.value?.drawing_limits_mb
   ? drawingLimitLabel(health.value.drawing_limits_mb) + "。"
   : "");
 const nativeConfigured = computed(() => health.value?.native_cad_configured === true);
+const nativeFor = (name: string) =>
+  nativeConfigured.value || (health.value?.parasolid_configured === true && /\.x[ _]?[tb]$/i.test(name));
 const dwgConfigured = computed(() => health.value?.dwg_configured === true);
 const hasMesh = computed(() =>
   part.value?.files.some((file: RecordData) => isMesh(file.name))
@@ -363,14 +366,14 @@ const hasStep = computed(() =>
 );
 const hasSource = computed(() =>
   !hasStep.value && part.value?.files.some((file: RecordData) =>
-    file.kind === "source" && !canAnalyze(file.name, nativeConfigured.value, dwgConfigured.value)
+    file.kind === "source" && !canAnalyze(file.name, nativeFor(file.name), dwgConfigured.value)
   )
 );
 const archiveOnly = computed(() => !part.value?.files.some((file: RecordData) =>
-  canAnalyze(file.name, nativeConfigured.value, dwgConfigured.value)
+  canAnalyze(file.name, nativeFor(file.name), dwgConfigured.value)
 ));
 const canAnalyzeUpload = computed(() =>
-  uploadFiles.value.some(file => canAnalyze(file.name, nativeConfigured.value, dwgConfigured.value))
+  uploadFiles.value.some(file => canAnalyze(file.name, nativeFor(file.name), dwgConfigured.value))
 );
 const missingAnalysisConfig = computed(() => {
   if (!health.value) return [];
@@ -1261,7 +1264,7 @@ async function fillFromRules(isStockOnly = false, selectedMaterial?: string) {
       ElMessage.info(
         part.value?.model_dimensions
           ? "毛坯尺寸已有数值，已保留；清空需要重算的尺寸后可再次补齐"
-          : "暂无模型净尺寸，请先上传并解析 STEP 或 IGES 单实体模型"
+          : "暂无模型净尺寸，请先上传并解析 STEP 或 IGES 闭合实体模型"
       );
       return;
     }
@@ -1655,14 +1658,14 @@ onBeforeUnmount(() => {
           <p v-else-if="hasNative && hasStep" class="analysis-flow field-help">
             几何数据来自配套 STEP，请确认与原件版本一致。
           </p>
-          <p v-else-if="hasNative && nativeConfigured" class="analysis-flow field-help">
+          <p v-else-if="hasNative && !hasSource" class="analysis-flow field-help">
             {{ health?.hoops_reader_configured ? "优先使用 HOOPS Exchange 直接读取原生零件。" : "原生零件通过本地转换器生成 STEP。" }}请核对保存的配置、单位和净尺寸。
           </p>
           <p v-else-if="hasMesh" class="analysis-flow field-help">
             网格尺寸、面积和体积为近似值。STL、PLY 按毫米计算，3MF 按文件单位换算，请核对尺寸后再采用报价。
           </p>
           <p v-else-if="hasSource" class="analysis-flow field-help">
-            {{ !archiveOnly ? "仅分析 PDF，其他原件不参与几何计算。" : "原件仅供下载。自动报价请上传 PDF 或单实体 STEP、IGES。" }}
+            {{ !archiveOnly ? "仅分析 PDF，其他原件不参与几何计算。" : "原件仅供下载。自动报价请上传 PDF 或闭合实体 STEP、IGES。" }}
           </p>
           <p v-else class="analysis-flow field-help">
             {{
@@ -1801,6 +1804,9 @@ onBeforeUnmount(() => {
                 mm</b
               ></span
             >
+            <el-tag v-if="geometry.solid_count > 1" type="warning" size="small">
+              {{ geometry.solid_count }} 个实体 · {{ geometry.preview_only ? "请拆分后核价" : "已汇总，请核对用料" }}
+            </el-tag>
             <el-tag v-if="geometry.preview_only" type="warning" size="small">
               仅供预览
             </el-tag>
@@ -3188,6 +3194,8 @@ onBeforeUnmount(() => {
             }}</span
             ><span v-else>{{ nativeConfigured
               ? "可直接上传单实体 SLDPRT、受支持的 PRT、X_T 或 X_B。"
+              : health?.parasolid_configured
+              ? "支持 X_T、X_B，其他原生格式请加传配套 STEP。"
               : "原生 CAD 转换不可用，可加传配套 STEP 或依据 PDF 生成参考报价。"
             }}{{ dwgConfigured ? "支持直接上传 DWG。" : "DWG 需先转 DXF。" }}</span
             ><span>支持 STEP、IGES、封闭 STL / PLY（按毫米）和 3MF。二维图纸支持 PDF、JPG、PNG、DXF，同时上传 PDF 时优先识别 PDF。</span

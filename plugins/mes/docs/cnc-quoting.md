@@ -37,9 +37,32 @@
 
 在宿主 `plugins/core/backend/config/plugin/mes.env` 设置以下参数，修改后重启后端及核价队列。只对新发起的解析生效。
 
-- `MES_CNC_CAD_ENGINE=auto` 为默认值。设置 `MES_CNC_HOOPS_READER_PATH` 为本机直读程序的绝对路径后，STEP/STP、IGES/IGS、SLDPRT、PRT、X_T、X_B 优先通过 HOOPS Exchange SDK 直接读取，无需中转 STEP。未配置直读时保留原流程。
+- 默认 `MES_CNC_CAD_ENGINE=open`，只使用开源路径。STEP、IGES 使用 Open CASCADE。X_T、X_B 先调用已配置的 parasolid-kit，转换校验失败时可回退 OpenSW，超时和取消不追加转换。SLDPRT、受支持的 NX PRT 依赖 OpenSW。保留的 HOOPS 和 ExchangerConv 路径在此模式不生效。
+- `MES_CNC_CAD_ENGINE=auto` 为 HOOPS 优先模式。已有环境显式设置 auto 时仍沿用此配置，切到开源须改为 open。设置 `MES_CNC_HOOPS_READER_PATH` 为本机直读程序的绝对路径后，STEP/STP、IGES/IGS、SLDPRT、PRT、X_T、X_B 优先通过 HOOPS Exchange SDK 直接读取，无需中转 STEP。未配置直读时保留原流程。
 - `MES_CNC_CAD_ENGINE=legacy` 跳过所有 HOOPS 路径，STEP 和 IGES 使用 Open CASCADE，原生格式需配置 ExchangerConv 或 OpenSW。可保留直读程序路径供以后切回。
-- 两种模式均沿用原有 STL、PLY、3MF 网格解析和二维图纸处理。同名原生文件与配套 STEP 同时上传时优先读取 STEP。
+- 三种模式均沿用原有 STL、PLY、3MF 网格解析和二维图纸处理。同名原生文件与配套 STEP 同时上传时优先读取 STEP。
+
+### 安装 parasolid-kit
+
+在 `plugins/core/backend` 使用独立的 Python 3.12 虚拟环境安装，避免转换器锁定的 OCCT 版本替换业务环境的 OCP。Windows 使用下面的命令。
+
+```powershell
+.venv/Scripts/python.exe -m venv .venv/parasolid
+.venv/parasolid/Scripts/python.exe -m pip install "parasolid-kit[occt]==0.4.3"
+(Resolve-Path .venv/parasolid/Scripts/python.exe).Path
+```
+
+Linux 使用以下命令。
+
+```sh
+.venv/bin/python -m venv .venv/parasolid
+.venv/parasolid/bin/python -m pip install 'parasolid-kit[occt]==0.4.3'
+printf '%s/.venv/parasolid/bin/python\n' "$PWD"
+```
+
+将输出的绝对路径写入 `MES_CNC_PARASOLID_PYTHON`，Windows 可用正斜杠，留空跳过此工具。按源文件导出约定设置 `MES_CNC_PARASOLID_UNIT`，默认 m，可选 mm、cm、in、ft。此值对这条路径的所有文件生效，不从几何猜测。转换启用装配实例定位和 STEP 回读校验，目标单位 mm。回读要求拓扑、单位、实体完整性校验通过，面积和体积积分相对偏差上限 0.05%，包围盒边界偏差另限 0.02 mm。核对已知尺寸后再采用，来源单位混用时优先上传配套 STEP。健康接口的 `parasolid_configured` 仅代表解释器可执行。上线前用目标版本样件验收。
+
+### HOOPS 可选直读
 
 直读成功时，几何结果的 `source` 为 `hoops_direct`，页面显示「HOOPS Exchange 直读」。体积和表面积取自 SDK 的单一闭合实体，包围盒由预览网格估算。模型自带的材料与密度仅供人工参考。面数上限 10000，预览三角形上限 500000。当预览网格与实体的体积或表面积相对偏差超过 2%、授权不可用、直读超时或结果无效时，改走备用解析并记录提示。此校验用于排查单位与几何异常，不能作为加工精度保证。用户停止任务时不重试。
 
@@ -89,10 +112,20 @@ printf 'MES_CNC_OPENSW_PYTHON=%s/.venv/opensw/bin/python\n' "$PWD"
 
 将最后一行的输出填入 `config/plugin/mes.env`，保留虚拟环境路径，不要将解释器软链接解析成系统 Python。重启后端与队列。以低权限账户运行，限制任务的资源占用。转换子进程使用受限环境变量、独立超时和 Linux 文件大小、地址空间限制。健康接口只检查配置的解释器或程序可执行，上线前应使用目标版本的单件对照原厂 STEP 验收。外部工具 [OpenSW](https://github.com/cehaho/OpenSW/tree/45b4bc675c8c0b0f7f803e159bed7c094b1c7f54) 采用 AGPL-3.0-only。仓库不随包附带该工具。分发镜像或对外提供服务前请评估许可要求。
 
+### 开源几何校验
+
+- 仅 parasolid-kit 0.4.3 的特定圆角交线或参数面构造失败时，隔离进程对自动延长的曲线改用较短步长重试一次。不改变源采样和公差。单实体圆柱面上同一环沿同一直线边正反相邻折返、且端点无其他连接时，在副本中消除零面积支路。保留正常接缝和开孔。修复后仍须通过完整构造、STEP 回读和业务侧实体校验。更新转换器版本后应重新验收 X_T 和 X_B，其他版本不启用此兼容处理。
+- 同一实体最多处理 8 个异常平面。极短首边引发内外环误判时只移动轮廓起点，自交修复后检查共享边和整体闭合性。网格与包围盒相差超过 0.5 mm 时触发裁剪面复核。对可证明沿参数方向单调的非有理 B 样条，用解析裁剪边界和反向变化余量限制范围。其余保留原包围盒。
+- 高精度重读的体积和面积保留同一积分精度。多核机器可用隔离进程对 OCCT 二进制副本并行计算面积，异常时回退串行。拓扑检查和预览网格启用 OCCT 并行处理。
+
+- STEP 声明一个实体但只读出一个壳时，尝试以 0.00001 mm 精度重读一次。IGES 独立曲面只允许在 0.01 mm 内完整缝合成一个闭壳，不补面。检查拓扑、闭合、包围盒边界变化（不超过 0.02 mm）和面积变化（不超过 0.1%），修复已有实体时也检查体积变化。
+- 逐实体校验并积分，独立曲面不参与汇总。分离实体返回各实体体积及面积，整体尺寸为装配坐标下的包围盒，须人工复核毛坯用料。接触、重叠、嵌套或超出 32 对精确距离检查预算时，只提供预览，不输出计价尺寸、体积或面积。无法生成有效预览时按解析失败处理。
+- 已通过实体校验的模型，预览网格遗漏面积同时不超过 0.01 mm² 和总面积的百万分之一时保留实体积分并提示复核，超限拒绝。所有转换和修复均保留原件。
+
 ### 解析范围与回退
 
 - 使用 OpenSW 时，SLDPRT 读取文件保存的零件配置。X_T 和 X_B 支持 OpenSW 能解析的 Parasolid 版本。缺少格式定义时请提供 STEP。PRT 只接收已验证的 Siemens NX SPLMSSTR 单一完整几何流布局，不支持 Creo、旧式复合容器、装配和增量历史。
-- 原生零件直读失败时，优先用已配置的 ExchangerConv 或 OpenSW 转为 STEP。两者均未配置时，auto 模式可使用已配置的 ImportExport。未配置直读的旧环境在 auto 模式下保留 ImportExport 优先的转换顺序。开放曲面或多实体不能按单个实体计价。三维解析失败且有配套 PDF 时，队列可以仅依据 PDF 和填写的参数生成参考报价，并提示未使用模型体积和表面积。
+- 原生零件直读失败时，X_T / X_B 会先尝试已配置的 parasolid-kit。其他格式或转换校验失败时，使用已配置的 ExchangerConv 或 OpenSW 转为 STEP。两者均未配置时，auto 模式可使用已配置的 ImportExport。未配置直读的旧环境在 auto 模式下保留 ImportExport 优先的转换顺序。开放曲面不计价。三维解析失败且有配套 PDF 时，队列可以仅依据 PDF 和填写的参数生成参考报价，并提示未使用模型体积和表面积。
 - 加工询价可另外提交同名 STEP，例如 `A.x_t + A.stp`、`A.sldprt + A.step` 或 `A_stp.prt + A.stp`。配套 STEP 优先，原件保留下载。请核对版本、配置、单位及尺寸。销售询价和工单只有一个模型位置，需要回退时直接选择 STEP。
 
 ## 在当前零件补充或替换图纸
@@ -105,7 +138,7 @@ printf 'MES_CNC_OPENSW_PYTHON=%s/.venv/opensw/bin/python\n' "$PWD"
 
 用户主流程为“上传并生成报价 → 修改完善 → 更新报价 → 审核与导出”；解析、规则补齐和首次核价在后台衔接：
 
-- 加工询价每个零件可上传一份 PDF 和一份模型。若模型是 PRT、SLDPRT、X_T 或 X_B，可额外上传一份配套 STEP。销售询价、加工询价的单文件上限在 `plugins/core/backend/config/plugin/mes.env` 中设置，修改后重启后端。默认 `MES_CNC_PDF_MAX_MB=50`、`MES_CNC_MODEL_MAX_MB=100`、`MES_CNC_DXF_MAX_MB=30`、`MES_CNC_OTHER_MAX_MB=20`（图片、DWG、AI、PSD），取值 1～512 MB。反向代理的请求体上限须覆盖整次上传。生产工单新建、追加、替换及销售转生产均使用相同上限。PDF 按渲染总量和任务超时保护，不设固定 20 页上限。STEP（.step、.stp）及 IGES（.iges、.igs）只处理单实体。STEP 的平面轮廓局部修复后，只有完整通过校验且几何尺寸、面积和体积变化在限制内，才会参与几何计价。存在闭壳实体但拓扑仍不通过时，若全部实体面可生成网格，则提供三维预览。可用二维图纸继续 AI 工艺分析，手动补齐毛坯和计价条件后可生成参考报价。
+- 加工询价每个零件可上传一份 PDF 和一份模型。若模型是 PRT、SLDPRT、X_T 或 X_B，可额外上传一份配套 STEP。销售询价、加工询价的单文件上限在 `plugins/core/backend/config/plugin/mes.env` 中设置，修改后重启后端。默认 `MES_CNC_PDF_MAX_MB=50`、`MES_CNC_MODEL_MAX_MB=100`、`MES_CNC_DXF_MAX_MB=30`、`MES_CNC_OTHER_MAX_MB=20`（图片、DWG、AI、PSD），取值 1～512 MB。反向代理的请求体上限须覆盖整次上传。生产工单新建、追加、替换及销售转生产均使用相同上限。PDF 按渲染总量和任务超时保护，不设固定 20 页上限。STEP（.step、.stp）及 IGES（.iges、.igs）通过 Open CASCADE 解析时支持最多 128 个闭合实体。STEP 的平面轮廓局部修复后，只有完整通过校验且几何尺寸、面积和体积变化在限制内，才会参与几何计价。存在闭壳实体但拓扑仍不通过时，若全部实体面可生成网格，则提供三维预览。可用二维图纸继续 AI 工艺分析，手动补齐毛坯和计价条件后可生成参考报价。
 - 销售询价批量导入时，文件名去扩展名后先精确匹配图号或货品名称，再从货品名称中查找完整图号。多条命中时手动指定版本。仅匹配模式跳过未命中文件，新增模式按未命中的文件名建货品。点击单行上传可直接绑定该行，无需改名。
 - 加工询价新建时，可一次选择一份合并 PDF 和多份模型。服务器在本地读取标题栏文字，同名页合组，按图号匹配模型。装配图、明细表和缺少文字的扫描件可能需要手动核对。提交前检查页码、文件和版本，按需勾选。多页同件可用逗号和范围调整页码，或合并整份为一件。只为勾选的组建件，按组保存拆出的 PDF 和分配的模型，同一批次共用询价数量。原始合并文件由上传者另行保管。
 - 现有单件任务不会自动拆为多件。历史合并图纸包含多个图号时，请从新建入口重新选择原件分组。解析器逐页渲染，总计最多 10 亿像素。OCR 每批最多 10 页，视觉识别每批最多 3 页。远端 OCR 作业失败或返回页数不符、AI 图纸批次失败时，在时间预算内按单页重试一次。鉴权、限流等仍可能终止识别。未完整提取制造要求时不采用残缺的工艺规划。

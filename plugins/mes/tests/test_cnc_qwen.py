@@ -25,6 +25,29 @@ def config(monkeypatch):
     return config
 
 
+@pytest.mark.parametrize("recover", [True, False])
+def test_quick_rate_limit_retries_same_batch(config, monkeypatch, tmp_path, recover):
+    (tmp_path / "p.png").write_bytes(b"offline")
+    calls, delays = [], []
+    def respond(client, method, url, **kwargs):
+        calls.append(kwargs["fields"]["pages"])
+        request = httpx.Request(method, url)
+        if len(calls) == 1 or not recover:
+            return httpx.Response(429, request=request, headers={"Retry-After":"3"})
+        return httpx.Response(200, request=request, json={"choices":[
+            {"finish_reason":"stop", "message":{"content":'{"facts":[]}'}}]})
+    monkeypatch.setattr(ai, "cloud_request", respond)
+    monkeypatch.setattr(ai.time, "sleep", delays.append)
+    pages = [dict(image="p.png", text="") for _ in range(3)]
+    result = ai.extract_requirements({"documents":[dict(pages=pages)]}, tmp_path, quick=True, qwen=True)
+    assert calls == [[1,2,3]] * (2 if recover else 3)
+    assert 3 <= delays[0] < 4
+    if not recover:
+        assert 4 <= delays[1] < 5 and result["fallback_reasons"] == ["api_error"]
+    else:
+        assert result["status"] == "completed" and not result.get("fallback_reasons")
+
+
 def test_quick_routes_and_authorization(config):
     auto = AnalysisRequest(cloud_allowed=True)
     assert quick_providers(config) == ("qwen", "paddle")
@@ -39,7 +62,7 @@ def test_quick_routes_and_authorization(config):
     assert quick_providers(config) == ("paddle",)
     config.quick_provider = "qwen"
     config.qwen_api_key = SecretStr("")
-    assert quick_providers(config) == ("paddle",)
+    assert not quick_providers(config)
     config.quick_paddle_fallback = False
     assert not quick_providers(config)
     with pytest.raises(ValueError, match="百炼"):
@@ -138,8 +161,6 @@ def test_full_assessment_five_pages(config, monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(ai, "plan_operations", plan)
     data = asyncio.run(worker.assess_drawing("id", result, tmp_path, [], quick_providers(config)))
     expected = [("qwen", [1, 2, 3]), ("qwen", [4, 5])]
-    if scenario == "empty":
-        expected.extend(["ocr", ("legacy", [1, 2, 3]), ("legacy", [4, 5])])
     assert sorted(calls[:2]) == expected[:2]
     assert calls[2:] == [*expected[2:], "plan"]
     assert data["planning_status"] == ("failed" if scenario == "planning_error" else "completed")
@@ -302,7 +323,46 @@ def test_quick_fallback(config, monkeypatch, tmp_path, scenario):
         assert calls == ["qwen"]
         return
     asyncio.run(task)
-    fallback = scenario not in {"success", "disabled"}
+    fallback = scenario == "timeout"
     assert calls == (["qwen", "ocr", "ai"] if fallback else ["qwen"])
     assert result["quick_data"]["area_mm2"] == 100
-    assert result["quick_data"].get("material") == ("B" if fallback else None if scenario == "disabled" else "A")
+    assert result["quick_data"].get("material") == ("B" if fallback else None if scenario in {"disabled", "empty"} else "A")
+
+
+@pytest.mark.parametrize("case", ["invalid", "missing", "http", "timeout", "empty", "filtered", "local"])
+def test_route_only_on_provider_failure(config, monkeypatch, tmp_path, case):
+    calls, logs = [], []
+    (tmp_path / "p.png").write_bytes(b"offline")
+    def respond(client, method, url, **kwargs):
+        request = httpx.Request(method, url)
+        if case == "timeout":
+            raise httpx.ReadTimeout("test")
+        if case == "http":
+            return httpx.Response(503, request=request)
+        facts = [dict(key=k, value=v, page=1, bbox=[0,0,1,1]) for k,v in (
+            ("material", "private-a"), ("material", "private-b"), ("drawing_number", "private-c"))]
+        content = {"invalid": "{", "missing": "{}"}.get(case, json.dumps({"facts": facts if case == "filtered" else []}))
+        return httpx.Response(200, request=request, json={"choices": [
+            {"finish_reason": "stop", "message": {"content": content}}]})
+    async def invoke(key, fn, *args, **kwargs):
+        kwargs.pop("progress_file", None)
+        if fn is worker.cloud_ocr:
+            calls.append("ocr")
+            return {}
+        if not kwargs["qwen"]:
+            return dict(status="completed", facts=[], warnings=[])
+        if case == "local":
+            raise OSError("local")
+        return fn(*args, **kwargs)
+    monkeypatch.setattr(worker, "mark", AsyncMock())
+    monkeypatch.setattr(worker, "event", lambda name, **data: logs.append((name, data)))
+    monkeypatch.setattr(worker, "run_cancellable", invoke)
+    monkeypatch.setattr(ai, "cloud_request", respond)
+    result = dict(documents=[dict(pages=[dict(image="p.png", text="")])], warnings=[])
+    asyncio.run(worker.extract_documents("id", result, tmp_path, [], use_ai=True, use_ocr=False, quick=True))
+    reason = {"invalid":"invalid_response", "missing":"invalid_response", "http":"api_error", "timeout":"timeout"}.get(case)
+    assert calls == (["ocr"] if reason else [])
+    assert [item["reasons"] for name,item in logs if name == "quick.fallback"] == ([[reason]] if reason else [])
+    assert "private-" not in str(logs)
+    if case == "filtered":
+        assert logs[-1][1]["rejected"] == {"multiple_values":["material"], "not_cost_field":["drawing_number"]}

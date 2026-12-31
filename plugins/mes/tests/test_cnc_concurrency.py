@@ -35,7 +35,22 @@ def test_configured_channels_keep_distinct_keys_and_one_worker_each():
     assert len([job for job in jobs.JOBS if job.key == "mes.exception.overdue"]) == 1
 
 
-def test_five_jobs_run_together_refill_free_channel_and_cancel_cleanly(monkeypatch):
+def test_recognition_concurrency_independent(monkeypatch):
+    monkeypatch.delenv("MES_CNC_RECOGNITION_CONCURRENCY", raising=False)
+    assert Settings(_env_file=None).recognition_concurrency == 5
+    monkeypatch.setenv("MES_CNC_RECOGNITION_CONCURRENCY", "3")
+    assert Settings(_env_file=None, max_concurrent_jobs=7).recognition_concurrency == 3
+    for value in (0, 17):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, recognition_concurrency=value)
+    channels = [job for job in jobs.JOBS if job.key.startswith("mes.quotation.recognition")]
+    assert len({job.key for job in channels}) == settings().recognition_concurrency == len(channels)
+    assert channels[0].key == "mes.quotation.recognition"
+    assert all(job.run is jobs.run_recognition and job.per_tenant for job in channels)
+
+
+@pytest.mark.parametrize("factory, handler", [(jobs.cnc_jobs, "run_pending"), (jobs.recognition_jobs, "run_recognition")])
+def test_five_jobs_run_together_refill_free_channel_and_cancel_cleanly(monkeypatch, factory, handler):
     async def scenario():
         active = set()
         seen = []
@@ -61,8 +76,8 @@ def test_five_jobs_run_together_refill_free_channel_and_cancel_cleanly(monkeypat
         async def tenants():
             return ["t_test"]
 
-        monkeypatch.setattr(jobs, "run_pending", worker)
-        scheduler = JobScheduler([replace(job, interval_seconds=0.01) for job in jobs.cnc_jobs(5)], tenants)
+        monkeypatch.setattr(jobs, handler, worker)
+        scheduler = JobScheduler([replace(job, interval_seconds=0.01) for job in factory(5)], tenants)
         scheduler.start()
         try:
             await asyncio.wait_for(five_started.wait(), timeout=2)

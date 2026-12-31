@@ -14,23 +14,25 @@ from app.framework.tenant_plugins import is_plugin_enabled_for_schema
 from app.modules.file.service import service as files
 from .cnc import worker
 from .cnc.cancellation import AnalysisCancelled
-from .cnc.config import quick_providers, settings
+from .cnc.config import paddle_available, quick_providers, settings
 from .cnc.native_cad import extension, input_kind
-from .cnc.observability import job_trace
+from .cnc.observability import event, job_trace
 from .cnc.quick import local_facts
 from .cnc.repository import LIST, MANAGE, ANALYZE
 from .drawing_formats import analysis_kind, quotation_role, validate_content
 from .quotation_repository import repository as repo
+from .quotation_drawing_review import drawing_hash
 from .quotation_service import assign_file_roles, editable_line, recognition_hash, require
 
 
 async def authorized_source(session, job, user):
-    permission = "mes:quotation:manage" if job.is_automatic else "mes:quotation:price"
+    business = job.is_automatic or job.is_drawing_review
+    permission = "mes:quotation:manage" if business else "mes:quotation:price"
     if "mes" not in user.enabled_plugin_keys or user.user_id != job.created_by:
         raise AnalysisCancelled()
     require(user, "mes:quotation:list")
     require(user, permission)
-    if not job.is_automatic:
+    if not business:
         for key in (LIST, MANAGE, ANALYZE):
             require(user, key)
             ensure_org_access(user, job.org_id, key)
@@ -38,11 +40,13 @@ async def authorized_source(session, job, user):
     if not line or not editable_line(line):
         raise AnalysisCancelled()
     quote = await repo.get(session, line.quotation_id, user, permission)
-    if (quote.org_id != job.org_id or quote.status_code in {"draft", "voided", "quoted"} or
+    if (quote.org_id != job.org_id or quote.status_code in {"voided", "quoted"} or
+            (quote.status_code == "draft" and not job.is_drawing_review) or
             (job.is_automatic and quote.submitted_by != user.user_id)):
         raise AnalysisCancelled()
     sources = [f for f in await repo.files(session, line.id) if f.org_id == job.org_id and f.role_key != "extra"]
-    if not sources or job.source_hash != recognition_hash(line, sources):
+    digest = drawing_hash if job.is_drawing_review else recognition_hash
+    if not sources or job.source_hash != digest(line, sources):
         raise AnalysisCancelled()
     return sources
 
@@ -102,8 +106,14 @@ async def extract(job, schema, output, config):
     result, drawings = await parse_sources(job, records, output, config)
     documents = result.get("documents", [])
     allowed = documents and job.is_cloud_allowed and (
-        not job.is_automatic or config.quotation_auto_recognition == "cloud")
-    providers = quick_providers(config) if allowed else ()
+        not (job.is_automatic or job.is_drawing_review) or config.quotation_auto_recognition == "cloud")
+    if "_paddle_base" in job.quick_data:
+        if not allowed or not paddle_available(config):
+            raise AnalysisCancelled()
+        providers = ("paddle",)
+        event("quick.supplement", provider="paddle", trigger="manual")
+    else:
+        providers = quick_providers(config) if allowed else ()
     cloud = bool(providers)
     if documents and not cloud:
         result["ai"] = {"facts": local_facts(documents)}
@@ -120,25 +130,51 @@ async def extract(job, schema, output, config):
     if documents and not cloud:
         note = "未授权自动云识别" if not job.is_cloud_allowed else "云识别未启用或配置不完整"
         if not data:
-            return {}, note + "，本地未提取到参数，可人工填写"
+            return {}, note + "，本地未提取到参数，可人工填写", False
         data.setdefault("warnings", []).append(note + "，请核对二维图纸")
-    return data, "请复核识别建议" if data else "未取得参数，可重试或直接填写"
+    if not data and result.get("ai", {}).get("status") == "completed":
+        return {}, "已识别，未提取到可用参数，请人工核对或补充识别", True
+    return data, "请复核识别建议" if data else "未取得参数，可重试或直接填写", bool(data)
 
 
 async def execute(job, schema, config):
-    if job.is_automatic and config.quotation_auto_recognition == "off":
+    if (job.is_automatic or job.is_drawing_review) and config.quotation_auto_recognition == "off":
         raise AnalysisCancelled()
     with TemporaryDirectory(prefix="recognition-", dir=config.storage) as directory:
-        data, stage = await extract(job, schema, Path(directory), config)
+        data, stage, completed = await extract(job, schema, Path(directory), config)
     user = await worker.load_actor(job, schema)
     async with get_session_context() as session:
         await authorized_source(session, job, user)
         current = await repo.recognition_job(session, job.id, lock=True)
         if current and current.status_code == "running":
+            if "_paddle_base" in current.quick_data:
+                data, stage = supplement_result(current.quick_data["_paddle_base"], data)
             current.quick_data = data
             current.stage, current.updated_at = stage, utc_now()
-            current.status_code = "completed" if data else "failed"
+            current.status_code = "completed" if data or completed else "failed"
             await session.commit()
+
+
+def supplement_result(base, extra):
+    merged = dict(base)
+    warnings = list(base.get("warnings", []))
+    added, conflicts = [], []
+    for key, value in extra.items():
+        if key == "warnings":
+            warnings.extend(value)
+        elif key not in base:
+            merged[key] = value
+            added.append(key)
+        elif base[key] != value:
+            conflicts.append(key)
+    if conflicts:
+        warnings.append("PaddleOCR 与原识别结果存在差异，已保留原值，请核对图纸")
+    if merged and not added:
+        warnings.append("PaddleOCR 未补充新参数，请核对原图")
+    if merged and warnings:
+        merged["warnings"] = list(dict.fromkeys(warnings))
+    event("quick.supplement_finished", added=added, conflicts=conflicts)
+    return merged, "PaddleOCR 已补充识别，请复核" if added else "PaddleOCR 未补充新参数，请人工核对"
 
 
 async def run_recognition():

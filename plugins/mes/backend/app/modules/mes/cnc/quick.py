@@ -41,31 +41,45 @@ def local_facts(documents):
     return facts
 
 
-def quick_summary(result: dict) -> dict:
+def quick_summary(result: dict, *, diagnostics=None) -> dict:
     facts = result.get("ai", {}).get("facts", [])
     warnings = []
     summary = {}
+    def rejected(key, reason):
+        if diagnostics is not None:
+            diagnostics.setdefault(reason, []).append(key)
+
+    for fact in facts:
+        if fact["key"] in {"tolerance", "drawing_number", "requirement"}:
+            rejected(fact["key"], "not_cost_field")
     # 仅用文字层中带明确字段名和单位的数值交叉核对，不以局部标注补齐缺失尺寸。
     native = local_facts(result["documents"]) if facts and result.get("documents") else []
 
     def unique(key, label, numeric=False):
         values = set()
         for fact in facts:
-            if fact["key"] != key or fact.get("evidence_warning"):
+            if fact["key"] != key:
+                continue
+            if fact.get("evidence_warning"):
+                rejected(key, "invalid_evidence")
                 continue
             value = fact["value"].strip()
             if numeric:
                 value = _number(value, 10**12 if key == "area_mm2" else 10**6)
             if value:
                 values.add(value)
+            else:
+                rejected(key, "invalid_value")
         if len(values) == 1:
             value = values.pop()
             if numeric and any(f["key"] == key and _number(f["value"], 10**12) not in (None, value)
                                for f in native):
                 warnings.append(f"图纸文字与识别的{label}不一致，请人工核对")
+                rejected(key, "text_conflict")
                 return None
             return value
         if values:
+            rejected(key, "multiple_values")
             warnings.append(f"图纸有多个{label}，请人工核对")
 
     geometry = result.get("geometry") or {}
@@ -75,14 +89,21 @@ def quick_summary(result: dict) -> dict:
     material = unique("material", "材料")
     if cad.get("name") and material and material.casefold() != cad["name"].casefold():
         warnings.append("图纸与模型材料不同，请核对牌号")
+        summary["model_material"] = cad["name"][:200]
     summary["material"] = (material or cad.get("name") or "")[:200]
     for key, label in (("treatment", "表面处理"), ("heat_treatment", "热处理"), ("hardness", "硬度")):
         summary[key] = (unique(key, label) or "")[:500]
 
     dimensions = geometry.get("bounds") or []
+    drawing = [unique(f"{axis}_mm", label, True)
+               for axis, label in zip(("length", "width", "height"), "长宽高")]
     if len(dimensions) != 3:
-        dimensions = [unique(f"{axis}_mm", label, True)
-                      for axis, label in zip(("length", "width", "height"), "长宽高")]
+        dimensions = drawing
+    elif any(drawing):
+        # 业务审核保留原图标注，工程算料仍使用模型包围盒，两者不拼接。
+        summary["drawing_bounds"] = drawing
+        if any(size and size != _number(bound) for size, bound in zip(drawing, dimensions)):
+            warnings.append("图纸尺寸与模型包围盒不同，请核对方向和公差")
     dimensions = [_number(v) for v in dimensions]
     if any(dimensions):
         summary["bounds"] = dimensions

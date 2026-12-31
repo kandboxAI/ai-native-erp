@@ -70,17 +70,40 @@ class ProductionDispatchBody(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
 
 
+class CuttingLineInput(BaseModel):
+    source_key: str | None = Field(default=None, min_length=1, max_length=32)
+    material: str = Field(min_length=1, max_length=256)
+    specification: str | None = Field(default=None, max_length=128)
+    usage: Decimal = Field(gt=0, max_digits=18, decimal_places=3)
+    unit_code: str = Field(min_length=1, max_length=64)
+    is_quality_required: bool
+
+
 class WorkOrderOperationCreate(BaseModel):
+    purchase_lines: list[CuttingLineInput] = Field(default_factory=list, max_length=300)
     purchase_kind_key: Literal["semi", "blank"] | None = None
+    purchase_usage: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=3)
+    purchase_unit_code: str | None = Field(default=None, min_length=1, max_length=64)
+    purchase_source_key: str | None = Field(default=None, min_length=1, max_length=32)
     purchase_material: str | None = Field(default=None, max_length=256)
     purchase_specification: str | None = Field(default=None, max_length=128)
 
     @model_validator(mode="after")
     def purchase_policy(self):
+        if self.purchase_lines:
+            if not self.purchase_kind_key:
+                raise ValueError("请先选择采购下料方式")
+            self.purchase_source_key = "bundle"
+            self.purchase_material = self.purchase_specification = None
+            self.purchase_usage = self.purchase_unit_code = None
+        elif self.purchase_source_key == "bundle":
+            raise ValueError("下料材料清单不能为空")
         if self.purchase_kind_key:
             self.purchase_material = (self.purchase_material or "").strip() or None
-            self.is_quality_required = self.purchase_kind_key == "semi"
+            self.is_quality_required = (any(line.is_quality_required for line in self.purchase_lines)
+                                        if self.purchase_lines else self.purchase_kind_key == "semi")
         else:
+            self.purchase_usage = self.purchase_unit_code = self.purchase_source_key = None
             self.purchase_material = None
             self.purchase_specification = None
         return self
@@ -172,6 +195,10 @@ class WorkOrderCreate(BaseModel):
         for op in self.operations:
             if op.purchase_kind_key and (op.planned_quantity or self.planned_quantity) > self.planned_quantity:
                 raise ValueError("下料数量不能超过工单计划数量")
+            for usage in ([op.purchase_usage] if op.purchase_usage is not None else []) + [r.usage for r in op.purchase_lines]:
+                amount = (op.planned_quantity or self.planned_quantity) * usage
+                if amount >= 10**15 or amount != round(amount, 3):
+                    raise ValueError("下料总量最多15位整数、3位小数，请调整单件用量")
         numbers = [operation.operation_no for operation in self.operations]
         if len(numbers) != len(set(numbers)):
             raise ValueError("同一工单的工序编号不能重复")
@@ -429,6 +456,7 @@ class MesWorkOrderItem(BaseModel):
 
 
 class MesWorkOrderDetail(MesWorkOrderItem):
+    cutting_materials: list[dict] = Field(default_factory=list)
     released_at: datetime | None = None
     product_note: str | None = None
     operations: list[ProductionTaskItem] = Field(default_factory=list)

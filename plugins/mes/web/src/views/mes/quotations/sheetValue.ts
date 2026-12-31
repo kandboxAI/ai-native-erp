@@ -6,9 +6,10 @@ type Value = number | string | null | undefined;
 
 export function displayValue(value: Value, kind?: string) {
   if (value == null || value === "") return "";
+  if (["length_mm", "width_mm", "height_mm", "diameter_mm", "area"].includes(kind ?? "")) return Number(value).toFixed(0);
   if (kind === "price_per_kg") return Number(value).toFixed(2);
   if (kind === "weight" || kind === "density") return Number(value).toFixed(3);
-  if (kind === "fee") return Number(value).toFixed(0);
+  if (kind === "fee") return Number(value).toFixed(2).replace(/\.?0+$/, "");
   return String(value);
 }
 

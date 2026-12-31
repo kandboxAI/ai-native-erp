@@ -17,5 +17,12 @@ def cnc_jobs(max_concurrent_jobs: int) -> list[PeriodicJob]:
         5, run_pending) for index in range(max_concurrent_jobs)]
 
 
+def recognition_jobs(concurrency: int) -> list[PeriodicJob]:
+    # 业务审核和工程快识别共用队列，每个通道用 SKIP LOCKED 领取一件。
+    key = "mes.quotation.recognition"
+    return [PeriodicJob(key if index == 0 else f"{key}.{index + 1}", 1, run_recognition)
+            for index in range(concurrency)]
+
+
 JOBS.extend(cnc_jobs(settings().max_concurrent_jobs))
-JOBS.append(PeriodicJob("mes.quotation.recognition", 1, run_recognition))
+JOBS.extend(recognition_jobs(settings().recognition_concurrency))

@@ -4,7 +4,9 @@ import { materialDefaults, type MaterialOption } from "./manualCost";
 
 export function quickData(line: QuoteLine) {
   if (line.recognition)
-    return line.recognition.status_code === "completed" ? line.recognition.quick_data ?? undefined : undefined;
+    return (line.recognition.status_code === "completed" || line.recognition.has_retained_data)
+      && line.recognition.quick_data && Object.keys(line.recognition.quick_data).length
+      ? line.recognition.quick_data : undefined;
   const record = line.cnc_records?.[0];
   if (record?.is_quick && record.status_code === "completed" && !record.is_stale)
     return record.quick_data ?? undefined;
@@ -25,11 +27,11 @@ export function fillStock(row: CostDraft, sizes?: number[]) {
   row.form.height_mm ??= sizes[2];
 }
 
-// 识别只补未报价草稿。用户已核定的价格、原工艺路线和各数量档手填费用不变。
+// 自动识别只补未报价草稿。工程师主动采用时可补当前编辑行的空项。
 export function suggestCost(row: CostDraft, data: QuickData, library: MaterialOption[],
-  currency: string, rate?: number | null) {
+  currency: string, rate?: number | null, mode: "auto" | "manual" = "auto") {
   const { line, form } = row;
-  if (line.manual_cost || line.unit_price != null || line.adopted_cnc_quote_id || line.historical_route_line_id) return;
+  if (mode === "auto" && (line.manual_cost || line.unit_price != null || line.adopted_cnc_quote_id || line.historical_route_line_id)) return;
   const candidate = data.material || line.customer_material || "";
   if (!row.material.trim() && candidate.length <= 128) row.material = candidate;
   const key = row.material.trim().toLowerCase();
@@ -47,7 +49,8 @@ export function suggestCost(row: CostDraft, data: QuickData, library: MaterialOp
   const weight = inferredWeight(data, form.density);
   if (weight && line.weight_kg == null) line.weight_kg = weight;
   if (data.area_mm2 && canPriceSurface(row)) form.surface_area_mm2 ??= data.area_mm2;
-  suggestStock(row, data);
+  if (mode === "manual") fillStock(row, data.stock_mm);
+  else suggestStock(row, data);
 }
 
 export function suggestStock(row: CostDraft, data: QuickData) {

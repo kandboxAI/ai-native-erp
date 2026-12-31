@@ -1,246 +1,119 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { onBeforeUnmount, ref, shallowRef, type ObjectDirective } from "vue";
 import { http, getHttpErrorMessage } from "@/utils/http";
 import type { MesDrawingPreviewPage } from "../../../api/mes";
 import DrawingView from "../quoting/components/DrawingView.vue";
-import { canPreviewDrawing, request, type QuoteLine } from "./api";
-const props = defineProps<{ line: QuoteLine; quoteId: string; detached?: boolean }>();
-const files = computed(() => (props.line.files || []).filter(canPreviewDrawing));
-const fileId = ref("");
-const pages = ref<MesDrawingPreviewPage[]>([]);
-const page = ref(0);
-const path = ref("");
+import { request, type QuoteFile } from "./api";
+
+const props = defineProps<{ file: QuoteFile; index: number; lineId: string; quoteId: string }>();
+type Page = Pick<MesDrawingPreviewPage, "number"> & Partial<MesDrawingPreviewPage>;
+const pages = shallowRef<Page[]>([{ number: 1 }]);
+const path = "/" + props.quoteId + "/lines/" + props.lineId + "/files/" + props.file.attachment_id + "/preview";
+const direct = props.file.kind !== "pdf";
 const image = ref("");
+const ready = ref(false);
 const loading = ref(false);
 const error = ref("");
-const fullscreen = ref(false);
-let sequence = 0;
-watch(
-    () => [props.line.id, props.quoteId, files.value] as const,
-    ([lineId, quoteId], previous) => {
-        // 保存当前货品会替换附件数组，仍在查看的图纸和页码应保留。
-        if (previous?.[0] === lineId && previous?.[1] === quoteId &&
-            files.value.some(f => f.attachment_id === fileId.value)) return;
-        fileId.value =
-            files.value.find((f) => f.role_key === "drawing")?.attachment_id ||
-            files.value[0]?.attachment_id ||
-            "";
-    },
-    { immediate: true },
-);
+const nearby = ref(new Set<number>());
+let disposed = false;
+let observer: IntersectionObserver | undefined;
+
 async function load() {
-    const current = ++sequence;
-    pages.value = [];
-    image.value = "";
-    path.value = "";
-    page.value = 0;
-    error.value = "";
-    const file = files.value.find((f) => f.attachment_id === fileId.value);
-    if (!file) {
-        loading.value = false;
-        return;
+  if (loading.value || disposed) return;
+  error.value = "";
+  loading.value = true;
+  try {
+    if (direct) {
+      const result = await http.request<{ data: { url: string } }>("get", "/api/files/" + props.file.attachment_id + "/url");
+      if (!result.data.url) throw Error("图片地址不可用");
+      if (!disposed) image.value = result.data.url;
+    } else {
+      const result = await request<{ pages: MesDrawingPreviewPage[] }>(path);
+      if (!result.pages.length) throw Error("没有可预览的页面");
+      if (!disposed) pages.value = result.pages;
     }
-    if (!props.quoteId || !props.line.id) {
-        loading.value = false;
-        error.value = "请先保存报价后预览图纸";
-        return;
-    }
-    loading.value = true;
-    try {
-        if (file.kind === "pdf") {
-            const p =
-                "/" +
-                props.quoteId +
-                "/lines/" +
-                props.line.id +
-                "/files/" +
-                file.attachment_id +
-                "/preview";
-            const result = await request<{ pages: MesDrawingPreviewPage[] }>(p);
-            if (current !== sequence) return;
-            if (!result.pages.length) throw Error("没有可预览的页面");
-            path.value = p;
-            pages.value = result.pages;
-        } else {
-            const result = await http.request<{ data: { url: string } }>(
-                "get",
-                "/api/files/" + file.attachment_id + "/url",
-            );
-            if (current !== sequence) return;
-            image.value = result.data.url;
-        }
-    } catch (e) {
-        if (current === sequence)
-            error.value = getHttpErrorMessage(e, "图纸读取失败");
-    } finally {
-        if (current === sequence) loading.value = false;
-    }
+    if (!disposed) ready.value = true;
+  } catch (e) {
+    if (!disposed) error.value = getHttpErrorMessage(e, "图纸读取失败");
+  } finally {
+    loading.value = false;
+  }
 }
-watch(() => [props.line.id, props.quoteId, fileId.value] as const, load, {
-    immediate: true,
+
+// 每份文件先占一页，靠近视口才读附件。远处的高清页卸载后由 DrawingView 释放 Blob。
+function visibility(index: number, visible: boolean) {
+  if (disposed) return;
+  if (!visible) {
+    nearby.value.delete(index);
+    return;
+  }
+  nearby.value.add(index);
+  if (!ready.value && !error.value) void load();
+}
+
+const vNearby: ObjectDirective<HTMLElement, number> = {
+  mounted(el, { value }) {
+    const Observer = el.ownerDocument.defaultView?.IntersectionObserver;
+    if (!Observer) return visibility(value, true);
+    observer ??= new Observer(entries => {
+      for (const entry of entries)
+        visibility(Number(entry.target.getAttribute("data-page-index")), entry.isIntersecting);
+    }, { root: el.closest("main"), rootMargin: "120% 0px" });
+    observer.observe(el);
+  },
+  beforeUnmount(el) { observer?.unobserve(el); },
+};
+onBeforeUnmount(() => {
+  disposed = true;
+  observer?.disconnect();
 });
 </script>
+
 <template>
-    <section class="cost-drawing" :class="{ detached }" aria-label="图纸预览">
-        <div class="cost-drawing-heading">
-            <strong>图纸预览 · {{ line.drawing_no }}</strong>
-            <slot v-if="detached" name="actions" />
-            <el-button v-else-if="files.length" size="small" @click="fullscreen = true">全屏预览</el-button>
-        </div>
-        <p v-if="!files.length">暂无可预览的 PDF 或图片图纸</p>
-        <template v-else>
-            <select v-if="detached" v-model="fileId" aria-label="选择图纸">
-                <option v-for="file in files" :key="file.attachment_id" :value="file.attachment_id">
-                    {{ file.name }}
-                </option>
-            </select>
-            <el-select v-else v-model="fileId" aria-label="选择图纸" style="width: 100%; margin: 8px 0"
-                ><el-option
-                    v-for="file in files"
-                    :key="file.attachment_id"
-                    :value="file.attachment_id"
-                    :label="file.name"
-            /></el-select>
-            <div v-if="error">
-                {{ error }}
-                <el-button link type="primary" @click="load">重试</el-button>
-            </div>
-            <div v-else class="viewer" v-loading="loading">
-                <DrawingView
-                    v-if="image"
-                    :key="image"
-                    :page="{ number: 1 }"
-                    :image-url="image"
-                    direct-image
-                />
-                <template v-else-if="pages.length">
-                    <select v-if="detached && pages.length > 1" v-model="page" aria-label="选择页码">
-                        <option v-for="(p, i) in pages" :key="p.number" :value="i">
-                            第 {{ p.number }} 页
-                        </option>
-                    </select>
-                    <el-select
-                        v-else-if="pages.length > 1"
-                        v-model="page"
-                        aria-label="选择页码"
-                        style="width: 130px"
-                        ><el-option
-                            v-for="(p, i) in pages"
-                            :key="p.number"
-                            :value="i"
-                            :label="'第 ' + p.number + ' 页'"
-                    /></el-select>
-                    <DrawingView
-                        :key="page"
-                        :page="pages[page]"
-                        :image-url="'/api/mes/quotations' + path + '/' + pages[page].number"
-                    />
-                </template>
-            </div>
-        </template>
-    </section>
-    <el-dialog
-        v-if="!detached"
-        v-model="fullscreen"
-        title="图纸全屏预览"
-        fullscreen
-        append-to-body
-        destroy-on-close
-    >
-        <section class="cost-drawing fullscreen-drawing" aria-label="图纸预览">
-            <strong>图纸预览 · {{ line.drawing_no }}</strong>
-            <p v-if="!files.length">暂无可预览的 PDF 或图片图纸</p>
-            <template v-else>
-                <el-select v-model="fileId" aria-label="选择图纸" style="width: 100%; margin: 8px 0"
-                    ><el-option
-                        v-for="file in files"
-                        :key="file.attachment_id"
-                        :value="file.attachment_id"
-                        :label="file.name"
-                /></el-select>
-                <div v-if="error">
-                    {{ error }}
-                    <el-button link type="primary" @click="load">重试</el-button>
-                </div>
-                <div v-else v-loading="loading">
-                    <DrawingView
-                        v-if="image"
-                        :key="image"
-                        :page="{ number: 1 }"
-                        :image-url="image"
-                        direct-image
-                    />
-                    <template v-else-if="pages.length"
-                        ><el-select
-                            v-if="pages.length > 1"
-                            v-model="page"
-                            aria-label="选择页码"
-                            style="width: 130px"
-                            ><el-option
-                                v-for="(p, i) in pages"
-                                :key="p.number"
-                                :value="i"
-                                :label="'第 ' + p.number + ' 页'"
-                        /></el-select>
-                        <DrawingView
-                            :key="page"
-                            :page="pages[page]"
-                            :image-url="'/api/mes/quotations' + path + '/' + pages[page].number"
-                        />
-                    </template>
-                </div>
-            </template>
-        </section>
-    </el-dialog>
+  <section :aria-label="file.name">
+    <article v-for="(page, i) in pages" :key="i" v-nearby="i" :data-page-index="i">
+      <div class="file-label">
+        <strong>{{ index + 1 }} · {{ file.name }}</strong>
+        <span v-if="pages.length > 1">第 {{ page.number }} 页 / 共 {{ pages.length }} 页</span>
+      </div>
+      <div v-if="error" class="message" role="alert">
+        {{ error }} <el-button link type="primary" @click="load">重试</el-button>
+      </div>
+      <DrawingView
+        v-else-if="ready && nearby.has(i)"
+        :page="page"
+        :image-url="direct ? image : '/api/mes/quotations' + path + '/' + page.number"
+        :direct-image="direct"
+        continuous
+      />
+      <div v-else class="message">{{ loading ? "正在加载图纸…" : "" }}</div>
+    </article>
+  </section>
 </template>
+
 <style scoped>
-.cost-drawing {
-    min-width: 0;
+article {
+  display: flex;
+  flex-direction: column;
+  height: max(300px, 100cqh);
 }
-
-.cost-drawing-heading {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px 12px;
+article:not(:last-child), section:not(:last-child) { margin-bottom: 12px; }
+.file-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+  background: var(--el-fill-color-light);
 }
-
-.cost-drawing-heading strong {
-    overflow-wrap: anywhere;
+.file-label span { font-size: 12px; color: var(--el-text-color-secondary); }
+.message, article :deep(.drawing-view) {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
 }
-
-.fullscreen-drawing :deep(.drawing-scroll) {
-    height: max(200px, calc(100vh - 240px));
-}
-
-.detached {
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-.detached .cost-drawing-heading strong {
-    margin-right: auto;
-}
-.detached select {
-    align-self: flex-start;
-    max-width: 100%;
-    padding: 6px 10px;
-    border: 1px solid var(--el-border-color);
-    border-radius: 4px;
-    color: inherit;
-    background: var(--el-bg-color);
-}
-.detached .viewer,
-.detached :deep(.drawing-view) {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    flex: 1;
-}
-.detached :deep(.drawing-scroll) {
-    flex: 1;
-    min-height: 180px;
-    height: auto;
-}
+.message { justify-content: center; align-items: center; gap: 8px; }
+article :deep(.drawing-scroll) { flex: 1; height: auto; }
 </style>

@@ -30,6 +30,10 @@ python scripts/erp.py dev sync --plugin mes --schema t_actual
 
 ## 询价报价
 
+图纸审核在 `mes_quotation_line.customer_dimensions` 保存可选客户成品尺寸。识别任务 `mes_quotation_recognition` 的 `is_drawing_review` 标记草稿审核来源，`reviewed_by` 引用租户用户，`reviewed_at` 和 `review_hash` 记录本次业务确认时间和依据。主文件、图号、版本及客户要求变动后不再显示旧确认。旧任务默认不属于草稿审核。业务端只展示与审核相关的识别字段，不使用人工核价参数作为审核依据。
+
+部署时按目标环境先生成、审核再升级 MES 租户迁移，预期新增上述五列及一个确认人外键。执行 `python scripts/erp.py db revision --plugin mes --schema <租户schema>`，审核后执行 `python scripts/erp.py db upgrade --plugin mes --schema <租户schema>`。已使用 Harness 的环境还需按授权执行 `python scripts/erp.py ai sync --schema <租户schema> --index` 更新表结构、接口目录及检索索引，之后重启后端和任务进程。
+
 `mes_quotation_line.manual_cost` 内的 `additional_materials` 是单次核价内部的材料参数快照，按名称、单位、单件用量、默认采购单价及可选数量档覆盖价保存。旧快照缺省为空。各行按用量乘对应单价四舍五入到分后汇总，不作为独立货品、对客附加项目或采购记录。未增加表或字段。
 
 `mes_quotation.manual_exchange_rate` 为可空 numeric(18,8)，记录本版询价人工核价共用的人民币兑价（1 单位询价币种对应的人民币金额）。旧记录保持空值，切换币种时清空。人工核价明细的 `manual_cost.cny_price_per_kg` 可选，保存选材时人民币公斤价，供重新换算使用。升级仅需为询价表增加上述汇率列。
@@ -222,6 +226,12 @@ MES 与库存组合部署时，仓库管理按已有授权展示安全库存设�
 
 `exception_models/schemas/repository/service/api` 新增两张表和独立权限；复用底座通知场景及租户任务，驾驶舱按授权父工单汇总未关闭/超时数量，不读取异常正文。处理人提交后由另一名复核人关闭，可退回或重开；不反写生产、检验或库存状态。需用户生成、审核并执行迁移，再同步配置，见 [异常处理](database-design.md#制造异常闭环)。
 
+
+### 报价用料与采购下料
+
+客户订单生成工单时，按来源报价版本将主材料、组件与附加材料写入 `mes_work_order.cutting_materials_snapshot`。每项包含来源标识、名称、图号、材料、毛坯规格、单件用量和单位。仅用于工单参考，不保存报价金额，不随报价变化回写。旧工单不回填。
+
+每个货品按需配置一道采购下料工序。清单模式下 `mes_work_order_operation.purchase_source_key` 为 `bundle`，`mes_cutting_line` 按材料保存来源、名称、规格、用量、单位、质检要求和齐套时间。下料开始后，各材料可分开或合并采购。采购来源 `mes_operation` 在清单模式下对应材料行 ID，历史单据仍对应工序 ID。采购批次领退料时映射回所属工序，同工序同库存物料的领料需求合并。所有材料足额合格入库后，下料工序只完工一次。旧工单沿用原单行字段，`purchase_usage` 为空按 1 计算，`purchase_unit_code` 为空沿用成品单位。报价单位无法匹配时需人工选择。工单下单后，采购数量等于该工序计划成品数量乘以单件用量。入库和领料使用实际材料数量，工序完工使用成品数量。未配置采购下料的工单不会产生采购需求。
 
 ### 生产人员的登录账号
 `mes_production_person.has_login_override` 默认为 false，沿用 `md_person.user_id`。显式关联或解绑后该字段为 true，以 `login_user_id` 为准，空值表示解绑。字段指向租户 `sys_user.id`，有效记录按组织和显式账号建立部分唯一索引。组织锁内同时检查继承关联，扫码、派工和排程使用同一有效账号。迁移时保留旧档案和历史报工，不需要批量回填。账号搜索仅限资源维护权限，返回脱敏标识，不发布为 AI 检索接口。

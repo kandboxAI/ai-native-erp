@@ -72,9 +72,9 @@ def convert(source: Path, target: Path, max_bytes: int) -> None:
         model = load_model(source)
         step = Path(tmp) / "part.step"
         report = write_step(model, step, name="Part")
-        if (report.bodies != 1 or report.sheets or report.skipped_bodies or report.skipped_surfaces
+        if (not 1 <= report.bodies <= 128 or report.sheets or report.skipped_bodies or report.skipped_surfaces
                 or report.skipped_curves or report.skipped_topology or not report.faces):
-            raise ValueError("incomplete or multiple bodies")
+            raise ValueError("incomplete or excessive bodies")
         step.replace(target)
 
 

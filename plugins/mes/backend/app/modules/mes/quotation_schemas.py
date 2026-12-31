@@ -31,6 +31,8 @@ class QuotationLineBody(StrictBody):
     quantity: Quantity
     unit_name: str = Field(default="件", min_length=1, max_length=16)
     customer_material: str = Field(default="", max_length=128)
+    customer_dimensions: str = Field(default="", max_length=128)
+    confirm_recognition_id: UUID | None = None
     heat_treatment: str = Field(default="", max_length=256)
     surface_treatment: str = Field(default="", max_length=500)
     note: str = Field(default="", max_length=1000)
@@ -50,7 +52,14 @@ class QuotationLineBody(StrictBody):
         return self
 
 
+class DrawingReviewRetry(StrictBody):
+    version_no: int = Field(ge=1)
+    line_id: UUID
+    recognition_id: UUID
+
+
 class QuotationBody(StrictBody):
+    review_drawings: bool = False
     org_id: UUID | None = None
     version_no: int = Field(default=1, ge=1)
     title: str = Field(min_length=1, max_length=128)
